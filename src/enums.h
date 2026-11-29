@@ -126,6 +126,23 @@ typedef enum PlaybackAnchorState {
   playbackAnchorUnsupported = 7,
 } PlaybackAnchorState_t;
 
+// fork: loaded-source loudness (src/fork/loaded_source_loudness.cpp).
+
+/// Result of reading or measuring the PCM a loaded sound keeps in memory.
+typedef enum LoadedSourceLoudnessStatus {
+  /// Done: every output was written.
+  loadedSourceLoudnessOk = 0,
+  /// The engine or the source was in use: nothing was written. Retry later.
+  loadedSourceLoudnessBusy = 1,
+  /// The sound keeps no complete mono or stereo float PCM in memory, or the
+  /// engine is not initialized.
+  loadedSourceLoudnessUnsupported = 2,
+  /// The sound was disposed, replaced or reset since its info was read.
+  loadedSourceLoudnessSourceChanged = 3,
+  /// A null pointer, an unknown hash or a step outside the rules.
+  loadedSourceLoudnessInvalidArgument = 4,
+} LoadedSourceLoudnessStatus_t;
+
 /// Possible read sample errors
 typedef enum ReadSamplesErrors {
   /// No error

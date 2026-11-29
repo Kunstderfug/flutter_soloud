@@ -5,6 +5,7 @@
 #include "filters/filters_fwd.h"
 #include "soloud/include/soloud.h"
 
+#include <cstdint>
 #include <iostream>
 #include <memory>
 #include <vector>
@@ -33,6 +34,8 @@ struct ActiveSound {
   // unique identifier of this sound based on the file name
   unsigned int soundHash;
   std::string completeFileName;
+  // fork: process-unique load serial, set by Player::addSound(); 0 means none.
+  uint64_t forkSerial = 0;
 };
 
 #endif // ACTIVE_SOUND_H

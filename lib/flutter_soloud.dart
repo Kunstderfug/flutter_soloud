@@ -10,6 +10,11 @@ export 'src/exceptions/exceptions.dart';
 export 'src/filters/classical_leveler_filter.dart'; // fork:
 export 'src/filters/custom_filter.dart';
 export 'src/filters/filters.dart' show FilterType;
+export 'src/fork/loaded_source_loudness.dart' // fork:
+    show
+        LoadedSourceLoudness,
+        LoadedSourceLoudnessOutcome,
+        LoadedSourceLoudnessValidity;
 export 'src/helpers/capture_device.dart'; // fork:
 export 'src/helpers/playback_device.dart';
 export 'src/metadata.dart';

@@ -838,6 +838,58 @@ external int getIsValidVoiceHandle(int handle);
 @ffi.Native<ffi.Double Function(ffi.UnsignedInt)>()
 external double getLength(int soundHash);
 
+/// Describes the float PCM sound [soundHash] keeps in memory, for
+/// measureLoadedSourceLoudness(). 64-bit values are split into 32-bit
+/// halves so the web needs no BigInt. Every output is zeroed first and
+/// stays zero unless the result is loadedSourceLoudnessOk. Never waits for
+/// a lock: busy means try again later.
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.UnsignedInt,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+  )
+>(symbol: 'getLoadedSourcePcmInfo')
+external int _getLoadedSourcePcmInfo(
+  int soundHash,
+  ffi.Pointer<ffi.UnsignedInt> serialHi,
+  ffi.Pointer<ffi.UnsignedInt> serialLo,
+  ffi.Pointer<ffi.UnsignedInt> generationHi,
+  ffi.Pointer<ffi.UnsignedInt> generationLo,
+  ffi.Pointer<ffi.UnsignedInt> sampleRate,
+  ffi.Pointer<ffi.UnsignedInt> channels,
+  ffi.Pointer<ffi.UnsignedInt> frameCount,
+);
+
+LoadedSourceLoudnessStatus getLoadedSourcePcmInfo(
+  int soundHash,
+  ffi.Pointer<ffi.UnsignedInt> serialHi,
+  ffi.Pointer<ffi.UnsignedInt> serialLo,
+  ffi.Pointer<ffi.UnsignedInt> generationHi,
+  ffi.Pointer<ffi.UnsignedInt> generationLo,
+  ffi.Pointer<ffi.UnsignedInt> sampleRate,
+  ffi.Pointer<ffi.UnsignedInt> channels,
+  ffi.Pointer<ffi.UnsignedInt> frameCount,
+) {
+  return LoadedSourceLoudnessStatus.fromValue(
+    _getLoadedSourcePcmInfo(
+      soundHash,
+      serialHi,
+      serialLo,
+      generationHi,
+      generationLo,
+      sampleRate,
+      channels,
+      frameCount,
+    ),
+  );
+}
+
 /// Get the sound loop end point value.
 ///
 /// [handle]
@@ -1389,6 +1441,77 @@ PlayerErrors loadWaveform(
 ) {
   return PlayerErrors.fromValue(
     _loadWaveform(waveform, superWave, scale, detune, hash),
+  );
+}
+
+/// Measures [frameCount] (1..65536) frames from [startFrame] of the sound
+/// getLoadedSourcePcmInfo() described with this serial and generation:
+/// BS.1770 K-weighted channel-summed power per [binFrames] bin (the 100 ms
+/// bin of its rate). [filterState] (8 doubles, zero for the first step)
+/// carries the filters into the next step. Steps start on a bin and every
+/// step but the last covers whole bins. All or nothing: [filterState] and
+/// [outPowers] change, and [powersWritten] is set, only on
+/// loadedSourceLoudnessOk; [powersWritten] is 0 otherwise.
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.Pointer<ffi.Double>,
+    ffi.Pointer<ffi.Double>,
+    ffi.UnsignedInt,
+    ffi.Pointer<ffi.UnsignedInt>,
+  )
+>(symbol: 'measureLoadedSourceLoudness')
+external int _measureLoadedSourceLoudness(
+  int soundHash,
+  int serialHi,
+  int serialLo,
+  int generationHi,
+  int generationLo,
+  int startFrame,
+  int frameCount,
+  int binFrames,
+  ffi.Pointer<ffi.Double> filterState,
+  ffi.Pointer<ffi.Double> outPowers,
+  int maxPowers,
+  ffi.Pointer<ffi.UnsignedInt> powersWritten,
+);
+
+LoadedSourceLoudnessStatus measureLoadedSourceLoudness(
+  int soundHash,
+  int serialHi,
+  int serialLo,
+  int generationHi,
+  int generationLo,
+  int startFrame,
+  int frameCount,
+  int binFrames,
+  ffi.Pointer<ffi.Double> filterState,
+  ffi.Pointer<ffi.Double> outPowers,
+  int maxPowers,
+  ffi.Pointer<ffi.UnsignedInt> powersWritten,
+) {
+  return LoadedSourceLoudnessStatus.fromValue(
+    _measureLoadedSourceLoudness(
+      soundHash,
+      serialHi,
+      serialLo,
+      generationHi,
+      generationLo,
+      startFrame,
+      frameCount,
+      binFrames,
+      filterState,
+      outPowers,
+      maxPowers,
+      powersWritten,
+    ),
   );
 }
 
@@ -5322,6 +5445,39 @@ final class FlacInfoFFI extends ffi.Struct {
     ..ref.channels = channels
     ..ref.bits_per_sample = bits_per_sample
     ..ref.total_samples = total_samples;
+}
+
+/// Result of reading or measuring the PCM a loaded sound keeps in memory.
+enum LoadedSourceLoudnessStatus {
+  /// Done: every output was written.
+  loadedSourceLoudnessOk(0),
+
+  /// The engine or the source was in use: nothing was written. Retry later.
+  loadedSourceLoudnessBusy(1),
+
+  /// The sound keeps no complete mono or stereo float PCM in memory, or the
+  /// engine is not initialized.
+  loadedSourceLoudnessUnsupported(2),
+
+  /// The sound was disposed, replaced or reset since its info was read.
+  loadedSourceLoudnessSourceChanged(3),
+
+  /// A null pointer, an unknown hash or a step outside the rules.
+  loadedSourceLoudnessInvalidArgument(4);
+
+  final int value;
+  const LoadedSourceLoudnessStatus(this.value);
+
+  static LoadedSourceLoudnessStatus fromValue(int value) => switch (value) {
+    0 => loadedSourceLoudnessOk,
+    1 => loadedSourceLoudnessBusy,
+    2 => loadedSourceLoudnessUnsupported,
+    3 => loadedSourceLoudnessSourceChanged,
+    4 => loadedSourceLoudnessInvalidArgument,
+    _ => throw ArgumentError(
+      'Unknown value for LoadedSourceLoudnessStatus: $value',
+    ),
+  };
 }
 
 final class M4aMetadataFFI extends ffi.Struct {

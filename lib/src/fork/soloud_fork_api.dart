@@ -1,6 +1,6 @@
 // fork: the code of GPhil's additions to `SoLoud`: native capture, the
-// domain idle stop, atomic voice-group start, playback anchors and the engine
-// session counter.
+// domain idle stop, atomic voice-group start, playback anchors, the
+// loaded-source loudness measurement and the engine session counter.
 // The public members, with their docs, are declared in soloud.dart (the block
 // between `// fork: begin` and `// fork: end`) and forward here, so upstream
 // merges touch only that block and the other `// fork:` hook lines.
@@ -249,6 +249,66 @@ mixin _SoLoudForkApi {
     if (error != PlayerErrors.noError) {
       throw SoLoudCppException.fromPlayerError(error);
     }
+  }
+
+  Future<LoadedSourceLoudness> _forkMeasureLoadedSourceLoudness(
+    AudioSource source, {
+    required bool Function()? isCancelled,
+    required void Function(Duration elapsed)? onStepMeasured,
+    required Duration timeLimit,
+  }) {
+    final soloud = _soloud;
+    if (!soloud.isInitialized) {
+      return Future.value(
+        LoadedSourceLoudness.failed(LoadedSourceLoudnessOutcome.unsupported),
+      );
+    }
+    final session = _engineSession;
+    final hash = source.soundHash;
+    final bindings = soloud._controller.soLoudFFI;
+    return runLoadedSourceLoudness(
+      isLive: () => loadedSourceIsLive(
+        engineInitialized: soloud.isInitialized,
+        sameEngineSession: _engineSession == session,
+        registered: soloud._activeSounds[hash],
+        source: source,
+      ),
+      isCancelled: isCancelled,
+      onStep: onStepMeasured,
+      timeLimit: timeLimit,
+      readInfo: () => bindings.getLoadedSourcePcmInfo(hash),
+      measureStep: (info, startFrame, frameCount, binFrames, state, powers) =>
+          bindings.measureLoadedSourceLoudness(
+            hash,
+            serialHi: info.serialHi,
+            serialLo: info.serialLo,
+            generationHi: info.generationHi,
+            generationLo: info.generationLo,
+            startFrame: startFrame,
+            frameCount: frameCount,
+            binFrames: binFrames,
+            filterState: state,
+            powers: powers,
+          ),
+    );
+  }
+
+  LoadedSourceLoudnessValidity _forkLoadedSourceLoudnessValidity(
+    AudioSource source,
+    LoadedSourceLoudness measurement,
+  ) {
+    final soloud = _soloud;
+    final hash = source.soundHash;
+    return loadedSourceLoudnessValidity(
+      measurement: measurement,
+      isLive: loadedSourceIsLive(
+        engineInitialized: soloud.isInitialized,
+        sameEngineSession: true,
+        registered: soloud._activeSounds[hash],
+        source: source,
+      ),
+      readInfo: () => soloud._controller.soLoudFFI.getLoadedSourcePcmInfo(hash),
+    );
   }
 
   /// Called by `SoLoud._predeinit` before it requests the engine shutdown.

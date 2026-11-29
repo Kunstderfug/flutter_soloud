@@ -1,6 +1,7 @@
 // fork: the native side of GPhil's additions to the bindings: microphone
 // capture with its Dart-owned output storage, the domain idle stop, atomic
-// voice-group start and playback anchors. See FORK_MAINTENANCE.md.
+// voice-group start, playback anchors and the loaded-source loudness
+// measurement. See FORK_MAINTENANCE.md.
 part of '../bindings/bindings_player_ffi.dart';
 
 // ignore_for_file: omit_local_variable_types
@@ -470,5 +471,97 @@ mixin _FlutterSoLoudFfiFork on FlutterSoLoud {
   PlayerErrors seekPrecise(SoundHandle handle, double seconds) {
     final error = native.seekPrecise(handle.id, seconds);
     return PlayerErrors.values[error.value];
+  }
+
+  @override
+  ({
+    LoadedSourceLoudnessStatus status,
+    int serialHi,
+    int serialLo,
+    int generationHi,
+    int generationLo,
+    int sampleRate,
+    int channels,
+    int frameCount,
+  })
+  getLoadedSourcePcmInfo(SoundHash soundHash) {
+    return using((arena) {
+      final out = arena<ffi.UnsignedInt>(7);
+      final status = native.getLoadedSourcePcmInfo(
+        soundHash.hash,
+        out,
+        out + 1,
+        out + 2,
+        out + 3,
+        out + 4,
+        out + 5,
+        out + 6,
+      );
+      return (
+        status: LoadedSourceLoudnessStatus.fromValue(status.value),
+        serialHi: out[0],
+        serialLo: out[1],
+        generationHi: out[2],
+        generationLo: out[3],
+        sampleRate: out[4],
+        channels: out[5],
+        frameCount: out[6],
+      );
+    });
+  }
+
+  @override
+  ({LoadedSourceLoudnessStatus status, int powersWritten})
+  measureLoadedSourceLoudness(
+    SoundHash soundHash, {
+    required int serialHi,
+    required int serialLo,
+    required int generationHi,
+    required int generationLo,
+    required int startFrame,
+    required int frameCount,
+    required int binFrames,
+    required Float64List filterState,
+    required Float64List powers,
+  }) {
+    // The native step reads and writes exactly this many doubles of state.
+    if (filterState.length != loadedSourceLoudnessStateSize ||
+        powers.isEmpty) {
+      return (
+        status: LoadedSourceLoudnessStatus.invalidArgument,
+        powersWritten: 0,
+      );
+    }
+    return using((arena) {
+      final state = arena<ffi.Double>(filterState.length);
+      state.asTypedList(filterState.length).setAll(0, filterState);
+      final out = arena<ffi.Double>(powers.length);
+      final written = arena<ffi.UnsignedInt>();
+      final status = LoadedSourceLoudnessStatus.fromValue(
+        native
+            .measureLoadedSourceLoudness(
+              soundHash.hash,
+              serialHi,
+              serialLo,
+              generationHi,
+              generationLo,
+              startFrame,
+              frameCount,
+              binFrames,
+              state,
+              out,
+              powers.length,
+              written,
+            )
+            .value,
+      );
+      if (status != LoadedSourceLoudnessStatus.ok) {
+        return (status: status, powersWritten: 0);
+      }
+      final count = written.value;
+      filterState.setAll(0, state.asTypedList(filterState.length));
+      powers.setRange(0, count, out.asTypedList(count));
+      return (status: status, powersWritten: count);
+    });
   }
 }

@@ -110,6 +110,34 @@ extern "C"
   FFI_PLUGIN_EXPORT enum PlayerErrors seekPrecise(unsigned int handle,
                                                   double seconds);
 
+  // Loaded-source loudness (src/fork/loaded_source_loudness.cpp).
+
+  /// Describes the float PCM sound [soundHash] keeps in memory, for
+  /// measureLoadedSourceLoudness(). 64-bit values are split into 32-bit
+  /// halves so the web needs no BigInt. Every output is zeroed first and
+  /// stays zero unless the result is loadedSourceLoudnessOk. Never waits for
+  /// a lock: busy means try again later.
+  FFI_PLUGIN_EXPORT enum LoadedSourceLoudnessStatus getLoadedSourcePcmInfo(
+      unsigned int soundHash, unsigned int *serialHi, unsigned int *serialLo,
+      unsigned int *generationHi, unsigned int *generationLo,
+      unsigned int *sampleRate, unsigned int *channels,
+      unsigned int *frameCount);
+
+  /// Measures [frameCount] (1..65536) frames from [startFrame] of the sound
+  /// getLoadedSourcePcmInfo() described with this serial and generation:
+  /// BS.1770 K-weighted channel-summed power per [binFrames] bin (the 100 ms
+  /// bin of its rate). [filterState] (8 doubles, zero for the first step)
+  /// carries the filters into the next step. Steps start on a bin and every
+  /// step but the last covers whole bins. All or nothing: [filterState] and
+  /// [outPowers] change, and [powersWritten] is set, only on
+  /// loadedSourceLoudnessOk; [powersWritten] is 0 otherwise.
+  FFI_PLUGIN_EXPORT enum LoadedSourceLoudnessStatus measureLoadedSourceLoudness(
+      unsigned int soundHash, unsigned int serialHi, unsigned int serialLo,
+      unsigned int generationHi, unsigned int generationLo,
+      unsigned int startFrame, unsigned int frameCount, unsigned int binFrames,
+      double *filterState, double *outPowers, unsigned int maxPowers,
+      unsigned int *powersWritten);
+
   // ---------------------------------------------------------------------------
   // CLAP plugin hosting (src/clap_bindings.cpp). Declared on every native
   // platform; without SOLOUD_ENABLE_CLAP (the `enable_clap` user define, macOS

@@ -15,12 +15,13 @@ fails with a message that names the cause.
 
 | Area | Files the fork owns | Hooks in upstream files |
 |---|---|---|
-| Public Dart API (capture, idle stop, voice-group start, engine session, playback anchors) | `lib/src/fork/soloud_fork_api.dart` (a part of `soloud.dart`: the private mixin `_SoLoudForkApi`) | `lib/src/soloud.dart`: the `part` line, two lifecycle calls, and one `// fork: begin` ... `// fork: end` block of public forwarders. The forwarders keep the dartdoc pages and let mocktail mocks see the members. |
-| Dart bindings | `lib/src/fork/bindings_player_fork.dart`, `bindings_ffi_fork.dart`, `bindings_player_web_fork.dart` (mixins, parts of the binding files) | `bindings_player.dart`, `bindings_player_ffi.dart`, `bindings_player_web.dart`: `part` lines and `with` clauses. `js_extension.dart`: the web binding of `scheduleVoiceGroupStartAt`. |
-| Fork enums and types | `lib/src/fork/fork_enums.dart` (`VoiceGroupStartResult`, `ClapHostEventType`, `ClapNoteDialect`); `lib/src/fork/playback_anchor.dart` (`PlaybackAnchorState`, `PlaybackAnchor`, `PlaybackAnchors`, re-exported by `fork_enums.dart`) | `lib/src/enums.dart`: one export line. |
+| Public Dart API (capture, idle stop, voice-group start, engine session, playback anchors, loaded-source loudness) | `lib/src/fork/soloud_fork_api.dart` (a part of `soloud.dart`: the private mixin `_SoLoudForkApi`) | `lib/src/soloud.dart`: the `part` line, two lifecycle calls, and one `// fork: begin` ... `// fork: end` block of public forwarders. The forwarders keep the dartdoc pages and let mocktail mocks see the members. |
+| Dart bindings | `lib/src/fork/bindings_player_fork.dart`, `bindings_ffi_fork.dart`, `bindings_player_web_fork.dart` (mixins, parts of the binding files) | `bindings_player.dart`, `bindings_player_ffi.dart`, `bindings_player_web.dart`: `part` lines and `with` clauses. `js_extension.dart`: the web bindings of `scheduleVoiceGroupStartAt`, `getLoadedSourcePcmInfo` and `measureLoadedSourceLoudness`, and `setValue` for doubles. |
+| Fork enums and types | `lib/src/fork/fork_enums.dart` (`VoiceGroupStartResult`, `ClapHostEventType`, `ClapNoteDialect`, `LoadedSourceLoudnessStatus`); `lib/src/fork/playback_anchor.dart` (`PlaybackAnchorState`, `PlaybackAnchor`, `PlaybackAnchors`, re-exported by `fork_enums.dart`) | `lib/src/enums.dart`: one export line; `LoadedSourceLoudnessStatus` in `src/enums.h` (marked `// fork:`). |
 | Input capture | `lib/src/capture/`, `lib/src/helpers/capture_device.dart`, `src/capture/`, `src/wavpack/` (vendored WavPack encoder) | Exports in `lib/flutter_soloud.dart`; the native exports (see below). |
 | CLAP plugin hosting (desktop) | `lib/src/clap/` (its own API, not part of the mixin), `src/clap/`, `src/clap_bindings.cpp`, `src/plugin_ui/`, `src/plugin_audio_barrier.h`; declarations in `src/fork/fork_bindings.h` | `src/bindings.h` includes `fork/fork_bindings.h`; `hook/build.dart` (`enable_clap`). |
 | Classical Leveler filter | `lib/src/filters/classical_leveler_filter.dart`, `src/filters/classical_leveler_*`, `src/filters/classical_k_weighting.h` | `FilterType.classicalLevelerFilter` in `lib/src/filters/filters.dart` and `ClassicalLevelerFilter` in `src/enums.h` (both after `customFilter`); `isValidFilterType` in `src/bindings.cpp`; `src/filters/filters.{h,cpp}`. |
+| Loaded-source loudness (GPhil's Classical Leveler look-ahead on every platform) | `lib/src/fork/loaded_source_loudness.dart` (result type, the step loop and the validity check), `src/fork/loaded_source_loudness.{h,cpp}` (K-weighted 100 ms bins from a `Wav`'s planar `mData` or a finished preserved `BufferStream` holding float PCM, fed as floats or decoded from `BufferType.auto` bytes; one step of at most 65536 frames per call) | `ActiveSound::forkSerial` in `src/active_sound.h` and one line in `Player::addSound` (`src/player.cpp`), both marked `// fork:`; the file in `src/CMakeLists.txt`; one export in `lib/flutter_soloud.dart`. |
 | Native fork exports | `src/fork/` (`fork_bindings.h` is an ffigen entry point in `ffigen.yaml`; `player_playback_anchor.cpp` holds `getPlaybackAnchors` and `seekPrecise`) | `src/bindings.{h,cpp}`, `src/player.{h,cpp}`: marked `// fork:`. |
 | Other native changes | none | `src/filters/filters.cpp`, `src/vst3/vst3_host.cpp`, `src/vst3/vst3_editor_macos.mm`, `src/device_lifecycle_test_hooks.h`. |
 | Vendored SoLoud changes | `src/soloud/src/core/soloud_core_voicegroup_start.cpp` (voice-group start at one deadline); `soloud_core_playback_anchor.cpp` (`Soloud::getPlaybackAnchors`: where each voice's next source frame is heard) and `soloud_fork_playback.h` (the loop-frame, mixer-step and read-cursor helpers it shares with the mixer) | `src/soloud/`: marked `// ###### flutter_soloud local patch (...) ######` or `// fork:`. The playback anchors add one-line hooks in `soloud.cpp` (the mixer step and its `static_assert`), `soloud_core_basicops.cpp` (`seek` follows the real read cursor), `soloud_core_looping.cpp` (a loop wrap seeks to the exact loop frame), `soloud_core_voicegroup_start.cpp` (a bus member's delay is in its bus's time), and virtual `fork_getSourceCursor` / `fork_busPassInfo` in `soloud_audiosource.h`, `soloud_wav.h` and `soloud_bus.h`. |
@@ -160,6 +161,31 @@ conflict. Each has a test that fails, named in brackets.
 - **Native return types.** Upstream may change what an export returns (for
   example `getFilterParams` returns a `PlayerErrors` code, not a bool). The
   fork's native tests must follow. [`test/fork/all.sh`]
+- **Loaded-source PCM layout.** `measureLoadedSourceLoudness` reads SoLoud's
+  `Wav::mData` (planar float, `mSampleCount` frames per channel) and a
+  `BufferStream`'s `PCMBuffer` (interleaved float, `PRESERVED` buffering,
+  ended, read offset 0). A stream counts when it was fed `PCM_F32LE`, or
+  `AUTO` bytes whose decoder has nothing left (`hasPendingData()`), and,
+  natively, only while `mBackgroundDecodeThread` is not joinable: that
+  thread changes the decoder without a lock, so it is checked first. On the
+  web `setDataIsEnded()` drains the decoder itself, and `loadMem`/`loadUrl`
+  never make a `Wav`: MP3, FLAC, Ogg, Opus and WAV become `AUTO` streams and
+  M4A/AAC browser-decoded float streams (`_loadMemWeb` in
+  `lib/src/soloud.dart`). The measurement takes `sounds_mutex` and the
+  buffer mutex with `try_lock` only, so it never blocks the mixer. If
+  upstream changes either layout, how a buffer stream decodes, drains or
+  releases played data, or the K-weighting in
+  `classical_k_weighting.h`, the bins change: bump
+  `LoadedSourceLoudness.derivationVersion` so cached envelopes are measured
+  again. [`test/fork/run_loaded_source_loudness_test.sh` checks golden bins,
+  the planar and interleaved paths, decoded `AUTO` streams against the same
+  file loaded into a `Wav`, refusal while the decode thread exists, the
+  locks and source changes between steps;
+  `loaded_source_loudness_engine_test.dart` checks the same golden bins
+  through Dart on the real engine;
+  `test/common/loaded_source_loudness_web_test.dart` (browser, both WASM
+  builds) checks real `loadMem`/`loadUrl` MP3 and FLAC against the native
+  bins and that Ogg, Opus, WAV and M4A measure]
 - **Vendored SoLoud.** The local patches in `src/soloud/` (render-ahead,
   device callbacks, mix checkpoints, voice groups, playback anchors) conflict
   whenever upstream updates SoLoud. Keep every marked patch.

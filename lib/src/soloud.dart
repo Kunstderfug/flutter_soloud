@@ -15,6 +15,7 @@ import 'package:flutter_soloud/src/capture/soloud_capture.dart'; // fork:
 import 'package:flutter_soloud/src/enums.dart';
 import 'package:flutter_soloud/src/exceptions/exceptions.dart';
 import 'package:flutter_soloud/src/filters/filters.dart';
+import 'package:flutter_soloud/src/fork/loaded_source_loudness.dart'; // fork:
 import 'package:flutter_soloud/src/helpers/argument_checks.dart';
 import 'package:flutter_soloud/src/helpers/capture_device.dart'; // fork:
 import 'package:flutter_soloud/src/helpers/looping_region.dart';
@@ -6099,6 +6100,59 @@ interface class SoLoud with _SoLoudForkApi {
   /// [SoLoudCppException] for the same errors as [seek].
   void seekPrecise(SoundHandle handle, double seconds) =>
       _forkSeekPrecise(handle, seconds);
+
+  /// Measures the K-weighted loudness of [source] from the PCM the engine
+  /// already keeps in memory for it, without decoding the file again and
+  /// without copying the PCM into Dart.
+  ///
+  /// Works for a sound loaded into memory (`LoadMode.memory`) and for a
+  /// complete buffer stream kept with `BufferingType.preserved`, fed either
+  /// float PCM or encoded bytes (`BufferType.auto`) it has decoded in full.
+  /// On the web every loaded file is such a stream: [loadMem] and [loadUrl]
+  /// decode MP3, FLAC, Ogg, Opus and WAV in a `BufferType.auto` stream, and
+  /// M4A/AAC through the browser into a float stream. Natively, an auto
+  /// stream whose decoding went on in the background after [setDataIsEnded]
+  /// stays unsupported until it is reset. Anything else is
+  /// [LoadedSourceLoudnessOutcome.unsupported]. The measurement runs in
+  /// native steps of at most [LoadedSourceLoudness.maxStepFrames] frames and
+  /// gives the event loop a turn between them; [onStepMeasured] receives the
+  /// duration of every step.
+  ///
+  /// It stops with [LoadedSourceLoudnessOutcome.sourceChanged] when [source]
+  /// is disposed (from the moment `disposeSource` begins), reloaded, reset
+  /// or changed between steps, or when the engine shuts down; with
+  /// [LoadedSourceLoudnessOutcome.cancelled] when [isCancelled] returns true
+  /// between steps; and with [LoadedSourceLoudnessOutcome.busy] when the
+  /// engine stays busy through the retries of one step; and with
+  /// [LoadedSourceLoudnessOutcome.timedOut] when the whole measurement takes
+  /// longer than [timeLimit] of wall time. Before [init] it returns
+  /// [LoadedSourceLoudnessOutcome.unsupported]. None of these throw.
+  Future<LoadedSourceLoudness> measureLoadedSourceLoudness(
+    AudioSource source, {
+    bool Function()? isCancelled,
+    void Function(Duration elapsed)? onStepMeasured,
+    Duration timeLimit = const Duration(seconds: 15),
+  }) => _forkMeasureLoadedSourceLoudness(
+    source,
+    isCancelled: isCancelled,
+    onStepMeasured: onStepMeasured,
+    timeLimit: timeLimit,
+  );
+
+  /// Whether [source] still holds the PCM that [measurement], from
+  /// [measureLoadedSourceLoudness] of [source], read: one quick native
+  /// check, cheap enough for every planning tick, that never blocks the
+  /// mixer and never throws. For a failed measurement it tells whether
+  /// measuring again would read different PCM.
+  ///
+  /// [LoadedSourceLoudnessValidity.busy] means the engine could not tell
+  /// this time; do not use the bins until a later check says
+  /// [LoadedSourceLoudnessValidity.current]. After [deinit], or once
+  /// `disposeSource` has begun, it is [LoadedSourceLoudnessValidity.changed].
+  LoadedSourceLoudnessValidity loadedSourceLoudnessValidity(
+    AudioSource source,
+    LoadedSourceLoudness measurement,
+  ) => _forkLoadedSourceLoudnessValidity(source, measurement);
 
   // fork: end
 }

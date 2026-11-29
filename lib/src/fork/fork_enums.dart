@@ -1,5 +1,5 @@
-// fork: the enums GPhil's additions use: atomic voice-group start and the
-// CLAP host. Re-exported from enums.dart, so `src/enums.dart` imports and the
+// fork: the enums GPhil's additions use: atomic voice-group start, the
+// loaded-source loudness measurement and the CLAP host. Re-exported from enums.dart, so `src/enums.dart` imports and the
 // package's public API see them as before. See FORK_MAINTENANCE.md.
 
 export 'playback_anchor.dart';
@@ -50,6 +50,55 @@ enum VoiceGroupStartResult {
     7 => memberNotPaused,
     8 => deadlineReached,
     _ => throw ArgumentError('Unknown value for VoiceGroupStartResult: $value'),
+  };
+}
+
+/// Doubles of filter state one loaded-source loudness step carries: two
+/// channels of two biquads (`kLoadedSourceLoudnessStateSize` in
+/// src/fork/loaded_source_loudness.h).
+const int loadedSourceLoudnessStateSize = 8;
+
+/// The most bins one loaded-source loudness step can produce
+/// (`kLoadedSourceLoudnessMaxPowers`).
+const int loadedSourceLoudnessMaxPowers = 82;
+
+/// Result of reading or measuring the float PCM a loaded sound keeps in
+/// memory (`getLoadedSourcePcmInfo` and `measureLoadedSourceLoudness`).
+///
+/// WARNING: Keep these in sync with `LoadedSourceLoudnessStatus` in
+/// `src/enums.h`.
+enum LoadedSourceLoudnessStatus {
+  /// Done: every output was written.
+  ok(0),
+
+  /// The engine or the source was in use: nothing was written. Retry later.
+  busy(1),
+
+  /// The sound keeps no complete mono or stereo float PCM in memory, or the
+  /// engine is not initialized.
+  unsupported(2),
+
+  /// The sound was disposed, replaced or reset since its info was read.
+  sourceChanged(3),
+
+  /// A null pointer, an unknown hash or a step outside the rules.
+  invalidArgument(4);
+
+  const LoadedSourceLoudnessStatus(this.value);
+
+  /// The integer returned by the native API.
+  final int value;
+
+  /// Maps a native integer result to its Dart value.
+  static LoadedSourceLoudnessStatus fromValue(int value) => switch (value) {
+    0 => ok,
+    1 => busy,
+    2 => unsupported,
+    3 => sourceChanged,
+    4 => invalidArgument,
+    _ => throw ArgumentError(
+      'Unknown value for LoadedSourceLoudnessStatus: $value',
+    ),
   };
 }
 

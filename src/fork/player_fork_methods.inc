@@ -2,7 +2,8 @@
 // which includes this file inside `class Player`'s public section. Declarations
 // only. Bodies: src/capture/capture_session.cpp (capture),
 // src/fork/player_voice_group.cpp (voice-group start),
-// src/fork/player_playback_anchor.cpp (playback anchors) and src/player.cpp
+// src/fork/player_playback_anchor.cpp (playback anchors),
+// src/fork/loaded_source_loudness.cpp (loaded-source loudness) and src/player.cpp
 // (requestAudioDeviceIdleStop, which is part of the device-lifecycle
 // scheduler there).
 //
@@ -95,3 +96,39 @@
   /// @brief [seek] with a double time, so a far position lands on its exact
   /// source frame. Same checks as [seek].
   PlayerErrors seekPrecise(SoLoud::handle handle, double seconds);
+
+  // Loaded-source loudness (src/fork/loaded_source_loudness.cpp).
+
+  /// @brief The next process-unique load serial for addSound(): 1, 2, ...,
+  /// never reused, not even by a new engine. Saturates: once the counter is
+  /// spent it returns 0 ("no identity"), and loads still succeed.
+  static uint64_t nextLoadedSourceSerial() noexcept;
+
+  /// @brief Describe the float PCM sound [soundHash] keeps in memory: a Wav,
+  /// or a complete PRESERVED float BufferStream. Mono or stereo only. Never
+  /// waits: busy when sounds_mutex or the stream's buffer mutex is taken.
+  LoadedSourceLoudnessStatus getLoadedSourcePcmInfo(unsigned int soundHash,
+                                                    uint64_t &serial,
+                                                    uint64_t &generation,
+                                                    unsigned int &sampleRate,
+                                                    unsigned int &channels,
+                                                    unsigned int &frameCount);
+
+  /// @brief Measure one step of BS.1770 K-weighted channel-summed power in
+  /// [binFrames] bins over frames [startFrame, startFrame + frameCount) of
+  /// the sound pinned by [serial] and [generation]. [filterState] (8 doubles,
+  /// two channels of two biquads) carries the filter from the step before
+  /// and receives it after. All or nothing: on any status but ok neither
+  /// [filterState] nor [outPowers] changes. Never waits for a lock and never
+  /// touches the audio mutex, the voices or the sound.
+  LoadedSourceLoudnessStatus measureLoadedSourceLoudness(
+      unsigned int soundHash,
+      uint64_t serial,
+      uint64_t generation,
+      unsigned int startFrame,
+      unsigned int frameCount,
+      unsigned int binFrames,
+      double *filterState,
+      double *outPowers,
+      unsigned int maxPowers,
+      unsigned int &powersWritten);

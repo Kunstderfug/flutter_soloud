@@ -12,6 +12,7 @@
 #endif
 
 #include <atomic>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <new>
@@ -386,6 +387,105 @@ extern "C"
     catch (...)
     {
       return unknownError;
+    }
+  }
+
+  /////////////////////////////////////////
+  /// Loaded-source loudness
+  /////////////////////////////////////////
+  //
+  // Both exports pin the Player with InitDeinitTryLock rather than a
+  // PlayerLease. Every write of `player` holds init_deinit_mutex: initEngine()
+  // replaces it under that lock, and dispose() destroys and recreates it in
+  // disposeLocked(), which runs under it too. So a held try-lock keeps the
+  // Player alive for the whole call, and a failed one returns busy at once
+  // instead of waiting behind an init or a teardown the way PlayerLease's
+  // shared lock would. A disposeSound() export also takes init_deinit_mutex,
+  // so it cannot run inside one measurement step; the step re-checks the
+  // sound's serial and stream generation on every copy for the changes that
+  // can (resetBufferStream(), and sound changes under sounds_mutex).
+
+  FFI_PLUGIN_EXPORT enum LoadedSourceLoudnessStatus getLoadedSourcePcmInfo(
+      unsigned int soundHash, unsigned int *serialHi, unsigned int *serialLo,
+      unsigned int *generationHi, unsigned int *generationLo,
+      unsigned int *sampleRate, unsigned int *channels,
+      unsigned int *frameCount)
+  {
+    unsigned int *outputs[] = {serialHi, serialLo, generationHi, generationLo,
+                               sampleRate, channels, frameCount};
+    for (unsigned int *out : outputs)
+    {
+      if (out == nullptr)
+        return loadedSourceLoudnessInvalidArgument;
+    }
+    for (unsigned int *out : outputs)
+      *out = 0;
+    try
+    {
+      // Nonblocking admission: no init or dispose can start while it holds.
+      soloud_fork::InitDeinitTryLock guard;
+      if (!guard.ownsLock())
+        return loadedSourceLoudnessBusy;
+      if (!gPlayer)
+        return loadedSourceLoudnessUnsupported;
+      uint64_t serial = 0;
+      uint64_t generation = 0;
+      unsigned int rate = 0;
+      unsigned int count = 0;
+      unsigned int frames = 0;
+      const LoadedSourceLoudnessStatus status = gPlayer->getLoadedSourcePcmInfo(
+          soundHash, serial, generation, rate, count, frames);
+      if (status != loadedSourceLoudnessOk)
+        return status;
+      *serialHi = static_cast<unsigned int>(serial >> 32);
+      *serialLo = static_cast<unsigned int>(serial & 0xffffffffu);
+      *generationHi = static_cast<unsigned int>(generation >> 32);
+      *generationLo = static_cast<unsigned int>(generation & 0xffffffffu);
+      *sampleRate = rate;
+      *channels = count;
+      *frameCount = frames;
+      return loadedSourceLoudnessOk;
+    }
+    catch (...)
+    {
+      return loadedSourceLoudnessBusy;
+    }
+  }
+
+  FFI_PLUGIN_EXPORT enum LoadedSourceLoudnessStatus measureLoadedSourceLoudness(
+      unsigned int soundHash, unsigned int serialHi, unsigned int serialLo,
+      unsigned int generationHi, unsigned int generationLo,
+      unsigned int startFrame, unsigned int frameCount, unsigned int binFrames,
+      double *filterState, double *outPowers, unsigned int maxPowers,
+      unsigned int *powersWritten)
+  {
+    if (powersWritten == nullptr)
+      return loadedSourceLoudnessInvalidArgument;
+    *powersWritten = 0;
+    try
+    {
+      soloud_fork::InitDeinitTryLock guard;
+      if (!guard.ownsLock())
+        return loadedSourceLoudnessBusy;
+      if (!gPlayer)
+        return loadedSourceLoudnessUnsupported;
+      const uint64_t serial =
+          (static_cast<uint64_t>(serialHi) << 32) | serialLo;
+      const uint64_t generation =
+          (static_cast<uint64_t>(generationHi) << 32) | generationLo;
+      unsigned int written = 0;
+      const LoadedSourceLoudnessStatus status =
+          gPlayer->measureLoadedSourceLoudness(
+              soundHash, serial, generation, startFrame, frameCount, binFrames,
+              filterState, outPowers, maxPowers, written);
+      if (status == loadedSourceLoudnessOk)
+        *powersWritten = written;
+      return status;
+    }
+    catch (...)
+    {
+      // bad_alloc of the copy buffer: nothing was written; try again later.
+      return loadedSourceLoudnessBusy;
     }
   }
 

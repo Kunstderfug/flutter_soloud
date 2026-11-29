@@ -1,7 +1,7 @@
 ---
 name: flutter-soloud-loading
-version: 4
-description: Teaches how to load audio into flutter_soloud via loadAsset/loadMem/loadFile/loadUrl and joinTwoSources, choose between LoadMode.memory and LoadMode.disk, and manage the AudioSource lifecycle (disposeSource, autoDispose, allInstancesFinished). Use when a user asks to load or play an audio file, asset, URL, or byte buffer, to preload game sound effects (gunshots, footsteps, UI clicks) or background music, to fix load errors, "no sound" bugs or sounds that start late because they are loaded when played, to handle web platform constraints, or to clean up/dispose loaded sounds.
+version: 5
+description: Teaches how to load audio into flutter_soloud via loadAsset/loadMem/loadFile/loadUrl and joinTwoSources, choose between LoadMode.memory and LoadMode.disk, and manage the AudioSource lifecycle (disposeSource, autoDispose, allInstancesFinished). Use when a user asks to load or play an audio file, asset, URL, or byte buffer, to preload game sound effects (gunshots, footsteps, UI clicks) or background music, to fix load errors, "no sound" bugs or sounds that start late because they are loaded when played, to handle web platform constraints, to measure the loudness of a sound that is already loaded, or to clean up/dispose loaded sounds.
 ---
 
 Loading in flutter_soloud is a two-step model, unlike audioplayers/just_audio: you first *load* bytes into the SoLoud C++ engine and get an `AudioSource` handle, then `play()` it any number of times, and finally *dispose* it yourself. There is no `setUrl`/`AudioPlayer` object that owns a resource for you — the `AudioSource` is just a hash (`soundHash`) referencing native memory until you dispose it.
@@ -117,6 +117,16 @@ try {
 
 `loadAsset` with a missing asset key throws the same `FlutterError` as `AssetBundle.load` — not a `SoLoudException`.
 
+### Measuring a loaded sound's loudness
+
+`Future<LoadedSourceLoudness> measureLoadedSourceLoudness(AudioSource source, {bool Function()? isCancelled, void Function(Duration)? onStepMeasured, Duration timeLimit = const Duration(seconds: 15)})` returns K-weighted (BS.1770) power per 100 ms bin, measured from the PCM the engine already holds. It does not decode the file again and does not copy PCM into Dart. It runs in native steps of at most `LoadedSourceLoudness.maxStepFrames` (65536) frames and gives the event loop a turn between them. Each step only *tries* the engine's locks, so it never blocks the mixer and is safe while the sound plays.
+
+- **What it can measure:** a `LoadMode.memory` sound, or a finished `BufferingType.preserved` buffer stream fed float PCM or `BufferType.auto` bytes that are fully decoded. On Web every loaded file is such a stream: `loadMem`/`loadUrl` decode MP3, FLAC, Ogg, Opus and WAV in an auto stream, and the browser decodes M4A/AAC into a float stream. So a normal web load can be measured.
+- **What it cannot:** `LoadMode.disk`, an unfinished or released stream, and, natively, an auto stream that is still decoding in the background after `setDataIsEnded`. These give `LoadedSourceLoudnessOutcome.unsupported`.
+- **Outcomes, never thrown:** `measured` (bins in `powers`), `unsupported`, `busy` (the engine stayed locked through one step's retries; try later), `sourceChanged` (disposed, reloaded, reset or engine restarted mid-measurement), `cancelled` (`isCancelled` returned true between steps), `timedOut` (past `timeLimit`, for example in a throttled browser tab).
+- **Is it still valid?** Before using the bins, call `loadedSourceLoudnessValidity(source, result)`. It is one cheap, non-blocking check, fine on every planning tick. `current` means use the bins. `busy` means skip them this time and ask again. `changed` means measure again. `unsupported` means don't retry until the sound changes. Keep a result per `AudioSource` and check it, because reuse alone does not prove the PCM is the same: a reset and refill of the same stream is a new version.
+- **Fallback:** while a sound is not measured (unsupported, busy, timed out, or not yet reached), fall back to live analysis of the playing audio rather than waiting. Run one measurement at a time and measure only the sound needed next.
+
 ## Proactively recommend
 
 When the user's request or existing code matches the left column, propose the
@@ -151,7 +161,7 @@ rewrite working code, and do not propose it when the simpler call is enough.
 
 ## More depth
 
-- Demos/tests in the repo: `example/tests/tests/load_mem.dart`, `example/tests/tests/join_two_sources.dart`, `example/tests/tests/auto_dispose.dart`, `example/tests/tests/all_instances_finished.dart`, `example/tests/tests/async_multi_load.dart`. The main example app loads assets in `example/lib/main.dart`.
+- Demos/tests in the repo: `example/tests/tests/load_mem.dart`, `example/tests/tests/join_two_sources.dart`, `example/tests/tests/auto_dispose.dart`, `example/tests/tests/all_instances_finished.dart`, `example/tests/tests/async_multi_load.dart`. Loaded-sound loudness: `test/fork/loaded_source_loudness_engine_test.dart` and, in the browser, `test/common/loaded_source_loudness_web_test.dart`. The main example app loads assets in `example/lib/main.dart`.
 - Loader internals (temp files, cleanup): `lib/src/utils/loader_io.dart` and `lib/src/utils/loader_web.dart`.
 - Exception hierarchy: `lib/src/exceptions/exceptions.dart` and siblings.
 

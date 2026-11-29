@@ -976,6 +976,7 @@ Player::PendingSound Player::decodeMem(
 void Player::addSound(std::unique_ptr<ActiveSound> sound)
 {
     std::lock_guard<std::recursive_mutex> lock(sounds_mutex);
+    sound->forkSerial = nextLoadedSourceSerial(); // fork: loaded-source loudness
     const unsigned int soundHash = sound->soundHash;
     ActiveSound *const raw = sound.get();
     mSoundByHash[soundHash] = raw;

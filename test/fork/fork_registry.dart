@@ -29,6 +29,10 @@ const forkBeforeInitExempt = {
   'requestAudioDeviceIdleStop': 'documented: false before init',
   'scheduleVoiceGroupStartAt':
       'reports voiceGroupStartBackendNotInitialized in its result',
+  'measureLoadedSourceLoudness':
+      'returns LoadedSourceLoudnessOutcome.unsupported before init',
+  'loadedSourceLoudnessValidity':
+      'returns LoadedSourceLoudnessValidity.changed before init',
   'listCaptureDevices': 'the capture device is separate from the engine',
   'get isCaptureRecording': 'false without a capture session',
   'cancelCapture': 'throws its own error without a capture session',

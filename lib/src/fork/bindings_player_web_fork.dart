@@ -1,7 +1,7 @@
 // fork: the web side of GPhil's additions to the bindings. Capture, the
 // domain idle stop and playback anchors are not available on the web; atomic
-// voice-group start calls the WASM export, and seekPrecise calls seek.
-// See FORK_MAINTENANCE.md.
+// voice-group start and the loaded-source loudness measurement call the WASM
+// exports, and seekPrecise calls seek. See FORK_MAINTENANCE.md.
 part of '../bindings/bindings_player_web.dart';
 
 /// The fork's overrides of [FlutterSoLoud] for the web.
@@ -58,6 +58,124 @@ mixin _FlutterSoLoudWebFork on FlutterSoLoud {
   }
 
   static const double _largestFloat = 3.4028234663852886e38;
+
+  @override
+  ({
+    LoadedSourceLoudnessStatus status,
+    int serialHi,
+    int serialLo,
+    int generationHi,
+    int generationLo,
+    int sampleRate,
+    int channels,
+    int frameCount,
+  })
+  getLoadedSourcePcmInfo(SoundHash soundHash) {
+    final out = wasmMalloc(7 * 4);
+    if (out == 0) {
+      return (
+        status: LoadedSourceLoudnessStatus.unsupported,
+        serialHi: 0,
+        serialLo: 0,
+        generationHi: 0,
+        generationLo: 0,
+        sampleRate: 0,
+        channels: 0,
+        frameCount: 0,
+      );
+    }
+    try {
+      int word(int index) =>
+          wasmGetI32Value(out + index * 4, 'i32').toUnsigned(32);
+      final status = wasmGetLoadedSourcePcmInfo(
+        soundHash.hash,
+        out,
+        out + 4,
+        out + 8,
+        out + 12,
+        out + 16,
+        out + 20,
+        out + 24,
+      );
+      return (
+        status: LoadedSourceLoudnessStatus.fromValue(status),
+        serialHi: word(0),
+        serialLo: word(1),
+        generationHi: word(2),
+        generationLo: word(3),
+        sampleRate: word(4),
+        channels: word(5),
+        frameCount: word(6),
+      );
+    } finally {
+      wasmFree(out);
+    }
+  }
+
+  @override
+  ({LoadedSourceLoudnessStatus status, int powersWritten})
+  measureLoadedSourceLoudness(
+    SoundHash soundHash, {
+    required int serialHi,
+    required int serialLo,
+    required int generationHi,
+    required int generationLo,
+    required int startFrame,
+    required int frameCount,
+    required int binFrames,
+    required Float64List filterState,
+    required Float64List powers,
+  }) {
+    // The native step reads and writes exactly this many doubles of state.
+    if (filterState.length != loadedSourceLoudnessStateSize ||
+        powers.isEmpty) {
+      return (
+        status: LoadedSourceLoudnessStatus.invalidArgument,
+        powersWritten: 0,
+      );
+    }
+    // One block: the filter state, the powers, then the written count.
+    final statePtr = wasmMalloc((filterState.length + powers.length) * 8 + 8);
+    if (statePtr == 0) {
+      return (status: LoadedSourceLoudnessStatus.unsupported, powersWritten: 0);
+    }
+    final powersPtr = statePtr + filterState.length * 8;
+    final writtenPtr = powersPtr + powers.length * 8;
+    try {
+      for (var i = 0; i < filterState.length; i++) {
+        wasmSetF64Value(statePtr + i * 8, filterState[i], 'double');
+      }
+      final status = LoadedSourceLoudnessStatus.fromValue(
+        wasmMeasureLoadedSourceLoudness(
+          soundHash.hash,
+          serialHi,
+          serialLo,
+          generationHi,
+          generationLo,
+          startFrame,
+          frameCount,
+          binFrames,
+          statePtr,
+          powersPtr,
+          powers.length,
+          writtenPtr,
+        ),
+      );
+      if (status != LoadedSourceLoudnessStatus.ok) {
+        return (status: status, powersWritten: 0);
+      }
+      final count = wasmGetI32Value(writtenPtr, 'i32').toUnsigned(32);
+      for (var i = 0; i < filterState.length; i++) {
+        filterState[i] = wasmGetF64Value(statePtr + i * 8, 'double');
+      }
+      for (var i = 0; i < count; i++) {
+        powers[i] = wasmGetF64Value(powersPtr + i * 8, 'double');
+      }
+      return (status: status, powersWritten: count);
+    } finally {
+      wasmFree(statePtr);
+    }
+  }
 
   @override
   ({PlayerErrors error, SoLoudCaptureStartResult? result}) startCapture(

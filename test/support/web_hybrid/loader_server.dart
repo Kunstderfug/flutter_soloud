@@ -11,6 +11,8 @@
 //   /empty.wav    200 with an empty body, CORS allowed
 //   /garbage.wav  200 with bytes that are no audio, CORS allowed
 //   /slow.wav     a valid WAV after a 1.5 s delay, CORS allowed
+//   /asset/<name> example/assets/audio/<name>, CORS allowed (404 if missing);
+//                 used by test/common/loaded_source_loudness_web_test.dart
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
@@ -90,6 +92,16 @@ Future<void> hybridMain(StreamChannel<Object?> channel) async {
         cors();
         await Future<void>.delayed(const Duration(milliseconds: 1500));
         res.add(wav);
+        await res.close();
+      case final path when path.startsWith('/asset/'):
+        cors();
+        final name = path.substring('/asset/'.length);
+        final file = File('example/assets/audio/$name');
+        if (name.contains('/') || !file.existsSync()) {
+          res.statusCode = 404;
+        } else {
+          res.add(file.readAsBytesSync());
+        }
         await res.close();
       default:
         res.statusCode = 404;

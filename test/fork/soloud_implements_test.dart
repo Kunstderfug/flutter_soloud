@@ -70,6 +70,8 @@ void main() {
       soloud.captureLevelSnapshot,
       soloud.getPlaybackAnchors,
       soloud.seekPrecise,
+      soloud.measureLoadedSourceLoudness,
+      soloud.loadedSourceLoudnessValidity,
     ];
     expect(members, everyElement(isA<Function>()));
     expect(soloud.isCaptureRecording, isFalse);

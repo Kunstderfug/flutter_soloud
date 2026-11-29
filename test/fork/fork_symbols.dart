@@ -48,6 +48,9 @@ const forkFfiSymbols = {
   // Playback anchors.
   'getPlaybackAnchors',
   'seekPrecise',
+  // Loaded-source loudness (bound on the web).
+  'getLoadedSourcePcmInfo',
+  'measureLoadedSourceLoudness',
 };
 
 /// Prefixes of fork FFI symbol families, with the reason none of them is

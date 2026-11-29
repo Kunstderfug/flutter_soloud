@@ -85,6 +85,10 @@ external String wasmUtf8ToString(int ptrAddress);
 @JS('Module_soloud.setValue')
 external void wasmSetValue(int ptrAddress, int value, String type);
 
+// fork: writes a double, for the loaded-source loudness filter state.
+@JS('Module_soloud.setValue')
+external void wasmSetF64Value(int ptrAddress, double value, String type);
+
 @JS('Module_soloud.cwrap')
 external JSFunction wasmCwrap(
   JSString fName,
@@ -591,6 +595,35 @@ external int wasmScheduleVoiceGroupStartAt(
   int requiredMainHandle,
   int expectedMemberCount,
   double engineDeadline,
+);
+
+// fork: loaded-source loudness.
+@JS('Module_soloud._getLoadedSourcePcmInfo')
+external int wasmGetLoadedSourcePcmInfo(
+  int soundHash,
+  int serialHiPtr,
+  int serialLoPtr,
+  int generationHiPtr,
+  int generationLoPtr,
+  int sampleRatePtr,
+  int channelsPtr,
+  int frameCountPtr,
+);
+
+@JS('Module_soloud._measureLoadedSourceLoudness')
+external int wasmMeasureLoadedSourceLoudness(
+  int soundHash,
+  int serialHi,
+  int serialLo,
+  int generationHi,
+  int generationLo,
+  int startFrame,
+  int frameCount,
+  int binFrames,
+  int filterStatePtr,
+  int outPowersPtr,
+  int maxPowers,
+  int powersWrittenPtr,
 );
 
 @JS('Module_soloud._isVoiceGroup')

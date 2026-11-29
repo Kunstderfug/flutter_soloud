@@ -1,7 +1,8 @@
 // Sends the bytes of the requested files under example/assets/audio/ to a
 // browser test (spawnHybridUri, runs in the VM): the test sends a list of
 // file names, this answers with a map name -> bytes (null when missing).
-// Used by test/common/web_decoders_test.dart.
+// Used by test/common/web_decoders_test.dart and
+// test/common/loaded_source_loudness_web_test.dart.
 import 'dart:io';
 
 // ignore: depend_on_referenced_packages, a dependency of package:test

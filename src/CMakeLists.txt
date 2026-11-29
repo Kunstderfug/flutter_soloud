@@ -57,6 +57,7 @@ list(APPEND PLUGIN_SOURCES
   "${SRC_DIR}/fork/fork_bindings.cpp"
   "${SRC_DIR}/fork/player_voice_group.cpp"
   "${SRC_DIR}/fork/player_playback_anchor.cpp"
+  "${SRC_DIR}/fork/loaded_source_loudness.cpp"
   "${SRC_DIR}/capture/capture_mirror.cpp"
   "${SRC_DIR}/capture/capture_processing.cpp"
   "${SRC_DIR}/capture/capture_session.cpp"

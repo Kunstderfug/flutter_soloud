@@ -1,7 +1,8 @@
 // fork: GPhil's additions to the abstract bindings: native capture, the
-// domain idle stop, atomic voice-group start and playback anchors.
-// FlutterSoLoudFfi gets them from fork/bindings_ffi_fork.dart and
-// FlutterSoLoudWeb from fork/bindings_player_web_fork.dart. See FORK_MAINTENANCE.md.
+// domain idle stop, atomic voice-group start, playback anchors and the
+// loaded-source loudness measurement. FlutterSoLoudFfi gets them from
+// fork/bindings_ffi_fork.dart and FlutterSoLoudWeb from
+// fork/bindings_player_web_fork.dart. See FORK_MAINTENANCE.md.
 part of '../bindings/bindings_player.dart';
 
 /// The fork's members of [FlutterSoLoud].
@@ -35,6 +36,49 @@ mixin _FlutterSoLoudForkApi {
   /// exact source frame. The web falls back to `seek`'s precision.
   @mustBeOverridden
   PlayerErrors seekPrecise(SoundHandle handle, double seconds);
+
+  /// The identity and shape of the complete float PCM [soundHash] keeps in
+  /// memory: a Wav's data, or a complete PRESERVED float buffer stream.
+  ///
+  /// `serialHi`/`serialLo` and `generationHi`/`generationLo` are the 32-bit
+  /// halves of the load's serial and the stream's reset count, passed back
+  /// unchanged to [measureLoadedSourceLoudness]. Every field but `status` is
+  /// 0 unless `status` is [LoadedSourceLoudnessStatus.ok].
+  ({
+    LoadedSourceLoudnessStatus status,
+    int serialHi,
+    int serialLo,
+    int generationHi,
+    int generationLo,
+    int sampleRate,
+    int channels,
+    int frameCount,
+  })
+  getLoadedSourcePcmInfo(SoundHash soundHash);
+
+  /// Measures BS.1770 K-weighted channel-summed power per [binFrames] bin
+  /// over [frameCount] frames from [startFrame] of the sound whose info
+  /// returned [serialHi]..[generationLo].
+  ///
+  /// [filterState] holds the 8 doubles of filter state carried from the
+  /// previous step (zeros for the first). On [LoadedSourceLoudnessStatus.ok]
+  /// it is updated and the first `powersWritten` entries of [powers] are
+  /// filled; on every other status neither is touched and `powersWritten` is
+  /// 0. A step is at most 65536 frames, starts on a bin and covers whole bins
+  /// unless it ends the sound.
+  ({LoadedSourceLoudnessStatus status, int powersWritten})
+  measureLoadedSourceLoudness(
+    SoundHash soundHash, {
+    required int serialHi,
+    required int serialLo,
+    required int generationHi,
+    required int generationLo,
+    required int startFrame,
+    required int frameCount,
+    required int binFrames,
+    required Float64List filterState,
+    required Float64List powers,
+  });
 
   /// Start native miniaudio input capture to a WAV file.
   @mustBeOverridden

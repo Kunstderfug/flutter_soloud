@@ -26,6 +26,7 @@ These rules are for agents that change the plugin itself. Agents that only
 
 The user documentation is a separate repository, `flutter_soloud_docs`
 (MDX for docs.page).
+Fork-only APIs get no page there (owner's decision, 28 Nov 2026): their dartdoc, `CHANGELOG.md`, skill and `FORK_MAINTENANCE.md` are their documentation.
 
 ## This fork
 

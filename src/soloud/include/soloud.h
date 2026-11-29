@@ -131,6 +131,25 @@ namespace SoLoud
 		VOICE_GROUP_START_MEMBER_NOT_PAUSED = 7,
 		VOICE_GROUP_START_DEADLINE_REACHED = 8
 	};
+
+	// fork: per-voice result of getPlaybackAnchors
+	// (soloud_core_playback_anchor.cpp). Same order as PlaybackAnchorState in
+	// src/enums.h and lib/src/fork/playback_anchor.dart.
+	enum PlaybackAnchorState
+	{
+		PLAYBACK_ANCHOR_OK = 0,
+		PLAYBACK_ANCHOR_DELAYED = 1,
+		PLAYBACK_ANCHOR_PAUSED = 2,
+		PLAYBACK_ANCHOR_NOT_PLAYING = 3,
+		PLAYBACK_ANCHOR_NOT_FOUND = 4,
+		PLAYBACK_ANCHOR_RENDER_AHEAD = 5,
+		PLAYBACK_ANCHOR_INEXACT = 6,
+		PLAYBACK_ANCHOR_UNSUPPORTED = 7
+	};
+	// fork: doubles per voice written by getPlaybackAnchors, and the most
+	// voices one call takes.
+	static const unsigned int PLAYBACK_ANCHOR_VALUES = 9;
+	static const unsigned int PLAYBACK_ANCHOR_MAX_HANDLES = 64;
 };
 
 namespace SoLoud
@@ -622,6 +641,11 @@ namespace SoLoud
 		// prepared member of a voice group. Failures leave all voices and the
 		// group unchanged.
 		VoiceGroupStartResult scheduleVoiceGroupStartAt(handle aVoiceGroupHandle, handle aRequiredMainHandle, int aExpectedMemberCount, time aEngineDeadline);
+		// fork: under one lock hold, where each voice's next unread source
+		// frame is heard on the engine timeline. aValues gets
+		// PLAYBACK_ANCHOR_VALUES doubles per handle, aStates one
+		// PlaybackAnchorState per handle (soloud_core_playback_anchor.cpp).
+		result getPlaybackAnchors(const handle *aHandles, unsigned int aCount, time *aEngineTime, double *aValues, int *aStates);
 		// Is this handle a valid voice group?
 		bool isVoiceGroup(handle aVoiceGroupHandle);
 		// Is this voice group empty?

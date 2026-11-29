@@ -6048,9 +6048,12 @@ interface class SoLoud with _SoLoudForkApi {
   /// contain exactly [expectedMemberCount] live paused voices, including
   /// [requiredMain].
   ///
-  /// On [VoiceGroupStartResult.success], native code assigns one rounded sample
-  /// delay to every member and unpauses all of them while holding the audio
-  /// mutex. Every other result leaves all voice and group state unchanged.
+  /// On [VoiceGroupStartResult.success], native code computes a rounded
+  /// sample delay for each member and unpauses all of them while holding the
+  /// audio mutex. A member playing on a bus counts its delay from when that
+  /// bus's next block is heard; if the deadline comes before that, the member
+  /// starts with that block. Every other result leaves all voice and group
+  /// state unchanged.
   ///
   /// Unlike most playback methods, an uninitialized backend and a reached
   /// deadline are returned as explicit control-flow results rather than thrown.
@@ -6065,6 +6068,37 @@ interface class SoLoud with _SoLoudForkApi {
     expectedMemberCount,
     engineDeadline,
   );
+
+  /// Reads, under one engine lock hold, where each voice in [handles] hears
+  /// its next unread source frame on the engine timeline.
+  ///
+  /// Each [PlaybackAnchor] says which source frame is heard at which engine
+  /// time and how fast the voice moves through its source, so the frame
+  /// heard at a later engine time `t` is
+  /// `frame + (t - timeSeconds) * frameRate`, wrapped into the loop region.
+  /// Use an anchor only when its [PlaybackAnchor.state] is
+  /// [PlaybackAnchorState.ok] or [PlaybackAnchorState.delayed]; every other
+  /// state means the engine cannot say exactly, and callers should fall back
+  /// to [getPosition]. Times are doubles in seconds, because a [Duration] is
+  /// only microsecond-precise.
+  ///
+  /// An empty [handles] list returns no anchors and the current engine time.
+  /// More than 64 handles throws an [ArgumentError]. On the web every anchor
+  /// is [PlaybackAnchorState.unsupported].
+  ///
+  /// Throws [SoLoudNotInitializedException] if the engine is not initialized.
+  PlaybackAnchors getPlaybackAnchors(List<SoundHandle> handles) =>
+      _forkGetPlaybackAnchors(handles);
+
+  /// Seeks [handle] to [seconds], like [seek], but with a double time, so a
+  /// far position lands on its exact source frame. A negative time seeks to
+  /// the start. On the web it has [seek]'s precision.
+  ///
+  /// Throws [ArgumentError] if [seconds] is NaN or infinite,
+  /// [SoLoudNotInitializedException] if the engine is not initialized, and a
+  /// [SoLoudCppException] for the same errors as [seek].
+  void seekPrecise(SoundHandle handle, double seconds) =>
+      _forkSeekPrecise(handle, seconds);
 
   // fork: end
 }

@@ -1,7 +1,7 @@
 // fork: GPhil's additions to the abstract bindings: native capture, the
-// domain idle stop and atomic voice-group start. FlutterSoLoudFfi gets them
-// from fork/bindings_ffi_fork.dart and FlutterSoLoudWeb from
-// fork/bindings_player_web_fork.dart. See FORK_MAINTENANCE.md.
+// domain idle stop, atomic voice-group start and playback anchors.
+// FlutterSoLoudFfi gets them from fork/bindings_ffi_fork.dart and
+// FlutterSoLoudWeb from fork/bindings_player_web_fork.dart. See FORK_MAINTENANCE.md.
 part of '../bindings/bindings_player.dart';
 
 /// The fork's members of [FlutterSoLoud].
@@ -22,6 +22,19 @@ mixin _FlutterSoLoudForkApi {
     int expectedMemberCount,
     Duration engineDeadline,
   );
+
+  /// Under one engine lock hold, where each voice in [handles] (1 to 64 of
+  /// them) hears its next unread source frame. The web reports every voice as
+  /// [PlaybackAnchorState.unsupported].
+  @mustBeOverridden
+  ({PlayerErrors error, PlaybackAnchors? result}) getPlaybackAnchors(
+    List<SoundHandle> handles,
+  );
+
+  /// `seek` with a double time in seconds, so a far position lands on its
+  /// exact source frame. The web falls back to `seek`'s precision.
+  @mustBeOverridden
+  PlayerErrors seekPrecise(SoundHandle handle, double seconds);
 
   /// Start native miniaudio input capture to a WAV file.
   @mustBeOverridden

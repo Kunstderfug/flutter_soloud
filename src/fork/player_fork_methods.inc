@@ -1,7 +1,8 @@
 // Player's fork-only public methods, kept out of the upstream src/player.h,
 // which includes this file inside `class Player`'s public section. Declarations
 // only. Bodies: src/capture/capture_session.cpp (capture),
-// src/fork/player_voice_group.cpp (voice-group start) and src/player.cpp
+// src/fork/player_voice_group.cpp (voice-group start),
+// src/fork/player_playback_anchor.cpp (playback anchors) and src/player.cpp
 // (requestAudioDeviceIdleStop, which is part of the device-lifecycle
 // scheduler there).
 //
@@ -78,3 +79,19 @@
       SoLoud::handle requiredMainHandle,
       int expectedMemberCount,
       double engineDeadline);
+
+  // Playback anchors.
+
+  /// @brief Under one audio-mutex hold, where each voice's next unread source
+  /// frame is heard on the engine timeline. [values] gets
+  /// SoLoud::PLAYBACK_ANCHOR_VALUES doubles per handle, [states] one
+  /// PlaybackAnchorState per handle.
+  PlayerErrors getPlaybackAnchors(const SoLoud::handle *handles,
+                                  unsigned int count,
+                                  double *engineTime,
+                                  double *values,
+                                  int *states);
+
+  /// @brief [seek] with a double time, so a far position lands on its exact
+  /// source frame. Same checks as [seek].
+  PlayerErrors seekPrecise(SoLoud::handle handle, double seconds);

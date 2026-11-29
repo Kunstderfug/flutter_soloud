@@ -93,6 +93,23 @@ extern "C"
       unsigned int voiceGroupHandle, unsigned int requiredMainHandle,
       int expectedMemberCount, double engineDeadline);
 
+  // Playback anchors: exact played-position reading.
+
+  /// Under one audio-mutex hold, where each voice's next unread source frame
+  /// is heard on the engine timeline. outValues gets 9 doubles per handle:
+  /// anchor frame, anchor time (NaN when paused), frames per engine second,
+  /// resampler lag, base rate, loop start (-1 if not looping), effective loop
+  /// end (-1 if not looping), pass time and bus handle. outStates gets one
+  /// PlaybackAnchorState per handle. count is 1..64.
+  FFI_PLUGIN_EXPORT enum PlayerErrors getPlaybackAnchors(
+      const unsigned int *handles, int count, double *outEngineTime,
+      double *outValues, int *outStates);
+
+  /// seek with a double time, so a far position lands on its exact source
+  /// frame. A negative time seeks to 0; NaN or infinity is invalidParameter.
+  FFI_PLUGIN_EXPORT enum PlayerErrors seekPrecise(unsigned int handle,
+                                                  double seconds);
+
   // ---------------------------------------------------------------------------
   // CLAP plugin hosting (src/clap_bindings.cpp). Declared on every native
   // platform; without SOLOUD_ENABLE_CLAP (the `enable_clap` user define, macOS

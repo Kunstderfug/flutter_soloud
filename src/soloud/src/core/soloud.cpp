@@ -31,6 +31,7 @@ freely, subject to the following restrictions:
 #include <emscripten/threading.h>
 #endif
 #include "soloud_internal.h"
+#include "soloud_fork_playback.h" // fork: shared mixer step
 #include "soloud_thread.h"
 #include "soloud_fft.h"
 #include "../../../simd/soloud_simd.h"
@@ -1790,6 +1791,7 @@ namespace SoLoud
 #define FIXPOINT_FRAC_BITS 20
 #define FIXPOINT_FRAC_MUL (1 << FIXPOINT_FRAC_BITS)
 #define FIXPOINT_FRAC_MASK ((1 << FIXPOINT_FRAC_BITS) - 1)
+static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playback anchor step"); // fork:
 
 #if defined(__clang__)
 #pragma clang fp contract(off)
@@ -2790,13 +2792,9 @@ namespace SoLoud
 				!(voice->mFlags & AudioSourceInstance::PAUSED) &&
 				!(voice->mFlags & AudioSourceInstance::INAUDIBLE))
 			{
-				float step = voice->mSamplerate / aSamplerate;
-				// avoid step overflow
-				// flutter_soloud: written so a NaN step (a NaN sample rate)
-				// is caught too: converting it to int is undefined.
-				if (!(step <= (1 << (32 - FIXPOINT_FRAC_BITS))))
-					step = 0;
-				unsigned int step_fixed = (int)floor(step * FIXPOINT_FRAC_MUL);
+				// fork: the same step the playback anchors compute (overflow
+				// and NaN steps become 0).
+				unsigned int step_fixed = fork_playback::stepFixed(voice->mSamplerate, aSamplerate);
 				unsigned int outofs = 0;
 				// ###### flutter_soloud local patch (voice tail) ######
 				// Whether the latest read is the first to come back empty (see

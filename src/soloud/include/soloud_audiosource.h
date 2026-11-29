@@ -275,6 +275,11 @@ namespace SoLoud
 		// (QueueInstance) deletes those of aAudioSourceID, whose source is
 		// being stopped or destroyed.
 		virtual void stopChildAudioSource_internal(unsigned int aAudioSourceID) { (void)aAudioSourceID; }
+		// fork: playback anchors (soloud_core_playback_anchor.cpp). The next
+		// unread source frame and the source length, for sources that know
+		// them exactly; and the pass a bus mixes its children in.
+		virtual bool fork_getSourceCursor(uint64_t &aFrame, uint64_t &aLength) const { (void)aFrame; (void)aLength; return false; }
+		virtual bool fork_busPassInfo(unsigned int aExpectedBusHandle, float &aSamplerate, unsigned int &aResampler) const { (void)aExpectedBusHandle; (void)aSamplerate; (void)aResampler; return false; }
 	};
 
 	class Soloud;

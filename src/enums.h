@@ -102,6 +102,30 @@ typedef enum VoiceGroupStartResult {
   voiceGroupStartDeadlineReached = 8,
 } VoiceGroupStartResult_t;
 
+// fork: the per-voice state of getPlaybackAnchors
+// (src/fork/player_playback_anchor.cpp). Same order as SoLoud's
+// PlaybackAnchorState and lib/src/fork/playback_anchor.dart.
+
+/// Whether a playback anchor can be used.
+typedef enum PlaybackAnchorState {
+  /// The anchor is exact.
+  playbackAnchorOk = 0,
+  /// The anchor is exact and includes a pending start delay.
+  playbackAnchorDelayed = 1,
+  /// The voice is paused; every value except the anchor time is valid.
+  playbackAnchorPaused = 2,
+  /// The voice will not be mixed in the next pass.
+  playbackAnchorNotPlaying = 3,
+  /// Not a live voice handle, or a broken bus chain.
+  playbackAnchorNotFound = 4,
+  /// Render-ahead is on, so the mix is not heard when it is computed.
+  playbackAnchorRenderAhead = 5,
+  /// The engine cannot say exactly which frame is heard.
+  playbackAnchorInexact = 6,
+  /// This platform does not report anchors (web).
+  playbackAnchorUnsupported = 7,
+} PlaybackAnchorState_t;
+
 /// Possible read sample errors
 typedef enum ReadSamplesErrors {
   /// No error

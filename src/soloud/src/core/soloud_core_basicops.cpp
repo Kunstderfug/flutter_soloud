@@ -23,7 +23,9 @@ freely, subject to the following restrictions:
 */
 
 #include <string.h>
+#include <new> // fork: std::bad_alloc in seek
 #include "soloud_internal.h"
+#include "soloud_fork_playback.h" // fork: seek keeps the read cursor exact
 
 // Core "basic" operations - play, stop, etc
 
@@ -509,17 +511,21 @@ namespace SoLoud
 		result res = SO_NO_ERROR;
 		result singleres = SO_NO_ERROR;
 		FOR_ALL_VOICES_PRE
-			singleres = mVoice[ch]->seek(aSeconds, mScratch.mData, mScratchSize);
+			// fork: a throwing source seek must not leave the audio mutex locked.
+			try { singleres = mVoice[ch]->seek(aSeconds, mScratch.mData, mScratchSize); }
+			catch (const std::bad_alloc &) { singleres = OUT_OF_MEMORY; }
+			catch (...) { singleres = UNKNOWN_ERROR; }
 		if (singleres == SO_NO_ERROR)
 		{
 			// flutter_soloud: clamped before the conversion, which is
 			// undefined for a negative, huge or NaN value.
 			const double samplePosition =
 				floor(aSeconds * mVoice[ch]->mBaseSamplerate);
-			mVoice[ch]->mSourceSamplePosition =
+			// fork: the counter follows the source's real cursor when it has one.
+			fork_playback::syncSourceCursor(mVoice[ch],
 				!(samplePosition > 0) ? 0
 				: samplePosition >= 18446744073709549568.0 ? UINT64_MAX
-				: (uint64_t)samplePosition;
+				: (uint64_t)samplePosition);
 		}
 		// ###### flutter_soloud local patch (retroactive re-mix) ######
 		// A rollback restores the source position from before the seek.

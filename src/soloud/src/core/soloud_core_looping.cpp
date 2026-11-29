@@ -22,17 +22,10 @@ freely, subject to the following restrictions:
 */
 
 #include "soloud.h"
+#include "soloud_fork_playback.h" // fork: shared with the playback anchors
 
 namespace SoLoud
 {
-	static uint64_t sourceFrameAt(time aPosition, float aSamplerate, bool aRoundUp)
-	{
-		if (aPosition <= 0 || aSamplerate <= 0)
-			return 0;
-		double frame = aPosition * aSamplerate;
-		return (uint64_t)(aRoundUp ? ceil(frame - 1e-6) : floor(frame + 1e-6));
-	}
-
 	unsigned int Soloud::readSourceSamples_internal(AudioSourceInstance *aVoice,
 		float *aBuffer, unsigned int aSamplesToRead, unsigned int aBufferSize)
 	{
@@ -41,29 +34,22 @@ namespace SoLoud
 
 		while (readCount < aSamplesToRead)
 		{
-			const bool looping =
-				(aVoice->mFlags & AudioSourceInstance::LOOPING) != 0;
-			const uint64_t loopStartFrame = (aVoice->mLoopStartFrame >= 0)
-				? (uint64_t)aVoice->mLoopStartFrame
-				: sourceFrameAt(aVoice->mLoopPoint, aVoice->mBaseSamplerate, false);
-			const uint64_t loopEndFrame = (aVoice->mLoopEndFrame >= 0)
-				? (uint64_t)aVoice->mLoopEndFrame
-				: sourceFrameAt(aVoice->mLoopEndPoint, aVoice->mBaseSamplerate, true);
-			const bool boundedLoop = looping &&
-				(aVoice->mLoopEndFrame >= 0 ? aVoice->mLoopEndFrame > 0 : aVoice->mLoopEndPoint > 0) &&
-				loopEndFrame > loopStartFrame;
+			// fork: one loop-frame rule for the reader and the playback anchors.
+			const fork_playback::LoopFrames loop = fork_playback::loopFrames(aVoice);
+			const bool looping = loop.looping;
+			const uint64_t loopStartFrame = loop.start;
+			const uint64_t loopEndFrame = loop.end;
+			const bool boundedLoop = loop.bounded;
 
 			if (boundedLoop && aVoice->mSourceSamplePosition >= loopEndFrame)
 			{
-				const double seekTime = (aVoice->mLoopStartFrame >= 0 && aVoice->mBaseSamplerate > 0)
-					? ((double)aVoice->mLoopStartFrame / aVoice->mBaseSamplerate)
-					: aVoice->mLoopPoint;
+				const double seekTime = fork_playback::wrapSeekTime(aVoice, loopStartFrame); // fork: exact frame
 				if (aVoice->seek(seekTime, mScratch.mData,
 					mScratchSize) != SO_NO_ERROR)
 				{
 					break;
 				}
-				aVoice->mSourceSamplePosition = loopStartFrame;
+				fork_playback::syncSourceCursor(aVoice, loopStartFrame); // fork: real cursor
 				if (aVoice->mSourceSamplePosition >= loopEndFrame)
 				{
 					break;
@@ -101,15 +87,13 @@ namespace SoLoud
 			if (!looping || (decoded == 0 && restartedWithoutProgress))
 				break;
 
-			const double seekTime = (aVoice->mLoopStartFrame >= 0 && aVoice->mBaseSamplerate > 0)
-				? ((double)aVoice->mLoopStartFrame / aVoice->mBaseSamplerate)
-				: aVoice->mLoopPoint;
+			const double seekTime = fork_playback::wrapSeekTime(aVoice, loopStartFrame); // fork: exact frame
 			if (aVoice->seek(seekTime, mScratch.mData,
 				mScratchSize) != SO_NO_ERROR)
 			{
 				break;
 			}
-			aVoice->mSourceSamplePosition = loopStartFrame;
+			fork_playback::syncSourceCursor(aVoice, loopStartFrame); // fork: real cursor
 			aVoice->mLoopCount++;
 			restartedWithoutProgress = decoded == 0;
 		}

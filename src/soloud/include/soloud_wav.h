@@ -43,6 +43,7 @@ namespace SoLoud
 		virtual result rewind();
 		virtual result seek(double aSeconds, float* mScratch, unsigned int mScratchSize);
 		virtual bool hasEnded();
+		virtual bool fork_getSourceCursor(uint64_t &aFrame, uint64_t &aLength) const; // fork: playback anchors
 		// ###### flutter_soloud local patch (retroactive re-mix) ######
 		// The wav data is fully decoded in memory, so the consumption state is
 		// exactly mOffset; snapshot/restore make the source re-mixable.

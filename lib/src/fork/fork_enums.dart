@@ -2,6 +2,8 @@
 // CLAP host. Re-exported from enums.dart, so `src/enums.dart` imports and the
 // package's public API see them as before. See FORK_MAINTENANCE.md.
 
+export 'playback_anchor.dart';
+
 /// Result of atomically scheduling a prepared voice group.
 enum VoiceGroupStartResult {
   /// Every group member was assigned the same sample delay and unpaused.

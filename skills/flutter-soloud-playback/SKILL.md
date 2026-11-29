@@ -1,6 +1,6 @@
 ---
 name: flutter-soloud-playback
-version: 4
+version: 5
 description: Teaches everyday playback control in the flutter_soloud package — play()/playSource, pause/stop/seek, looping regions, play speed, per-play pitch/volume variation, voice limit and protection, and voice groups. Use when the user asks to play a sound or sound effect, play the same sound many times (gunshots, footsteps, hits, UI clicks), loop music or an engine hum, pause/resume/stop playback or build a pause menu, seek or show position, loop a region of a track, change playback speed, or manage concurrent voices with flutter_soloud. For repeated sounds on a regular cadence, the lowest latency on a tap, or sample-accurate timing (playClocked, playScheduled), see flutter-soloud-scheduling.
 ---
 
@@ -108,6 +108,27 @@ final t = SoLoud.instance.getStreamTime(handle);      // how long this voice has
 - `getLength` takes the **`AudioSource`**, not a handle. `getPosition`/`getStreamTime` take handles.
 - Negative seek times are clamped to `Duration.zero`.
 - For `BufferingType.released` streams, `getPosition` is meaningless — use `getStreamTimeConsumed(source)` instead.
+
+### Exact heard position (several voices at once)
+
+`getPosition` is the decoder's read head: it runs ahead of what is heard by the buffered output, and reading two voices one after the other gives two different moments. To line voices up to the source frame (switching between two takes of the same music without a gap, or drawing a playhead that matches what is heard), read anchors:
+
+```dart
+final anchors = SoLoud.instance.getPlaybackAnchors([handleA, handleB]); // up to 64, one engine lock
+// Not exact: paused, notPlaying, renderAhead, inexact, unsupported (web) ...
+final exact = anchors.anchors.where((a) => a.state.isExact).toList();
+// One engine time t (seconds) for all voices, no earlier than any anchor:
+// a delayed voice's anchor time is in the future.
+final t = exact.fold(anchors.engineTimeSeconds, (m, a) => max(m, a.timeSeconds));
+for (final a in exact) {
+  final frame = a.frame + (t - a.timeSeconds) * a.frameRate; // wrap into loopStartFrame..loopEndFrame if looping
+}
+SoLoud.instance.seekPrecise(handleB, 12.345678); // seconds as a double: lands on an exact frame
+```
+
+- An anchor is exact to half a source frame. Project it only forward in time (`t >= timeSeconds`); it says nothing about what was heard before `timeSeconds`. `max` is from `dart:math`.
+- When the state is not exact, fall back to `getPosition`.
+- `seekPrecise` throws `ArgumentError` for NaN or infinity. On the web it has `seek`'s float precision.
 
 ### Looping
 

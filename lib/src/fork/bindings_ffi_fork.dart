@@ -1,6 +1,6 @@
 // fork: the native side of GPhil's additions to the bindings: microphone
-// capture with its Dart-owned output storage, the domain idle stop and atomic
-// voice-group start. See FORK_MAINTENANCE.md.
+// capture with its Dart-owned output storage, the domain idle stop, atomic
+// voice-group start and playback anchors. See FORK_MAINTENANCE.md.
 part of '../bindings/bindings_player_ffi.dart';
 
 // ignore_for_file: omit_local_variable_types
@@ -417,5 +417,58 @@ mixin _FlutterSoLoudFfiFork on FlutterSoLoud {
       engineDeadline.toDouble(),
     );
     return VoiceGroupStartResult.fromValue(result.value);
+  }
+
+  @override
+  ({PlayerErrors error, PlaybackAnchors? result}) getPlaybackAnchors(
+    List<SoundHandle> handles,
+  ) {
+    final count = handles.length;
+    if (count == 0) {
+      return (error: PlayerErrors.invalidParameter, result: null);
+    }
+    const valueCount = PlaybackAnchor.valueCount;
+    final ids = calloc<ffi.UnsignedInt>(count);
+    final engineTime = calloc<ffi.Double>();
+    final values = calloc<ffi.Double>(count * valueCount);
+    final states = calloc<ffi.Int>(count);
+    try {
+      for (var i = 0; i < count; i++) {
+        ids[i] = handles[i].id;
+      }
+      final error = native.getPlaybackAnchors(
+        ids,
+        count,
+        engineTime,
+        values,
+        states,
+      );
+      if (error != native.PlayerErrors.noError) {
+        return (error: PlayerErrors.values[error.value], result: null);
+      }
+      final valueList = values.asTypedList(count * valueCount);
+      return (
+        error: PlayerErrors.noError,
+        result: PlaybackAnchors(
+          engineTimeSeconds: engineTime.value,
+          anchors: [
+            for (var i = 0; i < count; i++)
+              PlaybackAnchor.fromNative(states[i], valueList, i * valueCount),
+          ],
+        ),
+      );
+    } finally {
+      calloc
+        ..free(ids)
+        ..free(engineTime)
+        ..free(values)
+        ..free(states);
+    }
+  }
+
+  @override
+  PlayerErrors seekPrecise(SoundHandle handle, double seconds) {
+    final error = native.seekPrecise(handle.id, seconds);
+    return PlayerErrors.values[error.value];
   }
 }

@@ -1,6 +1,7 @@
-// fork: the web side of GPhil's additions to the bindings. Capture and the
-// domain idle stop are not available on the web; atomic voice-group start
-// calls the WASM export. See FORK_MAINTENANCE.md.
+// fork: the web side of GPhil's additions to the bindings. Capture, the
+// domain idle stop and playback anchors are not available on the web; atomic
+// voice-group start calls the WASM export, and seekPrecise calls seek.
+// See FORK_MAINTENANCE.md.
 part of '../bindings/bindings_player_web.dart';
 
 /// The fork's overrides of [FlutterSoLoud] for the web.
@@ -28,6 +29,35 @@ mixin _FlutterSoLoudWebFork on FlutterSoLoud {
     );
     return VoiceGroupStartResult.fromValue(result);
   }
+
+  @override
+  ({PlayerErrors error, PlaybackAnchors? result}) getPlaybackAnchors(
+    List<SoundHandle> handles,
+  ) {
+    return (
+      error: PlayerErrors.noError,
+      result: PlaybackAnchors(
+        engineTimeSeconds: wasmGetEngineTime(),
+        anchors: [
+          for (var i = 0; i < handles.length; i++)
+            const PlaybackAnchor.unknown(PlaybackAnchorState.unsupported),
+        ],
+      ),
+    );
+  }
+
+  @override
+  PlayerErrors seekPrecise(SoundHandle handle, double seconds) {
+    if (!seconds.isFinite) {
+      return PlayerErrors.invalidParameter;
+    }
+    // `_seek` takes a float, so a larger time would arrive as infinity and
+    // be rejected; the native export instead seeks to the end.
+    final clamped = seconds.clamp(0.0, _largestFloat);
+    return PlayerErrors.values[wasmSeek(handle.id, clamped)];
+  }
+
+  static const double _largestFloat = 3.4028234663852886e38;
 
   @override
   ({PlayerErrors error, SoLoudCaptureStartResult? result}) startCapture(

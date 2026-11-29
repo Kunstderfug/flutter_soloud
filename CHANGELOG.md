@@ -1,6 +1,14 @@
 ##### Unreleased (26 Nov 2026)
 - feat: Classical Leveler with BS.1770 passage lift, gentle downward, applied-gain meter and prepared source-envelope look-ahead without audio delay. Available globally, per sound and per bus.
 - fix: a bus's filter parameter read, faded or oscillated with a `soundHandle` (for example of a sound playing on the bus) now acts on the bus, as setting it already did (offered upstream as branch `pr/bus-filter-params`).
+- feat: `getPlaybackAnchors(handles)` reads, for up to 64 voices under one engine lock hold, which source frame each voice will be heard playing at which engine time, how fast it moves through its source, and its loop region. Exact to half a source frame on the main output and on buses; a state says when the engine cannot be exact (paused, not playing, render-ahead ring on, own filter, running fader, ...). On the web every anchor is `unsupported`.
+- feat: `seekPrecise(handle, seconds)` seeks to a time given in seconds as a double, so a seek can land on an exact source frame (a `Duration` is only microsecond-precise). On the web it falls back to `seek`, which has float precision.
+
+###### Behaviour changes
+- A looping in-memory sound whose loop start is not a whole frame now restarts on the exact loop-start frame. It could start one frame off.
+- After a seek, the position of an in-memory sound follows the frame the source really reads next.
+- `scheduleVoiceGroupStartAt`: each member now gets its own delay, and a member playing on a bus is heard at the deadline. Its delay used to be counted from the main output, so it could start up to one bus block late. If the deadline comes before the bus's next block is heard, that member starts with that block instead, as early as the bus allows, and the resampler can hold back its first source frame by a few frames. With the render-ahead ring on, or when the bus does not step one frame per output, the delay is counted as before.
+- `seek` of a source that throws (for example out of memory) returns an error instead of leaving the engine locked.
 
 ## 5.4.0 (26 Nov 2026)
 A bug-fix release: a new, much larger test suite found many bugs, now fixed.

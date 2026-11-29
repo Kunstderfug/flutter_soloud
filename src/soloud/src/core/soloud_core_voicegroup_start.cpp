@@ -27,6 +27,7 @@ freely, subject to the following restrictions:
 // soloud_core_voicegroup.cpp so that vendored file stays as upstream ships it.
 
 #include "soloud.h"
+#include "soloud_fork_playback.h"
 
 #include <cmath>
 #include <limits>
@@ -138,22 +139,47 @@ namespace SoLoud
 			unlockAudioMutex_internal();
 			return VOICE_GROUP_START_DEADLINE_REACHED;
 		}
-		const double delayValue =
-			(aEngineDeadline - mStreamTime) * mSamplerate;
-		if (!std::isfinite(delayValue) ||
-			delayValue >
-				static_cast<double>(std::numeric_limits<unsigned int>::max()) -
-					0.5)
+		// Each member's delay counts outputs of the pass that mixes it. A
+		// member on a bus is mixed when the bus voice reads its next block,
+		// so in an exact unit-step chain (see getPlaybackAnchors) its delay
+		// counts from when that block is heard; if the deadline is before
+		// that, the member starts with the block. Any other chain, and any
+		// member while render-ahead is on, keeps the root-based delay.
+		// Every delay is computed before any member is unpaused: unpausing
+		// dirties the active list, which the pass lookup reads.
+		const double maxDelay =
+			static_cast<double>(std::numeric_limits<unsigned int>::max()) - 0.5;
+		const double rootDelay = (aEngineDeadline - mStreamTime) * mSamplerate;
+		if (!std::isfinite(rootDelay) || rootDelay > maxDelay)
 		{
 			unlockAudioMutex_internal();
 			return VOICE_GROUP_START_INVALID_INPUT;
 		}
-		const unsigned int delaySamples =
-			static_cast<unsigned int>(std::floor(delayValue + 0.5));
+		const fork_playback::ActiveListInfo list = fork_playback::activeListInfo(*this);
+		const bool renderAhead = isRenderAheadEnabled() && mRenderRing.isInited();
+		unsigned int delaySamples[VOICE_COUNT];
+		for (unsigned int i = 0; i < memberCount; i++)
+		{
+			double delayValue = rootDelay;
+			fork_playback::VoicePass pass;
+			if (!renderAhead && mVoice[memberVoices[i]]->mBusHandle != 0 &&
+				fork_playback::resolveVoicePass(*this, list, (unsigned int)memberVoices[i], pass) == PLAYBACK_ANCHOR_OK)
+			{
+				delayValue = (aEngineDeadline - pass.mTime) * pass.mRate;
+				if (!std::isfinite(delayValue) || delayValue > maxDelay)
+				{
+					unlockAudioMutex_internal();
+					return VOICE_GROUP_START_INVALID_INPUT;
+				}
+				if (delayValue < 0)
+					delayValue = 0;
+			}
+			delaySamples[i] = static_cast<unsigned int>(std::floor(delayValue + 0.5));
+		}
 
 		for (unsigned int i = 0; i < memberCount; i++)
 		{
-			mVoice[memberVoices[i]]->mDelaySamples = delaySamples;
+			mVoice[memberVoices[i]]->mDelaySamples = delaySamples[i];
 			setVoicePause_internal(memberVoices[i], false);
 		}
 

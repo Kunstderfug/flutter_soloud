@@ -14,6 +14,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -339,6 +340,53 @@ extern "C"
     return gPlayer->scheduleVoiceGroupStartAt(
         voiceGroupHandle, requiredMainHandle, expectedMemberCount,
         engineDeadline);
+  }
+
+  /////////////////////////////////////////
+  /// Playback anchors
+  /////////////////////////////////////////
+
+  FFI_PLUGIN_EXPORT enum PlayerErrors getPlaybackAnchors(
+      const unsigned int *handles, int count, double *outEngineTime,
+      double *outValues, int *outStates)
+  {
+    if (!gPlayer || !gPlayer->isInited())
+      return backendNotInited;
+    if (handles == nullptr || outEngineTime == nullptr ||
+        outValues == nullptr || outStates == nullptr)
+      return nullPointer;
+    if (count <= 0 ||
+        count > static_cast<int>(SoLoud::PLAYBACK_ANCHOR_MAX_HANDLES))
+      return invalidParameter;
+    try
+    {
+      return gPlayer->getPlaybackAnchors(handles,
+                                         static_cast<unsigned int>(count),
+                                         outEngineTime, outValues, outStates);
+    }
+    catch (...)
+    {
+      return unknownError;
+    }
+  }
+
+  FFI_PLUGIN_EXPORT enum PlayerErrors seekPrecise(unsigned int handle,
+                                                  double seconds)
+  {
+    if (!gPlayer || !gPlayer->isInited())
+      return backendNotInited;
+    try
+    {
+      return gPlayer->seekPrecise(handle, seconds);
+    }
+    catch (const std::bad_alloc &)
+    {
+      return outOfMemory;
+    }
+    catch (...)
+    {
+      return unknownError;
+    }
   }
 
   /////////////////////////////////////////

@@ -72,6 +72,7 @@ namespace SoLoud
 		// Hand the mixed block to the parent's audio tap, if any.
 		void tapAudio_internal(float *aBuffer, unsigned int aSamples, unsigned int aBufferSize);
 		virtual bool hasEnded();
+		virtual bool fork_busPassInfo(unsigned int aExpectedBusHandle, float &aSamplerate, unsigned int &aResampler) const; // fork: playback anchors
 		virtual ~BusInstance();
 
 		// ###### flutter_soloud local patch (mix checkpoints) ######

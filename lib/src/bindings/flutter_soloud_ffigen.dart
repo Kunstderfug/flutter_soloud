@@ -908,6 +908,41 @@ external double getPan(int handle);
 @ffi.Native<ffi.Int Function(ffi.UnsignedInt)>()
 external int getPause(int handle);
 
+/// Under one audio-mutex hold, where each voice's next unread source frame
+/// is heard on the engine timeline. outValues gets 9 doubles per handle:
+/// anchor frame, anchor time (NaN when paused), frames per engine second,
+/// resampler lag, base rate, loop start (-1 if not looping), effective loop
+/// end (-1 if not looping), pass time and bus handle. outStates gets one
+/// PlaybackAnchorState per handle. count is 1..64.
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Int,
+    ffi.Pointer<ffi.Double>,
+    ffi.Pointer<ffi.Double>,
+    ffi.Pointer<ffi.Int>,
+  )
+>(symbol: 'getPlaybackAnchors')
+external int _getPlaybackAnchors(
+  ffi.Pointer<ffi.UnsignedInt> handles,
+  int count,
+  ffi.Pointer<ffi.Double> outEngineTime,
+  ffi.Pointer<ffi.Double> outValues,
+  ffi.Pointer<ffi.Int> outStates,
+);
+
+PlayerErrors getPlaybackAnchors(
+  ffi.Pointer<ffi.UnsignedInt> handles,
+  int count,
+  ffi.Pointer<ffi.Double> outEngineTime,
+  ffi.Pointer<ffi.Double> outValues,
+  ffi.Pointer<ffi.Int> outStates,
+) {
+  return PlayerErrors.fromValue(
+    _getPlaybackAnchors(handles, count, outEngineTime, outValues, outStates),
+  );
+}
+
 /// Engine time of the sample currently reaching the output device: the mix
 /// clock (see [getEngineTime]) minus the render-ahead ring depth. Equals
 /// [getEngineTime] when the render-ahead ring is disabled (the default).
@@ -2499,6 +2534,17 @@ external int _seek(int handle, double time);
 
 PlayerErrors seek(int handle, double time) {
   return PlayerErrors.fromValue(_seek(handle, time));
+}
+
+/// seek with a double time, so a far position lands on its exact source
+/// frame. A negative time seeks to 0; NaN or infinity is invalidParameter.
+@ffi.Native<ffi.UnsignedInt Function(ffi.UnsignedInt, ffi.Double)>(
+  symbol: 'seekPrecise',
+)
+external int _seekPrecise(int handle, double seconds);
+
+PlayerErrors seekPrecise(int handle, double seconds) {
+  return PlayerErrors.fromValue(_seekPrecise(handle, seconds));
 }
 
 /// Enable or disable the automatic 3D update. By default every 3D setter

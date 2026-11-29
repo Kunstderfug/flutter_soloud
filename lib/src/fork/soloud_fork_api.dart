@@ -1,10 +1,15 @@
 // fork: the code of GPhil's additions to `SoLoud`: native capture, the
-// domain idle stop, atomic voice-group start and the engine session counter.
+// domain idle stop, atomic voice-group start, playback anchors and the engine
+// session counter.
 // The public members, with their docs, are declared in soloud.dart (the block
 // between `// fork: begin` and `// fork: end`) and forward here, so upstream
 // merges touch only that block and the other `// fork:` hook lines.
 // See FORK_MAINTENANCE.md.
 part of '../soloud.dart';
+
+/// The most handles one [SoLoud.getPlaybackAnchors] call takes; the same
+/// limit as SoLoud's `PLAYBACK_ANCHOR_MAX_HANDLES`.
+const int _maxPlaybackAnchorHandles = 64;
 
 /// The state and code behind the fork's members of [SoLoud].
 ///
@@ -201,6 +206,49 @@ mixin _SoLoudForkApi {
       expectedMemberCount,
       engineDeadline,
     );
+  }
+
+  PlaybackAnchors _forkGetPlaybackAnchors(List<SoundHandle> handles) {
+    if (!_soloud.isInitialized) {
+      throw const SoLoudNotInitializedException();
+    }
+    final ffi = _soloud._controller.soLoudFFI;
+    if (handles.isEmpty) {
+      return PlaybackAnchors(
+        engineTimeSeconds: ffi.getEngineTime().toDouble(),
+        anchors: const [],
+      );
+    }
+    if (handles.length > _maxPlaybackAnchorHandles) {
+      throw ArgumentError.value(
+        handles.length,
+        'handles.length',
+        'At most $_maxPlaybackAnchorHandles handles per call',
+      );
+    }
+    final ret = ffi.getPlaybackAnchors(handles);
+    _soloud._logPlayerError(ret.error, from: 'getPlaybackAnchors() result');
+    if (ret.error != PlayerErrors.noError || ret.result == null) {
+      throw SoLoudCppException.fromPlayerError(ret.error);
+    }
+    return ret.result!;
+  }
+
+  void _forkSeekPrecise(SoundHandle handle, double seconds) {
+    if (!_soloud.isInitialized) {
+      throw const SoLoudNotInitializedException();
+    }
+    if (!seconds.isFinite) {
+      throw ArgumentError.value(seconds, 'seconds', 'Must be finite');
+    }
+    final error = _soloud._controller.soLoudFFI.seekPrecise(
+      handle,
+      seconds < 0 ? 0 : seconds,
+    );
+    _soloud._logPlayerError(error, from: 'seekPrecise() result');
+    if (error != PlayerErrors.noError) {
+      throw SoLoudCppException.fromPlayerError(error);
+    }
   }
 
   /// Called by `SoLoud._predeinit` before it requests the engine shutdown.

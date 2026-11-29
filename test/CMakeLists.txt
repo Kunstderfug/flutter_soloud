@@ -141,6 +141,7 @@ add_executable(adsr_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -189,6 +190,7 @@ add_executable(analyzer_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -274,6 +276,7 @@ if(NOT WIN32)
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -321,6 +324,7 @@ if(NOT WIN32)
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
     ${REPO_ROOT}/src/fork/fork_bindings.cpp
+    ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
     ${REPO_ROOT}/src/fork/player_voice_group.cpp
     ${REPO_ROOT}/src/capture/capture_mirror.cpp
     ${REPO_ROOT}/src/capture/capture_processing.cpp
@@ -404,6 +408,7 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -451,6 +456,7 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
     ${REPO_ROOT}/src/fork/fork_bindings.cpp
+    ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
     ${REPO_ROOT}/src/fork/player_voice_group.cpp
     ${REPO_ROOT}/src/capture/capture_mirror.cpp
     ${REPO_ROOT}/src/capture/capture_processing.cpp
@@ -534,6 +540,7 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -581,6 +588,7 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
     ${REPO_ROOT}/src/fork/fork_bindings.cpp
+    ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
     ${REPO_ROOT}/src/fork/player_voice_group.cpp
     ${REPO_ROOT}/src/capture/capture_mirror.cpp
     ${REPO_ROOT}/src/capture/capture_processing.cpp
@@ -613,6 +621,7 @@ add_executable(bus_annex_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -657,6 +666,7 @@ add_executable(bus_destroy_filter_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -753,6 +763,7 @@ add_executable(bus_samplerate_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -800,6 +811,7 @@ add_executable(bus_samplerate_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
+  ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
   ${REPO_ROOT}/src/capture/capture_processing.cpp
@@ -843,6 +855,7 @@ add_executable(bus_visualization_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -889,6 +902,7 @@ add_executable(checkpoint_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -933,6 +947,7 @@ add_executable(compressor_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -979,6 +994,7 @@ add_executable(custom_filter_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -1026,6 +1042,7 @@ add_executable(custom_source_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -1086,6 +1103,7 @@ add_executable(dc_removal_eq_filter_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -1181,6 +1199,7 @@ add_executable(device_coordinator_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -1228,6 +1247,7 @@ add_executable(device_coordinator_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
+  ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
   ${REPO_ROOT}/src/capture/capture_processing.cpp
@@ -1309,6 +1329,7 @@ add_executable(device_list_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -1356,6 +1377,7 @@ add_executable(device_list_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
+  ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
   ${REPO_ROOT}/src/capture/capture_processing.cpp
@@ -1437,6 +1459,7 @@ add_executable(engine_lifecycle_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -1484,6 +1507,7 @@ add_executable(engine_lifecycle_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
+  ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
   ${REPO_ROOT}/src/capture/capture_processing.cpp
@@ -1520,6 +1544,7 @@ add_executable(fader_ops_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -1555,6 +1580,7 @@ add_executable(fft_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -1599,6 +1625,7 @@ add_executable(filter_ops_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -1695,6 +1722,7 @@ add_executable(filter_params_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -1742,6 +1770,7 @@ add_executable(filter_params_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
+  ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
   ${REPO_ROOT}/src/capture/capture_processing.cpp
@@ -1885,6 +1914,7 @@ add_executable(load_mem_ownership_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -1932,6 +1962,7 @@ add_executable(load_mem_ownership_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
+  ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
   ${REPO_ROOT}/src/capture/capture_processing.cpp
@@ -1963,6 +1994,7 @@ add_executable(loop_end_point_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -2161,6 +2193,7 @@ add_executable(native_stream_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -2197,6 +2230,7 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -2364,6 +2398,7 @@ if(NOT WIN32)
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -2411,6 +2446,7 @@ if(NOT WIN32)
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
     ${REPO_ROOT}/src/fork/fork_bindings.cpp
+    ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
     ${REPO_ROOT}/src/fork/player_voice_group.cpp
     ${REPO_ROOT}/src/capture/capture_mirror.cpp
     ${REPO_ROOT}/src/capture/capture_processing.cpp
@@ -2462,6 +2498,7 @@ add_executable(parametric_eq_filter_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -2517,6 +2554,7 @@ add_executable(pitch_shift_filter_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -2600,6 +2638,7 @@ add_executable(play_missing_file_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -2647,6 +2686,7 @@ add_executable(play_missing_file_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
+  ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
   ${REPO_ROOT}/src/capture/capture_processing.cpp
@@ -2728,6 +2768,7 @@ add_executable(player_concurrency_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -2775,6 +2816,7 @@ add_executable(player_concurrency_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
+  ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
   ${REPO_ROOT}/src/capture/capture_processing.cpp
@@ -2857,6 +2899,7 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -2904,6 +2947,7 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
     ${REPO_ROOT}/src/fork/fork_bindings.cpp
+    ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
     ${REPO_ROOT}/src/fork/player_voice_group.cpp
     ${REPO_ROOT}/src/capture/capture_mirror.cpp
     ${REPO_ROOT}/src/capture/capture_processing.cpp
@@ -2993,6 +3037,7 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -3040,6 +3085,7 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
     ${REPO_ROOT}/src/fork/fork_bindings.cpp
+    ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
     ${REPO_ROOT}/src/fork/player_voice_group.cpp
     ${REPO_ROOT}/src/capture/capture_mirror.cpp
     ${REPO_ROOT}/src/capture/capture_processing.cpp
@@ -3123,6 +3169,7 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -3170,6 +3217,7 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
     ${REPO_ROOT}/src/fork/fork_bindings.cpp
+    ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
     ${REPO_ROOT}/src/fork/player_voice_group.cpp
     ${REPO_ROOT}/src/capture/capture_mirror.cpp
     ${REPO_ROOT}/src/capture/capture_processing.cpp
@@ -3207,6 +3255,7 @@ add_executable(realtime_and_custom_dsp_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -3268,6 +3317,7 @@ add_executable(render_ring_device_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -3326,6 +3376,7 @@ add_executable(render_ring_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -3359,6 +3410,7 @@ add_executable(resampler_carry_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -3395,6 +3447,7 @@ add_executable(resampler_quality_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -3428,6 +3481,7 @@ add_executable(retroactive_remix_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -3505,6 +3559,7 @@ add_executable(soloud_filters_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -3550,6 +3605,7 @@ add_executable(soloud_queue_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -3584,6 +3640,7 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -3627,6 +3684,7 @@ add_executable(speech_source_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -3732,6 +3790,7 @@ add_executable(stress_soak_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -3779,6 +3838,7 @@ add_executable(stress_soak_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
+  ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
   ${REPO_ROOT}/src/capture/capture_processing.cpp
@@ -3810,6 +3870,7 @@ add_executable(voice_allocation_failure_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -3843,6 +3904,7 @@ add_executable(voice_ended_callback_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -3876,6 +3938,7 @@ add_executable(voice_tail_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -3909,6 +3972,7 @@ add_executable(voice_virtualization_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -4069,6 +4133,7 @@ add_executable(waveform_synth_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -4116,6 +4181,7 @@ add_executable(waveform_synth_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
+  ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
   ${REPO_ROOT}/src/capture/capture_processing.cpp
@@ -4167,6 +4233,7 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
@@ -4205,6 +4272,7 @@ add_executable(wavstream_seek_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp

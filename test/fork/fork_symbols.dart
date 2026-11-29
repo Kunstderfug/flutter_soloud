@@ -22,6 +22,10 @@ const forkNotBoundOnWeb = {
   '_startCaptureAndPlay': 'native capture only (web: notImplemented)',
   '_stopCapture': 'native capture only (web: notImplemented)',
   '_requestAudioDeviceIdleStop': 'the device always runs on the web',
+  // Playback anchors: the web reports every anchor as unsupported, and
+  // seekPrecise calls _seek.
+  '_getPlaybackAnchors': 'native only (web: every anchor unsupported)',
+  '_seekPrecise': 'the web calls _seek',
 };
 
 /// The fork's FFI symbols (C names, as bound in the ffigen output) other
@@ -41,6 +45,9 @@ const forkFfiSymbols = {
   'requestAudioDeviceIdleStop',
   // Atomic voice-group start (bound on the web).
   'scheduleVoiceGroupStartAt',
+  // Playback anchors.
+  'getPlaybackAnchors',
+  'seekPrecise',
 };
 
 /// Prefixes of fork FFI symbol families, with the reason none of them is

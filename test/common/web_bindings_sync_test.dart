@@ -363,8 +363,12 @@ void main() {
     // Sanity check of _preprocess on exports guarded in bindings.cpp.
     final code = _readText(File('src/bindings.cpp'));
     final unguarded = _ffiExports(code);
-    for (final exports in exportList.values) {
-      expect(exports.length, lessThan(unguarded.length));
+    // fork: compare with bindings.cpp itself (fork exports grow the list).
+    for (final defined in _definedMacros.values) {
+      expect(
+        _ffiExports(_preprocess(code, defined)),
+        hasLength(lessThan(unguarded.length)),
+      );
     }
   });
 

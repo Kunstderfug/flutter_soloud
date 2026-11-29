@@ -68,6 +68,8 @@ void main() {
       soloud.cancelCapture,
       soloud.captureClockSnapshot,
       soloud.captureLevelSnapshot,
+      soloud.getPlaybackAnchors,
+      soloud.seekPrecise,
     ];
     expect(members, everyElement(isA<Function>()));
     expect(soloud.isCaptureRecording, isFalse);

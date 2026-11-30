@@ -107,6 +107,8 @@ namespace SoLoud
 		mSourceDrained = false;
 		mDelaySamples = 0;
 		mStopSamplesLeft = -1;
+		// ###### flutter_soloud local patch (retired voices) ######
+		mStopEngineTime = -1;
 		mOverallVolume = 0;
 		mOverallRelativePlaySpeed = 1;
 	}
@@ -160,6 +162,25 @@ namespace SoLoud
 
 	result AudioSourceInstance::rewind()
 	{
+		return NOT_IMPLEMENTED;
+	}
+
+	// ###### flutter_soloud local patch (repeating voice) ######
+	result AudioSourceInstance::setRepeat(time aEvery)
+	{
+		(void)aEvery;
+		return NOT_IMPLEMENTED;
+	}
+
+	result AudioSourceInstance::stopRepeat()
+	{
+		return NOT_IMPLEMENTED;
+	}
+
+	result AudioSource::checkRepeat(time aEvery, float aSpeed)
+	{
+		(void)aEvery;
+		(void)aSpeed;
 		return NOT_IMPLEMENTED;
 	}
 

@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter_soloud/flutter_soloud.dart';
 import 'package:flutter_soloud/src/bindings/soloud_controller.dart';
 import 'package:flutter_soloud/src/enums.dart';
-import 'package:flutter_soloud/src/filters/filters.dart';
 import 'package:logging/logging.dart';
 import 'package:meta/meta.dart';
 
@@ -291,6 +290,7 @@ class Bus {
     Duration? loopingEndAt,
     int? loopingStartOffsetAt,
     int? loopingEndOffsetAt,
+    Duration? repeatEvery,
   }) {
     if (!_isValid) {
       _log.warning('bus $busId is already disposed');
@@ -308,6 +308,7 @@ class Bus {
       loopingEndAt: loopingEndAt,
       loopingStartOffsetAt: loopingStartOffsetAt,
       loopingEndOffsetAt: loopingEndOffsetAt,
+      repeatEvery: repeatEvery,
     );
   }
 
@@ -334,6 +335,7 @@ class Bus {
     Duration? loopingEndAt,
     int? loopingStartOffsetAt,
     int? loopingEndOffsetAt,
+    Duration? repeatEvery,
   }) {
     if (!_isValid) {
       _log.warning('bus $busId is already disposed');
@@ -352,6 +354,7 @@ class Bus {
       loopingEndAt: loopingEndAt,
       loopingStartOffsetAt: loopingStartOffsetAt,
       loopingEndOffsetAt: loopingEndOffsetAt,
+      repeatEvery: repeatEvery,
     );
   }
 
@@ -431,6 +434,7 @@ class Bus {
     Duration? loopingEndAt,
     int? loopingStartOffsetAt,
     int? loopingEndOffsetAt,
+    Duration? repeatEvery,
   }) {
     if (!_isValid) {
       _log.warning('bus $busId is already disposed');
@@ -453,6 +457,7 @@ class Bus {
       loopingEndAt: loopingEndAt,
       loopingStartOffsetAt: loopingStartOffsetAt,
       loopingEndOffsetAt: loopingEndOffsetAt,
+      repeatEvery: repeatEvery,
     );
   }
 
@@ -484,6 +489,7 @@ class Bus {
     Duration? loopingEndAt,
     int? loopingStartOffsetAt,
     int? loopingEndOffsetAt,
+    Duration? repeatEvery,
   }) {
     if (!_isValid) {
       _log.warning('bus $busId is already disposed');
@@ -507,6 +513,7 @@ class Bus {
       loopingEndAt: loopingEndAt,
       loopingStartOffsetAt: loopingStartOffsetAt,
       loopingEndOffsetAt: loopingEndOffsetAt,
+      repeatEvery: repeatEvery,
     );
   }
 

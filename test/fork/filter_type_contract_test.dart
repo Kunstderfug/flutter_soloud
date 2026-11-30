@@ -15,7 +15,6 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_soloud/flutter_soloud.dart';
 import 'package:flutter_soloud/src/bindings/soloud_controller.dart';
 import 'package:flutter_soloud/src/enums.dart';
-import 'package:flutter_soloud/src/filters/filters.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../support/sounds.dart';

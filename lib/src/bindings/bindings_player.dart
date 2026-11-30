@@ -705,6 +705,11 @@ abstract class FlutterSoLoud with _FlutterSoLoudForkApi {
   /// [scale] relative playback speed multiplier (1.0 = normal speed).
   /// [looping] whether the sound should loop when reaching the end.
   /// [loopingStartAt] time to seek to when looping.
+  /// [repeatEvery] if given, the voice starts the sound again every that
+  /// long, without cutting the passes that still sound, until it is stopped;
+  /// the looping parameters are then ignored. The error is
+  /// [PlayerErrors.notImplemented] for a sound that is not held in memory
+  /// and [PlayerErrors.invalidParameter] for a period the sound cannot keep.
   /// Return the error if any and a new `newHandle` of this sound.
   @mustBeOverridden
   ({PlayerErrors error, SoundHandle newHandle}) playClocked(
@@ -717,6 +722,7 @@ abstract class FlutterSoLoud with _FlutterSoLoudForkApi {
     bool looping = false,
     Duration loopingStartAt = Duration.zero,
     Duration? loopingEndAt,
+    Duration? repeatEvery,
   });
 
   /// Set the number of samples to delay before starting to play a sound.
@@ -799,6 +805,11 @@ abstract class FlutterSoLoud with _FlutterSoLoudForkApi {
   /// [scale] relative playback speed multiplier (1.0 = normal speed).
   /// [looping] whether the sound should loop when reaching the end.
   /// [loopingStartAt] time to seek to when looping.
+  /// [repeatEvery] if given, the voice starts the sound again every that
+  /// long, without cutting the passes that still sound, until it is stopped;
+  /// the looping parameters are then ignored. The error is
+  /// [PlayerErrors.notImplemented] for a sound that is not held in memory
+  /// and [PlayerErrors.invalidParameter] for a period the sound cannot keep.
   /// Return the error if any and a new `newHandle` of this sound.
   @mustBeOverridden
   ({PlayerErrors error, SoundHandle newHandle}) playScheduled(
@@ -812,6 +823,7 @@ abstract class FlutterSoLoud with _FlutterSoLoudForkApi {
     bool looping = false,
     Duration loopingStartAt = Duration.zero,
     Duration? loopingEndAt,
+    Duration? repeatEvery,
   });
 
   /// Stop a sound at an absolute engine time (see [getEngineTime]).
@@ -822,6 +834,14 @@ abstract class FlutterSoLoud with _FlutterSoLoudForkApi {
   /// [atTime] the absolute engine time at which the sound should stop.
   @mustBeOverridden
   void stopScheduled(SoundHandle handle, Duration atTime);
+
+  /// Make a repeating voice (started with `repeatEvery`) start no further
+  /// pass: the passes that sound play to their end, and the voice ends with
+  /// the last of them. A voice that does not repeat is left alone.
+  ///
+  /// [handle] the sound handle.
+  @mustBeOverridden
+  void stopRepeating(SoundHandle handle);
 
   /// Fade the volume of a sound starting at an absolute engine time
   /// (see [getEngineTime]).
@@ -1389,6 +1409,11 @@ abstract class FlutterSoLoud with _FlutterSoLoudForkApi {
   /// [busId] the bus ID to play the sound on. 0 means the main engine.
   /// [velX], [velY], [velZ] are the audio source velocity.
   /// [volume] 1.0 full volume.
+  /// [repeatEvery] if given, the voice starts the sound again every that
+  /// long, without cutting the passes that still sound, until it is stopped;
+  /// the looping parameters are then ignored. The error is
+  /// [PlayerErrors.notImplemented] for a sound that is not held in memory
+  /// and [PlayerErrors.invalidParameter] for a period the sound cannot keep.
   /// Return the error if any and a new `newHandle` of this sound.
   @mustBeOverridden
   ({PlayerErrors error, SoundHandle newHandle}) play3dClocked(
@@ -1408,6 +1433,7 @@ abstract class FlutterSoLoud with _FlutterSoLoudForkApi {
     Duration? loopingEndAt,
     int? loopingStartOffsetAt,
     int? loopingEndOffsetAt,
+    Duration? repeatEvery,
   });
 
   /// play3dScheduled() is the 3d version of the [playScheduled] call.
@@ -1428,6 +1454,11 @@ abstract class FlutterSoLoud with _FlutterSoLoudForkApi {
   /// [scale] relative playback speed multiplier (1.0 = normal speed).
   /// [looping] whether the sound should loop when reaching the end.
   /// [loopingStartAt] time to seek to when looping.
+  /// [repeatEvery] if given, the voice starts the sound again every that
+  /// long, without cutting the passes that still sound, until it is stopped;
+  /// the looping parameters are then ignored. The error is
+  /// [PlayerErrors.notImplemented] for a sound that is not held in memory
+  /// and [PlayerErrors.invalidParameter] for a period the sound cannot keep.
   /// Return the error if any and a new `newHandle` of this sound.
   @mustBeOverridden
   ({PlayerErrors error, SoundHandle newHandle}) play3dScheduled(
@@ -1448,6 +1479,7 @@ abstract class FlutterSoLoud with _FlutterSoLoudForkApi {
     Duration? loopingEndAt,
     int? loopingStartOffsetAt,
     int? loopingEndOffsetAt,
+    Duration? repeatEvery,
   });
 
   /// Since SoLoud has no knowledge of the scale of your coordinates,

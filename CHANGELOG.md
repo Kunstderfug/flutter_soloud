@@ -1,15 +1,42 @@
-##### Unreleased (26 Nov 2026)
+##### Unreleased (30 Nov 2026)
 - feat: `measureLoadedSourceLoudness` measures the K-weighted 100 ms loudness bins of a sound loaded into memory, or of a finished preserved buffer stream fed float PCM or encoded bytes it has fully decoded, from the PCM the engine already holds, in short native steps that yield to the event loop (15 s at most by default), on every platform. On the web every loaded file is such a stream (`loadMem`/`loadUrl` decode MP3, FLAC, Ogg, Opus and WAV in a `BufferType.auto` stream, and M4A/AAC through the browser into a float stream), and all of them measure. Natively, an auto stream whose decoding went on in the background stays unsupported until it is reset. Nothing is decoded again and no PCM is copied to Dart. `loadedSourceLoudnessValidity` checks, with one quick native read, that a measurement still describes its sound.
 - feat: Classical Leveler with BS.1770 passage lift, gentle downward, applied-gain meter and prepared source-envelope look-ahead without audio delay. Available globally, per sound and per bus.
-- fix: a bus's filter parameter read, faded or oscillated with a `soundHandle` (for example of a sound playing on the bus) now acts on the bus, as setting it already did (offered upstream as branch `pr/bus-filter-params`).
 - feat: `getPlaybackAnchors(handles)` reads, for up to 64 voices under one engine lock hold, which source frame each voice will be heard playing at which engine time, how fast it moves through its source, and its loop region. Exact to half a source frame on the main output and on buses; a state says when the engine cannot be exact (paused, not playing, render-ahead ring on, own filter, running fader, ...). On the web every anchor is `unsupported`.
 - feat: `seekPrecise(handle, seconds)` seeks to a time given in seconds as a double, so a seek can land on an exact source frame (a `Duration` is only microsecond-precise). On the web it falls back to `seek`, which has float precision.
 
 ###### Behaviour changes
+- Repeating voices report an inexact playback anchor because their overlapping passes have no single source cursor. Seeking them preserves the target source-frame counter.
 - A looping in-memory sound whose loop start is not a whole frame now restarts on the exact loop-start frame. It could start one frame off.
 - After a seek, the position of an in-memory sound follows the frame the source really reads next.
 - `scheduleVoiceGroupStartAt`: each member now gets its own delay, and a member playing on a bus is heard at the deadline. Its delay used to be counted from the main output, so it could start up to one bus block late. If the deadline comes before the bus's next block is heard, that member starts with that block instead, as early as the bus allows, and the resampler can hold back its first source frame by a few frames. With the render-ahead ring on, or when the bus does not step one frame per output, the delay is counted as before.
 - `seek` of a source that throws (for example out of memory) returns an error instead of leaving the engine locked.
+
+## 5.4.3 (30 Nov 2026)
+
+### Fixes
+- **Render-ahead ring**: a sound started right after another voice ended or was stopped starts at the playhead. It used to wait for the next mix buffer, like any stop or change made then, so short sounds played in a row fell on the buffer grid. For voices of sounds loaded in memory.
+- **Render-ahead ring**: `setProtectVoice` and `setInaudibleBehavior` called right after a `play` no longer send the next sound to the end of the ring. With a 2048 or 4096-frame buffer, every other shot of a burst started 50 to 170 ms late.
+
+## 5.4.2 (29 Nov 2026)
+
+### Added
+- The types of the filters and of their parameters are exported: `FilterBase`, `FilterParam`, `FiltersGlobal`, `FiltersSingle`, every filter class (`EchoGlobal`, `EchoSingle`, ...) and the enums that describe their parameters (`EchoEnum`, ...). Code can now name what the `filters` getters return, to keep a filter in a field or pass it to a function #627
+
+### Fixes
+- **Mixing bus**: the position of a voice (`getPosition`) no longer advances while its bus, or a bus above it, is paused. The audio was held, but the position kept going, so after the pause it was ahead of what was heard #626
+- **Output device**: `stopAudioDevice()`, `startAudioDevice()` and `changeDevice()` now run in the order they are called. Each ran on its own worker isolate, which could start out of order, so a stop followed at once by a start (an app sent to the background and brought straight back) now and then left the device stopped #628
+
+## 5.4.1 (29 Nov 2026)
+
+### Added
+- `repeatEvery` on `playClocked`, `playScheduled`, `play3dClocked`, `play3dScheduled` and the same methods of `Bus`: one voice that repeats the sound at a fixed period, each pass on its exact sample, until it is stopped (gunfire, metronome, footsteps). For sounds loaded in memory and preserved buffer streams, on every platform.
+- `stopRepeating`: a repeating voice starts no further pass and lets the ones that sound finish.
+
+### Fixes
+- **Filters**: reading, fading or oscillating a bus's filter parameter with a `soundHandle` now acts on the bus, as setting it already did. Thanks to @Kunstderfug #623
+- **Render-ahead ring**: `play()`, `play3d()` and `play3dScheduled()` now start at the playhead, as `playScheduled()` did, instead of at the next mix buffer.
+- **Render-ahead ring**: a sound could lose its beginning, or be lost if very short, when the device read the ring while it was being placed.
+- **Render-ahead ring**: a sound started at the playhead no longer has its attack faded by the ring's 32-frame crossfade.
 
 ## 5.4.0 (26 Nov 2026)
 A bug-fix release: a new, much larger test suite found many bugs, now fixed.

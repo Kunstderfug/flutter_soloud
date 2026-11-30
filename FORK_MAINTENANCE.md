@@ -199,7 +199,9 @@ conflict. Each has a test that fails, named in brackets.
   cursor, a fader, a filter on the voice, more voices than the active limit,
   a bus that does not step one frame per output, render-ahead on), the
   anchor says `inexact` or `renderAhead` instead of guessing. The web build
-  returns `unsupported`. [`test/fork/run_playback_anchor_test.sh` renders
+  returns `unsupported`. A repeating source mixes overlapping passes and has
+  no single cursor, so its anchor is `inexact`; seeking keeps the repeat
+  cursor's target frame. [`test/fork/run_playback_anchor_test.sh` renders
   every resampler, step, bus placement and state and checks each anchor
   against the samples actually mixed; `test/fork/playback_anchor_test.dart`
   checks the Dart side]

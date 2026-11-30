@@ -53,7 +53,8 @@ namespace SoLoud
 {
 	bool WavInstance::fork_getSourceCursor(uint64_t &aFrame, uint64_t &aLength) const
 	{
-		if (!mParent || !mParent->mData)
+		// A repeating voice mixes several passes and has no single read cursor.
+		if (!mParent || !mParent->mData || mRepeat.isRepeating())
 			return false;
 		aFrame = mOffset;
 		aLength = mParent->mActualSampleCount;

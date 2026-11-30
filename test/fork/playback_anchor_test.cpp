@@ -1468,6 +1468,28 @@ void testSplice()
     }
 }
 
+// A repeating voice mixes overlapping passes, so it has no single exact
+// source cursor. Seeking must keep the repeat cursor's target frame.
+void testRepeatingCursor()
+{
+    std::printf("repeating cursor\n");
+    gCases++;
+    World w(Soloud::RESAMPLER_LINEAR);
+    auto &wav = w.wav(kRate * 4);
+    const handle h = w.s->playScheduled(0.0, wav, 1.0f, 0.0f,
+                                          0, 1.0f, false, 0.0, 0.0, -1, -1,
+                                          0.25);
+    EXPECT(h != 0, "repeating play failed");
+    expectState("repeating before mix", w, h, SoLoud::PLAYBACK_ANCHOR_INEXACT);
+    w.mix(1024);
+    expectState("repeating after mix", w, h, SoLoud::PLAYBACK_ANCHOR_INEXACT);
+    EXPECT(w.s->seek(h, 2.0) == SoLoud::SO_NO_ERROR, "repeating seek failed");
+    expectState("repeating after seek", w, h, SoLoud::PLAYBACK_ANCHOR_INEXACT);
+    const auto *voice = w.voice(h);
+    EXPECT(voice && voice->mSourceSamplePosition == kRate * 2,
+           "repeating seek counter must equal the target frame");
+}
+
 // A source seek that throws: Soloud::seek returns an error and leaves the
 // audio mutex unlocked, so another thread can still use the engine.
 void testSeekThrows()
@@ -1534,6 +1556,7 @@ int main()
     testCursorTruth();
     testSplice();
     testSeekThrows();
+    testRepeatingCursor();
     testMatrix();
 
     std::printf("%d cases, %d assertions, %d failures\n", gCases, gAssertions,

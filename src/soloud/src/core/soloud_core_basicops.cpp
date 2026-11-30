@@ -272,8 +272,40 @@ namespace SoLoud
 		unlockAudioMutex_internal();
 	}
 
-	handle Soloud::playClocked(time aSoundTime, AudioSource &aSound, float aVolume, float aPan, unsigned int aBus, float aScale, bool aLooping, time aLoopPoint, time aLoopEndPoint, long long aLoopStartOffset, long long aLoopEndOffset)
+	// ###### flutter_soloud local patch (repeating voice) ######
+	// Checks a play call that asks for a repetition (aRepeatEvery > 0).
+	// Returns false when aSound cannot repeat at that period, in which case
+	// the call plays nothing. A repeating voice plays until it is stopped, so
+	// it does not loop.
+	bool Soloud::checkRepeat_internal(AudioSource &aSound, time aRepeatEvery, float aScale, bool &aLooping)
 	{
+		if (!(aRepeatEvery > 0))
+			return true;
+		aLooping = false;
+		return aSound.checkRepeat(aRepeatEvery, aScale > 0.0f ? aScale : 1.0f) == SO_NO_ERROR;
+	}
+
+	// Makes a voice that has just been created, and is still paused, repeat
+	// every aRepeatEvery seconds (0 leaves it alone). The voice has its play
+	// speed by now, which the period is measured at. Returns false, with the
+	// voice stopped, if its source refuses.
+	bool Soloud::setVoiceRepeat_internal(unsigned int aVoice, time aRepeatEvery)
+	{
+		SOLOUD_ASSERT(mInsideAudioThreadMutex);
+		if (!(aRepeatEvery > 0))
+			return true;
+		if (mVoice[aVoice] && mVoice[aVoice]->setRepeat(aRepeatEvery) == SO_NO_ERROR)
+			return true;
+		stopVoice_internal(aVoice);
+		return false;
+	}
+
+	handle Soloud::playClocked(time aSoundTime, AudioSource &aSound, float aVolume, float aPan, unsigned int aBus, float aScale, bool aLooping, time aLoopPoint, time aLoopEndPoint, long long aLoopStartOffset, long long aLoopEndOffset, time aRepeatEvery)
+	{
+		// ###### flutter_soloud local patch (repeating voice) ######
+		if (!checkRepeat_internal(aSound, aRepeatEvery, aScale, aLooping))
+			return 0;
+
 		// ###### flutter_soloud local patch (retroactive re-mix) ######
 		// With the render-ahead ring enabled, do the whole operation in one
 		// audio-mutex hold (the native mutex is not recursive) so the journaled
@@ -301,6 +333,11 @@ namespace SoLoud
 			if (aScale != 1.0f && aScale > 0.0f)
 			{
 				setVoiceRelativePlaySpeed_internal(ch, aScale);
+			}
+			if (!setVoiceRepeat_internal(ch, aRepeatEvery))
+			{
+				unlockAudioMutex_internal();
+				return 0;
 			}
 			if (aLooping)
 			{
@@ -337,6 +374,16 @@ namespace SoLoud
 		if (aScale != 1.0f && aScale > 0.0f)
 		{
 			setRelativePlaySpeed(h, aScale);
+		}
+		if (aRepeatEvery > 0)
+		{
+			// The voice is still paused, so it has not been mixed yet.
+			lockAudioMutex_internal();
+			int ch = getVoiceFromHandle_internal(h);
+			const bool repeats = ch >= 0 && setVoiceRepeat_internal(ch, aRepeatEvery);
+			unlockAudioMutex_internal();
+			if (!repeats)
+				return 0;
 		}
 		if (aLooping)
 		{
@@ -406,8 +453,12 @@ namespace SoLoud
 		return (unsigned int)delay;
 	}
 
-	handle Soloud::playScheduled(time aEngineTime, AudioSource &aSound, float aVolume, float aPan, unsigned int aBus, float aScale, bool aLooping, time aLoopPoint, time aLoopEndPoint, long long aLoopStartOffset, long long aLoopEndOffset)
+	handle Soloud::playScheduled(time aEngineTime, AudioSource &aSound, float aVolume, float aPan, unsigned int aBus, float aScale, bool aLooping, time aLoopPoint, time aLoopEndPoint, long long aLoopStartOffset, long long aLoopEndOffset, time aRepeatEvery)
 	{
+		// ###### flutter_soloud local patch (repeating voice) ######
+		if (!checkRepeat_internal(aSound, aRepeatEvery, aScale, aLooping))
+			return 0;
+
 		// ###### flutter_soloud local patch (retroactive re-mix) ######
 		// With the render-ahead ring enabled, do the whole operation in one
 		// audio-mutex hold: insert paused, then either roll back and re-mix
@@ -434,6 +485,11 @@ namespace SoLoud
 			if (aScale != 1.0f && aScale > 0.0f)
 			{
 				setVoiceRelativePlaySpeed_internal(ch, aScale);
+			}
+			if (!setVoiceRepeat_internal(ch, aRepeatEvery))
+			{
+				unlockAudioMutex_internal();
+				return 0;
 			}
 			if (aLooping)
 			{
@@ -473,6 +529,16 @@ namespace SoLoud
 		if (aScale != 1.0f && aScale > 0.0f)
 		{
 			setRelativePlaySpeed(h, aScale);
+		}
+		if (aRepeatEvery > 0)
+		{
+			// The voice is still paused, so it has not been mixed yet.
+			lockAudioMutex_internal();
+			int ch = getVoiceFromHandle_internal(h);
+			const bool repeats = ch >= 0 && setVoiceRepeat_internal(ch, aRepeatEvery);
+			unlockAudioMutex_internal();
+			if (!repeats)
+				return 0;
 		}
 		if (aLooping)
 		{
@@ -549,6 +615,17 @@ namespace SoLoud
 		FOR_ALL_VOICES_POST
 	}
 
+	// ###### flutter_soloud local patch (repeating voice) ######
+	void Soloud::stopRepeating(handle aVoiceHandle)
+	{
+		// The stop is a position on the timeline of the voice, kept outside
+		// the source snapshot, so a rollback of the render-ahead ring mixes
+		// the same passes again: nothing to journal.
+		FOR_ALL_VOICES_PRE
+			mVoice[ch]->stopRepeat();
+		FOR_ALL_VOICES_POST
+	}
+
 	void Soloud::stopAudioSource(AudioSource &aSound)
 	{
 		if (aSound.mAudioSourceID)
@@ -569,6 +646,10 @@ namespace SoLoud
 					mVoice[i]->stopChildAudioSource_internal(aSound.mAudioSourceID);
 				}
 			}
+			// ###### flutter_soloud local patch (retired voices) ######
+			// The instances kept after their voice ended read the source
+			// too, and the source may be destroyed next.
+			releaseRetiredVoicesOfSource_internal(aSound.mAudioSourceID);
 			unlockAudioMutex_internal();
 		}
 	}

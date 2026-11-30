@@ -421,11 +421,12 @@ namespace SoLoud
 		// aLoopStartOffset / aLoopEndOffset: optional exact frame offsets (-1 = inactive / use aLoopPoint/aLoopEndPoint).
 		handle play(AudioSource &aSound, float aVolume = -1.0f, float aPan = 0.0f, bool aPaused = 0, unsigned int aBus = 0);
 		// Start playing a sound delayed in relation to other sounds called via this function. Negative volume means to use default.
-		handle playClocked(time aSoundTime, AudioSource &aSound, float aVolume = -1.0f, float aPan = 0.0f, unsigned int aBus = 0, float aScale = 1.0f, bool aLooping = false, time aLoopPoint = 0.0, time aLoopEndPoint = 0.0, long long aLoopStartOffset = -1, long long aLoopEndOffset = -1);
+		// aRepeatEvery (here, in playScheduled and in their 3d versions): if greater than zero, the voice starts the sound again every that many seconds, without cutting the passes that still sound, until it is stopped, and does not loop. Only a source that holds its decoded data repeats (a Wav, a preserved BufferStream with all its data; see AudioSource::checkRepeat): the call returns 0 for another source, or for a period the sound cannot keep.
+		handle playClocked(time aSoundTime, AudioSource &aSound, float aVolume = -1.0f, float aPan = 0.0f, unsigned int aBus = 0, float aScale = 1.0f, bool aLooping = false, time aLoopPoint = 0.0, time aLoopEndPoint = 0.0, long long aLoopStartOffset = -1, long long aLoopEndOffset = -1, time aRepeatEvery = 0.0);
 		// Start playing a 3d audio source
 		handle play3d(AudioSource &aSound, float aPosX, float aPosY, float aPosZ, float aVelX = 0.0f, float aVelY = 0.0f, float aVelZ = 0.0f, float aVolume = 1.0f, bool aPaused = 0, unsigned int aBus = 0, float aScale = 1.0f, bool aLooping = false, time aLoopPoint = 0.0, time aLoopEndPoint = 0.0, long long aLoopStartOffset = -1, long long aLoopEndOffset = -1);
 		// Start playing a 3d audio source, delayed in relation to other sounds called via this function.
-		handle play3dClocked(time aSoundTime, AudioSource &aSound, float aPosX, float aPosY, float aPosZ, float aVelX = 0.0f, float aVelY = 0.0f, float aVelZ = 0.0f, float aVolume = 1.0f, unsigned int aBus = 0, float aScale = 1.0f, bool aLooping = false, time aLoopPoint = 0.0, time aLoopEndPoint = 0.0, long long aLoopStartOffset = -1, long long aLoopEndOffset = -1);
+		handle play3dClocked(time aSoundTime, AudioSource &aSound, float aPosX, float aPosY, float aPosZ, float aVelX = 0.0f, float aVelY = 0.0f, float aVelZ = 0.0f, float aVolume = 1.0f, unsigned int aBus = 0, float aScale = 1.0f, bool aLooping = false, time aLoopPoint = 0.0, time aLoopEndPoint = 0.0, long long aLoopStartOffset = -1, long long aLoopEndOffset = -1, time aRepeatEvery = 0.0);
 		// Calculate the delay in samples for a clocked play call. Maps the caller's "physics time" to the output sample timeline using a persistent anchor, so sounds can be scheduled with sample accuracy across output buffers. Used internally by playClocked and play3dClocked.
 		unsigned int getClockedDelaySamples(time aSoundTime);
 		// Reset the clocked play anchor to the state as if no playClocked/play3dClocked call was ever made. The next clocked play will anchor the caller's clock to the audio clock again.
@@ -459,9 +460,9 @@ namespace SoLoud
 		time getHardwareOutputLatency();
 		// Start playing a sound at an absolute engine time (see getEngineTime), with sample accuracy. Unlike playClocked there is no anchor and no re-anchor guard, so sounds can be scheduled arbitrarily far in the future. A time in the past plays as soon as possible. Negative volume means to use default.
 		// aLoopStartOffset / aLoopEndOffset: optional exact frame offsets (-1 = inactive / use aLoopPoint/aLoopEndPoint).
-		handle playScheduled(time aEngineTime, AudioSource &aSound, float aVolume = -1.0f, float aPan = 0.0f, unsigned int aBus = 0, float aScale = 1.0f, bool aLooping = false, time aLoopPoint = 0.0, time aLoopEndPoint = 0.0, long long aLoopStartOffset = -1, long long aLoopEndOffset = -1);
+		handle playScheduled(time aEngineTime, AudioSource &aSound, float aVolume = -1.0f, float aPan = 0.0f, unsigned int aBus = 0, float aScale = 1.0f, bool aLooping = false, time aLoopPoint = 0.0, time aLoopEndPoint = 0.0, long long aLoopStartOffset = -1, long long aLoopEndOffset = -1, time aRepeatEvery = 0.0);
 		// Start playing a 3d audio source at an absolute engine time (see getEngineTime), with sample accuracy.
-		handle play3dScheduled(time aEngineTime, AudioSource &aSound, float aPosX, float aPosY, float aPosZ, float aVelX = 0.0f, float aVelY = 0.0f, float aVelZ = 0.0f, float aVolume = 1.0f, unsigned int aBus = 0, float aScale = 1.0f, bool aLooping = false, time aLoopPoint = 0.0, time aLoopEndPoint = 0.0, long long aLoopStartOffset = -1, long long aLoopEndOffset = -1);
+		handle play3dScheduled(time aEngineTime, AudioSource &aSound, float aPosX, float aPosY, float aPosZ, float aVelX = 0.0f, float aVelY = 0.0f, float aVelZ = 0.0f, float aVolume = 1.0f, unsigned int aBus = 0, float aScale = 1.0f, bool aLooping = false, time aLoopPoint = 0.0, time aLoopEndPoint = 0.0, long long aLoopStartOffset = -1, long long aLoopEndOffset = -1, time aRepeatEvery = 0.0);
 		// Calculate the delay in samples for a scheduled play call. Maps an absolute engine time to the output sample timeline. Used internally by playScheduled and play3dScheduled.
 		unsigned int getScheduledDelaySamples(time aEngineTime);
 		// Start playing a sound without any panning. It will be played at full volume.
@@ -471,6 +472,9 @@ namespace SoLoud
 		result seek(handle aVoiceHandle, time aSeconds);
 		// Stop the sound.
 		void stop(handle aVoiceHandle);
+		// ###### flutter_soloud local patch (repeating voice) ######
+		// Make a repeating voice (see aRepeatEvery in playClocked) start no further pass: the passes that sound play to their end and the voice ends with the last of them, where stop() cuts them. A pass already mixed still plays. Does nothing to a voice that does not repeat.
+		void stopRepeating(handle aVoiceHandle);
 		// Stop all voices.
 		void stopAll();
 		// Stop all voices that play this sound source
@@ -799,11 +803,20 @@ namespace SoLoud
 		// it reads the ring, so a test can read the ring there as the
 		// device may, which takes no lock.
 		void (*mPlayheadTestHook)(Soloud *aSoloud) = nullptr;
+		// Test builds only: called by retroactiveEnd_internal() after it
+		// re-mixed a quantum and before it copies it into the ring, so a
+		// test can read the ring there as the device may.
+		void (*mRemixTestHook)(Soloud *aSoloud) = nullptr;
 #endif
 		// Bodies of getScheduledDelaySamples/getClockedDelaySamples with the
 		// audio mutex already held by the caller.
 		unsigned int getScheduledDelaySamplesLocked_internal(time aEngineTime);
 		unsigned int getClockedDelaySamplesLocked_internal(time aSoundTime);
+		// ###### flutter_soloud local patch (repeating voice) ######
+		// Checks a play call that asks for a repetition (aRepeatEvery > 0): false when aSound cannot repeat at that period, so nothing must be played. Clears aLooping, as a repeating voice does not loop.
+		bool checkRepeat_internal(AudioSource &aSound, time aRepeatEvery, float aScale, bool &aLooping);
+		// Makes a voice that has just been created, and is still paused, repeat every aRepeatEvery seconds (0 leaves it alone). Returns false, with the voice stopped, if its source refuses.
+		bool setVoiceRepeat_internal(unsigned int aVoice, time aRepeatEvery);
 		// Try to move the already-inserted voice at aSlot into the
 		// rendered-but-unplayed window: roll back to the checkpoint at or
 		// before aEventTime, replay the in-window journal, retarget the
@@ -839,6 +852,32 @@ namespace SoLoud
 		// Re-mix from the restored checkpoint to the saved write head,
 		// overwriting the ring, and clear mRemixing.
 		void retroactiveEnd_internal(int aPoolIndex);
+		// ###### flutter_soloud local patch (retired voices) ######
+		// Keeps the instance of a voice that was just taken out of slot
+		// aSlot, which ended at aEndTime, for a rollback. Returns false when
+		// it is not kept (no ring, a source that cannot be retired unless
+		// aHeld, no room): the caller deletes it.
+		bool retireVoice_internal(AudioSourceInstance *aVoice, unsigned int aSlot, time aEndTime, bool aExactEnd, bool aHeld);
+		// The index in mRetiredVoice of the voice that had this slot and
+		// play index, or -1.
+		int findRetiredVoice_internal(unsigned int aSlot, unsigned int aPlayIndex) const;
+		// The voice with this slot and play index as a rollback finds it:
+		// the live one, or the retired one when its slot is free. NULL when
+		// the voice is gone for good.
+		AudioSourceInstance *rollbackVoice_internal(unsigned int aSlot, unsigned int aPlayIndex) const;
+		// Whether aSlot is empty and kept for a retired voice.
+		bool isVoiceSlotReserved_internal(unsigned int aSlot) const;
+		// Puts a retired instance back into its slot for a re-mix, and takes
+		// it out again.
+		void resurrectRetiredVoice_internal(unsigned int aIndex);
+		void unresurrectRetiredVoice_internal(unsigned int aIndex);
+		// Deletes a retired instance (never one that is in the table).
+		void releaseRetiredVoice_internal(unsigned int aIndex);
+		// Deletes the retired voices no rollback can reach any more, those
+		// of a source that is being stopped, or all of them.
+		void purgeRetiredVoices_internal();
+		void releaseRetiredVoicesOfSource_internal(unsigned int aAudioSourceID);
+		void releaseRetiredVoices_internal();
 		// Journal a voice birth (upserted by slot+play index; aBirthTime is
 		// the engine time of the first sounding sample), a voice death, and a
 		// retroactive parameter change.
@@ -854,6 +893,14 @@ namespace SoLoud
 		// checkpoint and birth record covering the voice stops being a
 		// rollback target. Caller must hold the audio mutex.
 		void voiceStateChanged_internal(unsigned int aVoice);
+		// ###### flutter_soloud local patch (retroactive re-mix) ######
+		// The flags in aMask of a voice changed, and none of them changes the
+		// samples the voice produces while it is heard (PROTECTED,
+		// INAUDIBLE_KILL, INAUDIBLE_TICK). Unlike voiceStateChanged_internal(),
+		// the checkpoints and the journaled birth of the voice stay rollback
+		// targets: they take the new flags, so a rollback keeps the change.
+		// Caller must hold the audio mutex.
+		void voiceFlagsChanged_internal(unsigned int aVoice, unsigned int aMask);
 		// Same for engine-wide state a checkpoint restores (global volume):
 		// no retained checkpoint may be rolled back to.
 		void engineStateChanged_internal();
@@ -878,6 +925,9 @@ namespace SoLoud
 
 		// Update list of active voices
 		void calcActiveVoices_internal();
+		// ###### flutter_soloud local patch (paused bus position) ######
+		// Whether a bus aVoice plays through, at any depth, is paused or gone: nothing mixes the voice then, although the voice itself is not paused.
+		bool isHeldByBus_internal(unsigned int aVoice);
 		// Map resample buffers to active voices
 		void mapResampleBuffers_internal();
 		// Perform mixing for a specific bus
@@ -1046,6 +1096,38 @@ namespace SoLoud
 		// the playhead retroactiveBegin_internal read. Never before
 		// mRemixCheckpointTime.
 		time mRemixEventTime;
+		// ###### flutter_soloud local patch (retroactive start) ######
+		// The ring frame of that event, and how many frames from there are
+		// not heard as the re-mix made them (set by retroactiveEnd_internal;
+		// 0 when the event landed where it was placed): the frames the
+		// device had already taken when the re-mix was copied into the ring,
+		// and the frames of the rewrite's crossfade after them. The device
+		// reads the ring without the audio mutex, so it can take the event's
+		// frames while the re-mix is being computed.
+		unsigned long long mRemixEventPos;
+		unsigned int mRemixMissedFrames;
+		// The first ring frame the rewrite is expected to write as the re-mix
+		// made it. The rewrite starts at the playhead; when that is inside a
+		// quantum, its first RETRO_REWRITE_CROSSFADE_FRAMES frames fade in
+		// from the old content. A new voice starts here, after the fade, so
+		// the fade does not attenuate its attack (set by
+		// retroactiveBegin_internal).
+		unsigned long long mRemixFirstCleanPos;
+		// The voice retroactiveVoiceStart_internal is placing: its slot
+		// (VOICE_COUNT when none) and play index. When the device took the
+		// frames where the voice starts, the start is rolled back and placed
+		// again, which needs the instance. So while this is set, a re-mix in
+		// which the voice ends retires it whatever its source (see
+		// RetiredVoice::mHeld) without reporting its end; the start reports
+		// it once the placement is final.
+		unsigned int mRemixHeldSlot;
+		unsigned int mRemixHeldPlayIndex;
+		// ###### flutter_soloud local patch (retired voices) ######
+		// The voices that ended and are kept for a rollback (see
+		// RetiredVoice), in no particular order. Only used under the audio
+		// mutex.
+		RetiredVoice mRetiredVoice[RETRO_RETIRED_CAPACITY];
+		unsigned int mRetiredVoiceCount;
 		// Flags; see Soloud::FLAGS
 		unsigned int mFlags;
 		// Global volume. Applied before clipping.

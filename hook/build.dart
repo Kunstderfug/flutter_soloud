@@ -396,7 +396,6 @@ void main(List<String> args) async {
     if (wavPackSources.isNotEmpty) {
       final wavPackBuilder = CBuilder.library(
         name: 'flutter_soloud_wavpack',
-        language: Language.c,
         std: 'c11',
         linkModePreference: LinkModePreference.static,
         sources: wavPackSources,
@@ -645,8 +644,9 @@ bool pluginFormatEnabled({
   bool? parsePlatforms(Object? val) {
     final names = switch (val) {
       final List<Object?> list => list.map((e) => '$e'),
-      final String s when s.contains(',') || parseBool(s) == null =>
-        s.split(','),
+      final String s when s.contains(',') || parseBool(s) == null => s.split(
+        ',',
+      ),
       _ => null,
     };
     if (names == null) return null;

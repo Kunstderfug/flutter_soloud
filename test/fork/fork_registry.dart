@@ -6,7 +6,6 @@
 // in fork_symbols.dart.
 
 import 'package:flutter_soloud/flutter_soloud.dart';
-import 'package:flutter_soloud/src/filters/filters.dart';
 
 // ---------------------------------------------------------------------------
 // test/common/api_before_init_test.dart

@@ -7,7 +7,6 @@ library;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_soloud/flutter_soloud.dart';
-import 'package:flutter_soloud/src/filters/biquad_resonant_filter.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../support/mixer_capture.dart';
@@ -151,6 +150,29 @@ void main() {
       expect(soloud.getIsValidVoiceHandle(voice), isTrue);
       soloud.setPause(busHandle, false);
       expect(level(await captureOutput()), greaterThan(0.005));
+    });
+
+    test('keep their position while the bus is paused', () async {
+      final bus = soloud.createMixingBus()..playOnEngine();
+      final h = bus.play(tone, looping: true);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+
+      soloud.setPause(bus.soundHandle!, true);
+      // Let the mix buffers already under way go by.
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      final held = soloud.getPosition(h);
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      expect(soloud.getPosition(h), held);
+      // The voice is not paused itself.
+      expect(soloud.getPause(h), isFalse);
+
+      soloud.setPause(bus.soundHandle!, false);
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      final after = soloud.getPosition(h);
+      expect(after, greaterThan(held));
+      // It went on from where it was, not from where the pause would have
+      // taken it.
+      expect(after - held, lessThan(const Duration(milliseconds: 600)));
     });
 
     test('annexSound moves an engine voice into the bus', () async {

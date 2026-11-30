@@ -40,6 +40,28 @@ git diff --stat --diff-filter=M vX.Y.Z        # every upstream file the fork cha
 A hook is one short line or a small marked block. When a merge conflicts on a
 hook, keep upstream's change and put the hook line back.
 
+## Automated upstream maintenance
+
+Owner authorisation, 30 November 2026: the `soloud-upstream-maintenance` skill
+may create integration commits and ordinary, never forced, pushes to
+`feature_capture-v5.0` after its Sol 6.1 high / Opus 5.5 high review and validation
+gates. Push the fork before the app; app changes are limited to a regenerated
+`pubspec.lock` on `v2_daw`. Release branches and other feature branches are never
+changed. The skill's restricted unattended sync preserves dirty or busy machines
+and catches them up later.
+
+Track tagged upstream releases by default. Untagged `main` requires an explicit
+owner choice. Also check pub.dev for releases without tags: a new untagged
+published version needs a verified commit pin or owner choice of main, and must
+alert if unresolved rather than being silently ignored. A candidate must be unchanged across daily observations for at
+least 23 hours (a tolerance around 24 hours for scheduler jitter), with configured
+upstream CI green. Every integration commit message records its exact pinned
+upstream SHA and whether it was tagged. An upstream history rewrite stops the
+workflow and raises an alert. `/Volumes/DEV/soloud-maint/PAUSE` pauses it.
+
+This is a scoped exception to manual commit/push guidance only while following
+that skill. It does not authorise app-store submissions or production deploys.
+
 ## Merging an upstream release
 
 Do the steps in order. Use a folder on `/Volumes/DEV` for temporary files
@@ -54,6 +76,9 @@ Do the steps in order. Use a folder on `/Volumes/DEV` for temporary files
    ```
 
 2. **Fetch and merge the release tag** (not `upstream/main`):
+
+   The scoped automation exception is defined in **Automated upstream
+   maintenance** above; follow its selected target policy instead when invoked.
 
    ```bash
    git fetch upstream --tags

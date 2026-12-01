@@ -5,6 +5,8 @@ import 'dart:js_interop';
 
 import 'package:web/web.dart' as web;
 
+import 'init_soloud_fork.dart'; // fork: Safari call guard
+
 /// Initialize the WASM module before the app starts.
 /// It must be compiled with
 /// `dart compile js -O3 -o init_soloud.js ./init_soloud.dart`
@@ -148,6 +150,7 @@ Future<void> initializeModule() async {
     if (module == null) {
       throw Exception('Module initialization failed: Module is null');
     }
+    await installCallGuard(module, _loadScript, _assetsBase); // fork:
     globalModule = module as JSObject; // Make it globally accessible
     const readyMsg =
         'flutter_soloud: Module_soloud initialized and set globally.';

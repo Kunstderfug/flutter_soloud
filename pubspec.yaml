@@ -98,6 +98,8 @@ flutter:
       platforms: [web]
     - path: web/init_soloud.js
       platforms: [web]
+    - path: web/flutter_soloud_call_guard.js
+      platforms: [web]
 
 funding:
   - https://github.com/sponsors/alnitak

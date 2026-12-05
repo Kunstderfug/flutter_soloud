@@ -41,6 +41,7 @@ extern "C"
   FFI_PLUGIN_EXPORT enum PlayerErrors soloud_peakStep(
       uint64_t handle, SoloudPeakInfo *outInfo);
   /// Copies already completed buckets, never an unfinished bucket.
+  /// A cancel racing step -> copy does not invalidate those buckets.
   FFI_PLUGIN_EXPORT enum PlayerErrors soloud_peakCopy(
       uint64_t handle, uint32_t firstBucket, uint32_t count, int16_t *outPairs);
   /// Sets a flag checked by decoder callbacks; never waits for file I/O.

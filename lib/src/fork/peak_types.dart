@@ -5,7 +5,8 @@ class NativePeakException implements Exception {
   /// Creates a failure with a native PlayerErrors value.
   const NativePeakException(this.code);
 
-  /// Native PlayerErrors value: 2 missing, 3 damaged, 7 unavailable.
+  /// Native PlayerErrors value: 2 missing, 3 damaged, 7 unavailable,
+  /// 29 valid audio outside this reader's supported dimensions.
   final int code;
 
   @override

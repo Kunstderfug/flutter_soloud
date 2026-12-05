@@ -20,6 +20,7 @@ public:
     const std::vector<int16_t> &pairs() const { return mPairs; }
     static constexpr uint64_t maxFrames = uint64_t{1} << 40;
     static constexpr uint64_t maxBuckets = uint64_t{1} << 24;
+    static constexpr uint32_t maxSampleRate = 768000;
 private:
     template <typename Sample> void reduce(uint32_t frames, uint32_t channels, Sample sample);
     void flush();

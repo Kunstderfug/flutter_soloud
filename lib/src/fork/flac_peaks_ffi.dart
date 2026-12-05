@@ -46,6 +46,8 @@ class FlacPeakReader {
   ///
   /// [copyPairs] may be false between display updates to avoid copying tiny
   /// batches. A later call includes every pair since the last copy.
+  /// A racing cancel may return the last completed batch; the following
+  /// step reports cancellation. Completed buckets remain safe to copy.
   NativePeakBatch step({bool copyPairs = true}) {
     if (_closed) throw StateError('Peak reader is closed.');
     final info = calloc<native.SoloudPeakInfo>();

@@ -4384,6 +4384,7 @@ PlayerErrors soloud_peakClose(int handle) {
 }
 
 /// Copies already completed buckets, never an unfinished bucket.
+/// A cancel racing step -> copy does not invalidate those buckets.
 @ffi.Native<
   ffi.UnsignedInt Function(
     ffi.Uint64,

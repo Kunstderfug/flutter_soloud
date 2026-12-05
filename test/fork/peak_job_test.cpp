@@ -6,6 +6,7 @@
 #include <cassert>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -33,9 +34,11 @@ static void encode(const fs::path &path, unsigned channels, unsigned bits,
     assert(FLAC__stream_encoder_set_channels(encoder, channels));
     assert(FLAC__stream_encoder_set_bits_per_sample(encoder, bits));
     assert(FLAC__stream_encoder_set_sample_rate(encoder, rate));
+    assert(FLAC__stream_encoder_set_streamable_subset(encoder, false));
     assert(FLAC__stream_encoder_set_total_samples_estimate(encoder, samples.size() / channels));
     assert(FLAC__stream_encoder_init_file(encoder, path.string().c_str(), nullptr, nullptr) == FLAC__STREAM_ENCODER_INIT_STATUS_OK);
-    assert(FLAC__stream_encoder_process_interleaved(encoder, samples.data(), static_cast<unsigned>(samples.size() / channels)));
+    if (!samples.empty())
+        assert(FLAC__stream_encoder_process_interleaved(encoder, samples.data(), static_cast<unsigned>(samples.size() / channels)));
     assert(FLAC__stream_encoder_finish(encoder)); FLAC__stream_encoder_delete(encoder);
 }
 
@@ -53,12 +56,29 @@ static void reduceTests() {
     const int32_t s32[] = {INT32_MIN, INT32_MAX, -1, 65536};
     Reducer p32(4, 2); p32.push(s32, 4, {SampleFormat::s32, 1}); p32.finish();
     assert((p32.pairs() == std::vector<int16_t>{-32768,32767,-1,1}));
-    const float floats[] = {0.25f, NAN, INFINITY, -INFINITY};
+    const uint32_t floatBits[] = {0x3e800000, 0x7fc00001, 0x7f800000, 0xff800000};
+    float floats[4]; std::memcpy(floats, floatBits, sizeof(floats));
     Reducer pf(4, 2); pf.push(floats, 4, {SampleFormat::f32, 1}); pf.finish();
     assert((pf.pairs() == std::vector<int16_t>{8192,8192,-32768,32767}));
     const int16_t stereo[] = {-32768,32767,-12000,12000};
     Reducer ps(4, 2); ps.push(stereo, 2, {SampleFormat::s16, 2}); ps.finish();
     assert((ps.pairs() == std::vector<int16_t>{-32768,32767}));
+    for (unsigned bits : {4u, 8u, 12u, 16u}) {
+        const int32_t outside[] = {INT32_MIN, INT32_MAX, -1, 1};
+        const int32_t *planes[] = {outside};
+        Reducer clipped(4, 2);
+        clipped.pushPlanarSigned(planes, 4, 1, bits); clipped.finish();
+        assert(clipped.pairs()[0] == -32768 && clipped.pairs()[1] == 32767);
+        assert(clipped.pairs()[2] <= clipped.pairs()[3]);
+    }
+}
+
+static void unknownLength(const fs::path &source, const fs::path &target) {
+    std::ifstream in(source, std::ios::binary);
+    std::vector<char> bytes((std::istreambuf_iterator<char>(in)), {});
+    bytes[21] &= static_cast<char>(0xf0);
+    std::fill(bytes.begin() + 22, bytes.begin() + 26, 0);
+    std::ofstream(target, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
 }
 
 static std::vector<int16_t> read(const fs::path &file, unsigned bps, SoloudPeakInfo &info) {
@@ -75,6 +95,18 @@ static std::vector<int16_t> read(const fs::path &file, unsigned bps, SoloudPeakI
 }
 
 int main(int argc, char **argv) {
+    if (argc == 3 && std::string(argv[1]) == "--fixtures") {
+        const fs::path root = argv[2]; fs::create_directories(root);
+        std::vector<int32_t> samples(132301);
+        for (size_t i = 0; i < samples.size(); ++i) samples[i] = static_cast<int32_t>(i % 256) - 128;
+        encode(root / "pcm8.flac", 1, 8, samples);
+        for (auto &sample : samples) sample *= 65536;
+        encode(root / "pcm24.flac", 1, 24, samples);
+        unknownLength(root / "pcm24.flac", root / "unknown-length.flac");
+        encode(root / "empty.flac", 1, 24, {});
+        encode(root / "surround.flac", 6, 24, std::vector<int32_t>(6000, 0));
+        return 0;
+    }
     if (argc == 3 && std::string(argv[1]) == "--bench") {
         const auto start = std::chrono::steady_clock::now();
         uint64_t id = 0; assert(soloud_peakCreate(argv[2], 100, &id) == noError);
@@ -97,7 +129,7 @@ int main(int argc, char **argv) {
     assert(argc == 2);
     const fs::path root = argv[1]; fs::create_directories(root);
     reduceTests();
-    for (unsigned channels : {1u, 2u}) for (unsigned bits : {16u, 24u, 32u}) {
+    for (unsigned channels : {1u, 2u}) for (unsigned bits : {4u, 8u, 12u, 16u, 24u, 32u}) {
         // A live reducer receives irregular PCM chunks; offline reads encoded
         // FLAC. Their envelopes must be identical, including the last tail.
         std::vector<int32_t> samples(120007 * channels);
@@ -136,12 +168,71 @@ int main(int argc, char **argv) {
         try { read(corrupt, 80, info); } catch (PlayerErrors e) { failed = e == fileLoadFailed; }
         assert(failed);
     }
+    const auto normal = root / "fixture-1-24.flac";
+    const auto unknown = root / "unknown.flac";
+    unknownLength(normal, unknown);
+    SoloudPeakInfo knownInfo{}, unknownInfo{};
+    assert(read(unknown, 80, unknownInfo) == read(normal, 80, knownInfo));
+    assert(unknownInfo.totalFrames == knownInfo.totalFrames);
+    const auto empty = root / "empty.flac";
+    encode(empty, 1, 24, {});
+    assert(read(empty, 80, unknownInfo).empty()); assert(unknownInfo.totalFrames == 0);
+    // STREAMINFO creates a reducer before all metadata has been consumed.
+    // A step must still yield after 16 metadata-only process_single calls.
+    const auto manyMetadata = root / "many-metadata.flac";
+    {
+        std::ifstream in(normal, std::ios::binary);
+        std::vector<char> bytes((std::istreambuf_iterator<char>(in)), {});
+        const bool wasLast = (bytes[4] & 0x80) != 0;
+        bytes[4] &= 0x7f;
+        std::ofstream out(manyMetadata, std::ios::binary);
+        out.write(bytes.data(), 42);
+        for (int block = 0; block < 100; ++block) {
+            const char header[] = {static_cast<char>(wasLast && block == 99 ? 0x81 : 1), 0, 0, 0};
+            out.write(header, 4);
+        }
+        out.write(bytes.data() + 42, static_cast<std::streamsize>(bytes.size() - 42));
+    }
+    uint64_t metadataToken = 0;
+    assert(soloud_peakCreate(manyMetadata.string().c_str(), 100, &metadataToken) == noError);
+    assert(soloud_peakStep(metadataToken, &unknownInfo) == noError);
+    assert(unknownInfo.state == 0 && unknownInfo.completedFrames == 0);
+    assert(soloud_peakClose(metadataToken) == noError);
+    assert(read(manyMetadata, 80, unknownInfo) == read(normal, 80, knownInfo));
     uint64_t id = 0; SoloudPeakInfo info{};
     const auto surround = root / "surround.flac";
     encode(surround, 6, 24, std::vector<int32_t>(6000, 0));
     assert(soloud_peakCreate(surround.string().c_str(), 100, &id) == noError);
-    assert(soloud_peakStep(id, &info) == notImplemented);
+    assert(soloud_peakStep(id, &info) == audioFormatNotSupported);
+    assert(soloud_peakStep(id, &info) == audioFormatNotSupported);
     assert(soloud_peakClose(id) == noError);
+    const auto slowRate = root / "slow-rate.flac";
+    encode(slowRate, 1, 24, std::vector<int32_t>(100, 0), 50);
+    assert(soloud_peakCreate(slowRate.string().c_str(), 100, &id) == noError);
+    assert(soloud_peakStep(id, &info) == audioFormatNotSupported);
+    assert(soloud_peakClose(id) == noError);
+    // A declared length above the bucket budget is unsupported, not corrupt.
+    {
+        char header[42]; std::ifstream(normal, std::ios::binary).read(header, 42);
+        header[21] |= 0x0f; std::fill(header + 22, header + 26, static_cast<char>(0xff));
+        const auto enormous = root / "large.flac";
+        std::ofstream(enormous, std::ios::binary).write(header, 42);
+        assert(soloud_peakCreate(enormous.string().c_str(), 1000, &id) == noError);
+        assert(soloud_peakStep(id, &info) == audioFormatNotSupported);
+        assert(soloud_peakClose(id) == noError);
+    }
+    // Force precisely the step -> cancel -> copy interleaving from another
+    // thread. Completed buckets remain readable; the next step is cancelled.
+    for (int iteration = 0; iteration < 100; ++iteration) {
+        assert(soloud_peakCreate(normal.string().c_str(), 100, &id) == noError);
+        assert(soloud_peakStep(id, &info) == noError && info.bucketCount > 0);
+        std::thread canceller([id] { assert(soloud_peakCancel(id) == noError); });
+        canceller.join();
+        std::vector<int16_t> pairs(info.bucketCount * 2);
+        assert(soloud_peakCopy(id, 0, info.bucketCount, pairs.data()) == noError);
+        assert(soloud_peakStep(id, &info) == noError && info.state == 2);
+        assert(soloud_peakClose(id) == noError);
+    }
     assert(soloud_peakCreate("unused", 0, &id) == invalidParameter);
     assert(soloud_peakStep(0, &info) == invalidParameter);
     assert(soloud_peakCreate("unused", 100, &id) == noError);

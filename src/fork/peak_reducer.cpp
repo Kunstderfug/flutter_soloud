@@ -7,21 +7,31 @@
 namespace soloud_peaks {
 namespace {
 int32_t signedToS16(int32_t sample, uint32_t bits) {
-    if (bits < 16) return sample * (int32_t{1} << (16 - bits));
-    const int64_t divisor = int64_t{1} << (bits - 16);
-    // Floor negative values too, matching Dart's arithmetic shift.
-    return static_cast<int32_t>(sample >= 0 ? sample / divisor :
-        -((-static_cast<int64_t>(sample) + divisor - 1) / divisor));
+    int64_t scaled;
+    if (bits < 16) {
+        scaled = static_cast<int64_t>(sample) * (int64_t{1} << (16 - bits));
+    } else {
+        const int64_t divisor = int64_t{1} << (bits - 16);
+        // Floor negative values too, matching Dart's arithmetic shift.
+        scaled = sample >= 0 ? sample / divisor :
+            -((-static_cast<int64_t>(sample) + divisor - 1) / divisor);
+    }
+    return static_cast<int32_t>(std::clamp(scaled, int64_t{-32768}, int64_t{32767}));
 }
 int32_t floatToS16(float sample) {
-    if (std::isnan(sample)) return INT32_MAX;
+    // /fp:fast and -ffast-math may assume floats are never NaN or infinity.
+    // Classify their bits before doing any floating-point arithmetic.
+    uint32_t bits; std::memcpy(&bits, &sample, sizeof(bits));
+    const auto magnitude = bits & 0x7fffffff;
+    if (magnitude > 0x7f800000) return INT32_MAX;
+    if (magnitude == 0x7f800000) return bits >> 31 ? -32768 : 32767;
     const double clamped = std::clamp(static_cast<double>(sample), -1.0, 1.0);
     return static_cast<int32_t>(std::min(32767.0, std::round(clamped * 32768.0)));
 }
 }
 Reducer::Reducer(uint32_t sampleRate, uint32_t bucketsPerSecond)
     : mRate(sampleRate), mBps(bucketsPerSecond), mBucketEnd(0) {
-    if (mRate == 0 || mRate > 768000 || mBps == 0 || mBps > 1000 || mBps > mRate)
+    if (mRate == 0 || mRate > maxSampleRate || mBps == 0 || mBps > 1000 || mBps > mRate)
         throw std::invalid_argument("invalid bucket rate");
     mBucketEnd = mRate / mBps;
 }

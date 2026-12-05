@@ -1,3 +1,11 @@
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#endif
 #include "fork_bindings.h"
 #ifndef __EMSCRIPTEN__
 #include "peak_reducer.h"
@@ -59,6 +67,7 @@ FLAC__StreamDecoderReadStatus readFlac(const FLAC__StreamDecoder *, FLAC__byte b
 #endif
     if (job.cancelled.load()) return FLAC__STREAM_DECODER_READ_STATUS_ABORT;
     *bytes = std::fread(buffer, 1, std::min(*bytes, size_t{65536}), job.file);
+    if (job.cancelled.load()) return FLAC__STREAM_DECODER_READ_STATUS_ABORT;
     if (std::ferror(job.file)) { job.failure = fileLoadFailed; return FLAC__STREAM_DECODER_READ_STATUS_ABORT; }
     return *bytes ? FLAC__STREAM_DECODER_READ_STATUS_CONTINUE : FLAC__STREAM_DECODER_READ_STATUS_END_OF_STREAM;
 }
@@ -67,21 +76,23 @@ void metadataFlac(const FLAC__StreamDecoder *, const FLAC__StreamMetadata *metad
     if (metadata->type != FLAC__METADATA_TYPE_STREAMINFO) return;
     const auto &s = metadata->data.stream_info;
     try {
-        if (s.channels > 2 && s.channels <= 8) {
-            job.failure = notImplemented;
+        if (job.reducer || s.channels < 1 || s.channels > 8 || s.bits_per_sample < 4 ||
+            s.bits_per_sample > 32 || s.sample_rate == 0) {
+            job.failure = fileLoadFailed;
             return;
         }
-        if (job.reducer || s.channels < 1 || s.bits_per_sample < 4 ||
-            s.bits_per_sample > 32 || s.total_samples > soloud_peaks::Reducer::maxFrames)
-            throw std::invalid_argument("unsupported FLAC dimensions");
-        if (s.sample_rate == 0 ||
-            ((s.total_samples * job.bps + s.sample_rate - 1) / s.sample_rate) > soloud_peaks::Reducer::maxBuckets)
-            throw std::invalid_argument("invalid FLAC length");
+        if (s.channels > 2 || s.sample_rate > soloud_peaks::Reducer::maxSampleRate ||
+            job.bps > s.sample_rate || s.total_samples > soloud_peaks::Reducer::maxFrames ||
+            ((s.total_samples * job.bps + s.sample_rate - 1) / s.sample_rate) > soloud_peaks::Reducer::maxBuckets) {
+            job.failure = audioFormatNotSupported;
+            return;
+        }
         job.reducer = std::make_unique<soloud_peaks::Reducer>(s.sample_rate, job.bps);
         job.info.sampleRate = s.sample_rate; job.info.channels = s.channels;
         job.sourceBits = s.bits_per_sample;
         job.info.totalFrames = s.total_samples;
-    } catch (...) { job.failure = fileLoadFailed; }
+    } catch (const std::bad_alloc &) { job.failure = outOfMemory; }
+      catch (...) { job.failure = fileLoadFailed; }
 }
 FLAC__StreamDecoderWriteStatus writeFlac(const FLAC__StreamDecoder *, const FLAC__Frame *frame,
                                        const FLAC__int32 *const planes[], void *context) {
@@ -89,6 +100,12 @@ FLAC__StreamDecoderWriteStatus writeFlac(const FLAC__StreamDecoder *, const FLAC
     if (job.cancelled.load() || job.failure != noError || !job.reducer)
         return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
     try {
+        const uint64_t next = job.reducer->frames() + frame->header.blocksize;
+        if (next > soloud_peaks::Reducer::maxFrames ||
+            ((next * job.bps + job.info.sampleRate - 1) / job.info.sampleRate) > soloud_peaks::Reducer::maxBuckets) {
+            job.failure = audioFormatNotSupported;
+            return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
+        }
         if (frame->header.channels != job.info.channels || frame->header.sample_rate != job.info.sampleRate ||
             frame->header.bits_per_sample != job.sourceBits ||
             (job.info.totalFrames && job.reducer->frames() + frame->header.blocksize > job.info.totalFrames))
@@ -96,6 +113,10 @@ FLAC__StreamDecoderWriteStatus writeFlac(const FLAC__StreamDecoder *, const FLAC
         job.reducer->pushPlanarSigned(planes, frame->header.blocksize,
                                      frame->header.channels, frame->header.bits_per_sample);
         return FLAC__STREAM_DECODER_WRITE_STATUS_CONTINUE;
+    } catch (const std::length_error &) {
+        job.failure = audioFormatNotSupported; return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
+    } catch (const std::bad_alloc &) {
+        job.failure = outOfMemory; return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
     } catch (...) { job.failure = fileLoadFailed; return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT; }
 }
 void errorFlac(const FLAC__StreamDecoder *, FLAC__StreamDecoderErrorStatus, void *context) {
@@ -147,39 +168,45 @@ PlayerErrors soloud_peakStep(uint64_t handle, SoloudPeakInfo *outInfo) {
         auto job = find(handle); if (!job) return invalidParameter;
         std::unique_lock<std::mutex> lock(job->worker, std::try_to_lock);
         if (!lock.owns_lock()) return invalidParameter;
-        if (job->cancelled.load()) { job->info.state = 2; *outInfo = job->info; return noError; }
+        try {
+            if (job->cancelled.load()) { job->info.state = 2; *outInfo = job->info; return noError; }
 #ifdef NO_XIPH_LIBS
-        return notImplemented;
+            return notImplemented;
 #else
-        if (job->failure != noError) return job->failure;
-        if (!job->decoder) job->failure = initialize(*job);
-        if (job->failure != noError) return job->failure;
-        const uint64_t start = job->reducer ? job->reducer->frames() : 0;
-        for (unsigned blocks = 0; blocks < 64 && job->info.state == 0 &&
-             (job->reducer ? job->reducer->frames() : 0) - start < 65536; ++blocks) {
-            if (job->cancelled.load()) break;
-            const bool ok = FLAC__stream_decoder_process_single(job->decoder);
-            if (job->cancelled.load()) break;
             if (job->failure != noError) return job->failure;
-            if (!ok) return job->failure = fileLoadFailed;
-            if (FLAC__stream_decoder_get_state(job->decoder) == FLAC__STREAM_DECODER_END_OF_STREAM) {
-                const bool checked = FLAC__stream_decoder_finish(job->decoder);
-                if (!checked || !job->reducer ||
-                    (job->info.totalFrames && job->reducer->frames() != job->info.totalFrames))
-                    return job->failure = fileLoadFailed;
-                job->info.totalFrames = job->reducer->frames();
-                job->reducer->finish(); job->info.state = 1;
+            if (!job->decoder) job->failure = initialize(*job);
+            if (job->failure != noError) return job->failure;
+            const uint64_t start = job->reducer ? job->reducer->frames() : 0;
+            for (unsigned blocks = 0; blocks < 64 && job->info.state == 0 &&
+                 (job->reducer ? job->reducer->frames() : 0) - start < 65536; ++blocks) {
+                if (job->cancelled.load()) break;
+                const bool ok = FLAC__stream_decoder_process_single(job->decoder);
+                if (job->cancelled.load()) break;
+                if (job->failure != noError) return job->failure;
+                if (!ok) return job->failure = fileLoadFailed;
+                if (FLAC__stream_decoder_get_state(job->decoder) == FLAC__STREAM_DECODER_END_OF_STREAM) {
+                    const bool checked = FLAC__stream_decoder_finish(job->decoder);
+                    if (!checked || !job->reducer ||
+                        (job->info.totalFrames && job->reducer->frames() != job->info.totalFrames))
+                        return job->failure = fileLoadFailed;
+                    job->info.totalFrames = job->reducer->frames();
+                    job->reducer->finish(); job->info.state = 1;
+                }
+                // Metadata-only calls yield too, even in files with many blocks.
+                if ((!job->reducer || job->reducer->frames() == start) && blocks >= 15) break;
             }
-            // Metadata-only calls yield too, even in files with many blocks.
-            if (!job->reducer && blocks >= 15) break;
-        }
-        if (job->cancelled.load()) job->info.state = 2;
-        if (job->reducer) {
-            job->info.completedFrames = job->reducer->frames();
-            job->info.bucketCount = static_cast<uint32_t>(job->reducer->pairs().size() / 2);
-        }
-        *outInfo = job->info; return noError;
+            if (job->cancelled.load()) job->info.state = 2;
+            if (job->reducer) {
+                job->info.completedFrames = job->reducer->frames();
+                job->info.bucketCount = static_cast<uint32_t>(job->reducer->pairs().size() / 2);
+            }
+            *outInfo = job->info; return noError;
 #endif
+        // Latch a thrown finish/reducer failure while holding the worker
+        // lock, so a later step or copy can never treat partial data as final.
+        } catch (const std::length_error &) { return job->failure = audioFormatNotSupported; }
+          catch (const std::bad_alloc &) { return job->failure = outOfMemory; }
+          catch (...) { return job->failure = fileLoadFailed; }
     } catch (const std::bad_alloc &) { return outOfMemory; }
       catch (...) { return fileLoadFailed; }
 }
@@ -188,7 +215,9 @@ PlayerErrors soloud_peakCopy(uint64_t handle, uint32_t first, uint32_t count, in
     try {
         auto job = find(handle); if (!job) return invalidParameter;
         std::unique_lock<std::mutex> lock(job->worker, std::try_to_lock);
-        if (!lock.owns_lock() || !job->reducer || job->failure != noError || job->cancelled.load()) return invalidParameter;
+        // Cancellation stops decoding, but cannot invalidate buckets the
+        // worker just finished. In particular it may race step -> copy.
+        if (!lock.owns_lock() || !job->reducer || job->failure != noError) return invalidParameter;
         const auto &source = job->reducer->pairs();
         if (static_cast<uint64_t>(first) + count > source.size() / 2) return invalidParameter;
         std::memcpy(pairs, source.data() + static_cast<size_t>(first) * 2, static_cast<size_t>(count) * 4);

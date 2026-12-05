@@ -36,6 +36,9 @@ extern "C"
   /// Creates only a token; file opening and metadata decoding happen in step.
   FFI_PLUGIN_EXPORT enum PlayerErrors soloud_peakCreate(
       const char *path, uint32_t bucketsPerSecond, uint64_t *outHandle);
+  /// Returns audioFormatNotSupported for channel layouts a legacy reader may
+  /// support; invalidParameter for waveform dimension/resource limits (never
+  /// retry those in a legacy reader); notImplemented when the reader is absent.
   /// Processes at most 64 blocks, yielding after 65536 PCM frames (plus
   /// the last block's remainder). Decoder callbacks check cancellation.
   FFI_PLUGIN_EXPORT enum PlayerErrors soloud_peakStep(

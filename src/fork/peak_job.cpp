@@ -81,12 +81,14 @@ void metadataFlac(const FLAC__StreamDecoder *, const FLAC__StreamMetadata *metad
             job.failure = fileLoadFailed;
             return;
         }
-        if (s.channels > 2 || s.sample_rate > soloud_peaks::Reducer::maxSampleRate ||
+        if (s.sample_rate > soloud_peaks::Reducer::maxSampleRate ||
             job.bps > s.sample_rate || s.total_samples > soloud_peaks::Reducer::maxFrames ||
             ((s.total_samples * job.bps + s.sample_rate - 1) / s.sample_rate) > soloud_peaks::Reducer::maxBuckets) {
-            job.failure = audioFormatNotSupported;
+            job.failure = invalidParameter;
             return;
         }
+        // Limits take priority even when the file also has surround channels.
+        if (s.channels > 2) { job.failure = audioFormatNotSupported; return; }
         job.reducer = std::make_unique<soloud_peaks::Reducer>(s.sample_rate, job.bps);
         job.info.sampleRate = s.sample_rate; job.info.channels = s.channels;
         job.sourceBits = s.bits_per_sample;
@@ -103,7 +105,7 @@ FLAC__StreamDecoderWriteStatus writeFlac(const FLAC__StreamDecoder *, const FLAC
         const uint64_t next = job.reducer->frames() + frame->header.blocksize;
         if (next > soloud_peaks::Reducer::maxFrames ||
             ((next * job.bps + job.info.sampleRate - 1) / job.info.sampleRate) > soloud_peaks::Reducer::maxBuckets) {
-            job.failure = audioFormatNotSupported;
+            job.failure = invalidParameter;
             return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
         }
         if (frame->header.channels != job.info.channels || frame->header.sample_rate != job.info.sampleRate ||
@@ -114,7 +116,7 @@ FLAC__StreamDecoderWriteStatus writeFlac(const FLAC__StreamDecoder *, const FLAC
                                      frame->header.channels, frame->header.bits_per_sample);
         return FLAC__STREAM_DECODER_WRITE_STATUS_CONTINUE;
     } catch (const std::length_error &) {
-        job.failure = audioFormatNotSupported; return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
+        job.failure = invalidParameter; return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
     } catch (const std::bad_alloc &) {
         job.failure = outOfMemory; return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
     } catch (...) { job.failure = fileLoadFailed; return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT; }
@@ -204,7 +206,7 @@ PlayerErrors soloud_peakStep(uint64_t handle, SoloudPeakInfo *outInfo) {
 #endif
         // Latch a thrown finish/reducer failure while holding the worker
         // lock, so a later step or copy can never treat partial data as final.
-        } catch (const std::length_error &) { return job->failure = audioFormatNotSupported; }
+        } catch (const std::length_error &) { return job->failure = invalidParameter; }
           catch (const std::bad_alloc &) { return job->failure = outOfMemory; }
           catch (...) { return job->failure = fileLoadFailed; }
     } catch (const std::bad_alloc &) { return outOfMemory; }

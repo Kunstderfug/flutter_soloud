@@ -9,6 +9,12 @@ class FlacPeakReader {
     );
   }
 
+  /// No native file peak ABI on web.
+  static bool get isAvailable => false;
+
+  /// Web cannot resolve native file peak symbols.
+  static bool probeAvailability(void Function() resolve) => false;
+
   /// Native token, unavailable on the web.
   int get token => throw UnsupportedError('Native only.');
 

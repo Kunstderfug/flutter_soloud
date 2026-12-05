@@ -33,6 +33,23 @@ String _fixture(String name) => 'test/fork/fixtures/peaks/$name.flac';
 }
 
 void main() {
+  test('missing native symbols are unavailable rather than corrupt', () {
+    expect(FlacPeakReader.isAvailable, isTrue);
+    expect(
+      FlacPeakReader.probeAvailability(
+        () => ffi.DynamicLibrary.process()
+            .lookup<ffi.NativeFunction<ffi.Void Function()>>(
+              'soloud_peak_missing_abi_regression_test',
+            ),
+      ),
+      isFalse,
+    );
+    expect(
+      FlacPeakReader.probeAvailability(() => throw StateError('missing asset')),
+      isFalse,
+    );
+  });
+
   test('FFI reads mono 8-bit and 24-bit with the same scaling', () {
     final eight = _read('pcm8');
     final twentyFour = _read('pcm24');

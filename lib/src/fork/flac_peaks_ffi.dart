@@ -26,6 +26,7 @@ class FlacPeakReader {
         bucketsPerSecond > 1000) {
       throw ArgumentError('Invalid path or bucket rate.');
     }
+    if (!isAvailable) throw const NativePeakException(7);
     final filePath = path.toNativeUtf8();
     final out = calloc<ffi.Uint64>();
     try {
@@ -34,6 +35,33 @@ class FlacPeakReader {
     } finally {
       calloc.free(out);
       malloc.free(filePath);
+    }
+  }
+
+  /// Resolve the whole ABI before allocating a token. Older native binaries
+  /// may lack these symbols; this is reader availability, not damaged media.
+  static final bool isAvailable = probeAvailability(() {
+    // Token zero is never allocated. These validation-only calls resolve all
+    // five generated wrappers without opening media or creating native state.
+    native.soloud_peakCreate(ffi.nullptr, 0, ffi.nullptr);
+    native.soloud_peakStep(0, ffi.nullptr);
+    native.soloud_peakCopy(0, 0, 0, ffi.nullptr);
+    native.soloud_peakCancel(0);
+    native.soloud_peakClose(0);
+  });
+
+  /// Centralizes resolution failures so callers can distinguish availability.
+  static bool probeAvailability(void Function() resolve) {
+    try {
+      resolve();
+      return true;
+      // FFI reports absent symbols as Error subclasses, not Exceptions.
+      // ignore: avoid_catching_errors
+    } on ArgumentError {
+      return false;
+      // ignore: avoid_catching_errors
+    } on StateError {
+      return false;
     }
   }
 

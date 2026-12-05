@@ -209,7 +209,11 @@ int main(int argc, char **argv) {
     const auto slowRate = root / "slow-rate.flac";
     encode(slowRate, 1, 24, std::vector<int32_t>(100, 0), 50);
     assert(soloud_peakCreate(slowRate.string().c_str(), 100, &id) == noError);
-    assert(soloud_peakStep(id, &info) == audioFormatNotSupported);
+    assert(soloud_peakStep(id, &info) == invalidParameter);
+    assert(soloud_peakClose(id) == noError);
+    encode(slowRate, 6, 24, std::vector<int32_t>(600, 0), 50);
+    assert(soloud_peakCreate(slowRate.string().c_str(), 100, &id) == noError);
+    assert(soloud_peakStep(id, &info) == invalidParameter);
     assert(soloud_peakClose(id) == noError);
     // A declared length above the bucket budget is unsupported, not corrupt.
     {
@@ -218,7 +222,7 @@ int main(int argc, char **argv) {
         const auto enormous = root / "large.flac";
         std::ofstream(enormous, std::ios::binary).write(header, 42);
         assert(soloud_peakCreate(enormous.string().c_str(), 1000, &id) == noError);
-        assert(soloud_peakStep(id, &info) == audioFormatNotSupported);
+        assert(soloud_peakStep(id, &info) == invalidParameter);
         assert(soloud_peakClose(id) == noError);
     }
     // Force precisely the step -> cancel -> copy interleaving from another

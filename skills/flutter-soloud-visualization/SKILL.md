@@ -1,6 +1,6 @@
 ---
 name: flutter-soloud-visualization
-version: 5
+version: 6
 description: Teaches flutter_soloud's two visualization paths — live FFT/wave data via setVisualizationEnabled + the audioVisualizationEvents stream (of the engine output, or of one mixing bus via Bus.setVisualizationEnabled), and offline waveform extraction via readSamplesFromFile/readSamplesFromMem (plus getApproximateVolume / Bus.getChannelVolume for VU meters). Use when the user asks for a spectrum analyzer, equalizer bars, oscilloscope/waveform display, audio-reactive UI or game visuals (pulsing to the music), a VU/level meter, a per-group (music/SFX) visualizer, or a static waveform preview or seek bar of an audio file, and when code computes levels or an FFT in Dart from decoded samples or fakes the bars with random values.
 ---
 
@@ -32,8 +32,12 @@ Publish caches only after `isComplete`: decoder errors, truncation and failed
 MD5 checks throw `NativePeakException`. A file with no stored MD5 still gets
 frame CRC and frame-count checks when its length is declared. The web is
 unsupported, and `NO_XIPH_LIBS` builds report native error 7 (unavailable).
-Valid dimensions outside this reader's limits report 29 (unsupported), so a
-caller can choose another decoder. A cancel racing `step()` may return its
+Unsupported channel layouts report 29, allowing a platform-supported legacy
+reader. Dimension/resource limits report 1 and must never retry in a legacy
+reader (low sample rates can crash it). Limits take priority over channel
+layout. `FlacPeakReader.isAvailable` checks the whole ABI; missing symbols
+report 7, just like a build without the codec. Close before publishing failure
+as well as success, so a caller can immediately move/delete the media. A cancel racing `step()` may return its
 last batch; the following step is cancelled. It never invalidates buckets
 that were already completed. These lifecycle rules were checked on 5 Dec 2026.
 

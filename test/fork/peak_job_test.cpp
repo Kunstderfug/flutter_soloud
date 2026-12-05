@@ -137,6 +137,11 @@ int main(int argc, char **argv) {
         assert(failed);
     }
     uint64_t id = 0; SoloudPeakInfo info{};
+    const auto surround = root / "surround.flac";
+    encode(surround, 6, 24, std::vector<int32_t>(6000, 0));
+    assert(soloud_peakCreate(surround.string().c_str(), 100, &id) == noError);
+    assert(soloud_peakStep(id, &info) == notImplemented);
+    assert(soloud_peakClose(id) == noError);
     assert(soloud_peakCreate("unused", 0, &id) == invalidParameter);
     assert(soloud_peakStep(0, &info) == invalidParameter);
     assert(soloud_peakCreate("unused", 100, &id) == noError);

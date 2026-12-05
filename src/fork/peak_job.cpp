@@ -67,7 +67,11 @@ void metadataFlac(const FLAC__StreamDecoder *, const FLAC__StreamMetadata *metad
     if (metadata->type != FLAC__METADATA_TYPE_STREAMINFO) return;
     const auto &s = metadata->data.stream_info;
     try {
-        if (job.reducer || s.channels < 1 || s.channels > 2 || s.bits_per_sample < 4 ||
+        if (s.channels > 2 && s.channels <= 8) {
+            job.failure = notImplemented;
+            return;
+        }
+        if (job.reducer || s.channels < 1 || s.bits_per_sample < 4 ||
             s.bits_per_sample > 32 || s.total_samples > soloud_peaks::Reducer::maxFrames)
             throw std::invalid_argument("unsupported FLAC dimensions");
         if (s.sample_rate == 0 ||
@@ -156,7 +160,8 @@ PlayerErrors soloud_peakStep(uint64_t handle, SoloudPeakInfo *outInfo) {
             if (job->cancelled.load()) break;
             const bool ok = FLAC__stream_decoder_process_single(job->decoder);
             if (job->cancelled.load()) break;
-            if (!ok || job->failure != noError) return job->failure = fileLoadFailed;
+            if (job->failure != noError) return job->failure;
+            if (!ok) return job->failure = fileLoadFailed;
             if (FLAC__stream_decoder_get_state(job->decoder) == FLAC__STREAM_DECODER_END_OF_STREAM) {
                 const bool checked = FLAC__stream_decoder_finish(job->decoder);
                 if (!checked || !job->reducer ||

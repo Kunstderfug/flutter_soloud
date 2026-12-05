@@ -23,6 +23,7 @@ export 'src/filters/parametric_eq.dart';
 export 'src/filters/pitchshift_filter.dart';
 export 'src/filters/robotize_filter.dart';
 export 'src/filters/wave_shaper_filter.dart';
+export 'src/fork/flac_peaks.dart'; // fork:
 export 'src/fork/loaded_source_loudness.dart' // fork:
     show
         LoadedSourceLoudness,

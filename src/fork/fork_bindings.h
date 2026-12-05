@@ -20,6 +20,36 @@ extern "C"
 {
 #endif
 
+#ifndef __EMSCRIPTEN__
+  /// File-only peak jobs. No engine or audio device is required. One worker
+  /// owns step/copy; cancel and close may run concurrently from any thread.
+  /// State: 0 reading, 1 complete (integrity checked), 2 cancelled.
+  typedef struct SoloudPeakInfo {
+    uint64_t totalFrames;
+    uint64_t completedFrames;
+    uint32_t sampleRate;
+    uint32_t channels;
+    uint32_t bucketCount;
+    uint32_t state;
+  } SoloudPeakInfo;
+
+  /// Creates only a token; file opening and metadata decoding happen in step.
+  FFI_PLUGIN_EXPORT enum PlayerErrors soloud_peakCreate(
+      const char *path, uint32_t bucketsPerSecond, uint64_t *outHandle);
+  /// Processes at most 64 blocks, yielding after 65536 PCM frames (plus
+  /// the last block's remainder). Decoder callbacks check cancellation.
+  FFI_PLUGIN_EXPORT enum PlayerErrors soloud_peakStep(
+      uint64_t handle, SoloudPeakInfo *outInfo);
+  /// Copies already completed buckets, never an unfinished bucket.
+  FFI_PLUGIN_EXPORT enum PlayerErrors soloud_peakCopy(
+      uint64_t handle, uint32_t firstBucket, uint32_t count, int16_t *outPairs);
+  /// Sets a flag checked by decoder callbacks; never waits for file I/O.
+  FFI_PLUGIN_EXPORT enum PlayerErrors soloud_peakCancel(uint64_t handle);
+  /// Idempotent. Retires the token; an in-flight step owns its resources
+  /// until it returns. The worker should close in finally, before it exits.
+  FFI_PLUGIN_EXPORT enum PlayerErrors soloud_peakClose(uint64_t handle);
+#endif
+
   // Engine power: domain-idle output stop.
 
   /// Nonblocking one-shot domain-idle stop. False means unavailable or busy;

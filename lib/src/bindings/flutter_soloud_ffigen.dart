@@ -4366,6 +4366,85 @@ PlayerErrors soloud_clapUnmapSlotParameter(
   );
 }
 
+/// Sets a flag checked by decoder callbacks; never waits for file I/O.
+@ffi.Native<ffi.UnsignedInt Function(ffi.Uint64)>(symbol: 'soloud_peakCancel')
+external int _soloud_peakCancel(int handle);
+
+PlayerErrors soloud_peakCancel(int handle) {
+  return PlayerErrors.fromValue(_soloud_peakCancel(handle));
+}
+
+/// Idempotent. Retires the token; an in-flight step owns its resources
+/// until it returns. The worker should close in finally, before it exits.
+@ffi.Native<ffi.UnsignedInt Function(ffi.Uint64)>(symbol: 'soloud_peakClose')
+external int _soloud_peakClose(int handle);
+
+PlayerErrors soloud_peakClose(int handle) {
+  return PlayerErrors.fromValue(_soloud_peakClose(handle));
+}
+
+/// Copies already completed buckets, never an unfinished bucket.
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.Uint64,
+    ffi.Uint32,
+    ffi.Uint32,
+    ffi.Pointer<ffi.Int16>,
+  )
+>(symbol: 'soloud_peakCopy')
+external int _soloud_peakCopy(
+  int handle,
+  int firstBucket,
+  int count,
+  ffi.Pointer<ffi.Int16> outPairs,
+);
+
+PlayerErrors soloud_peakCopy(
+  int handle,
+  int firstBucket,
+  int count,
+  ffi.Pointer<ffi.Int16> outPairs,
+) {
+  return PlayerErrors.fromValue(
+    _soloud_peakCopy(handle, firstBucket, count, outPairs),
+  );
+}
+
+/// Creates only a token; file opening and metadata decoding happen in step.
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.Pointer<ffi.Char>,
+    ffi.Uint32,
+    ffi.Pointer<ffi.Uint64>,
+  )
+>(symbol: 'soloud_peakCreate')
+external int _soloud_peakCreate(
+  ffi.Pointer<ffi.Char> path,
+  int bucketsPerSecond,
+  ffi.Pointer<ffi.Uint64> outHandle,
+);
+
+PlayerErrors soloud_peakCreate(
+  ffi.Pointer<ffi.Char> path,
+  int bucketsPerSecond,
+  ffi.Pointer<ffi.Uint64> outHandle,
+) {
+  return PlayerErrors.fromValue(
+    _soloud_peakCreate(path, bucketsPerSecond, outHandle),
+  );
+}
+
+/// Processes at most 64 blocks, yielding after 65536 PCM frames (plus
+/// the last block's remainder). Decoder callbacks check cancellation.
+@ffi.Native<ffi.UnsignedInt Function(ffi.Uint64, ffi.Pointer<SoloudPeakInfo>)>(
+  symbol: 'soloud_peakStep',
+)
+external int _soloud_peakStep(int handle, ffi.Pointer<SoloudPeakInfo> outInfo);
+
+PlayerErrors soloud_peakStep(int handle, ffi.Pointer<SoloudPeakInfo> outInfo) {
+  return PlayerErrors.fromValue(_soloud_peakStep(handle, outInfo));
+}
+
 /// Closes the native VST3 editor GUI window if open.
 @ffi.Native<ffi.Void Function(ffi.Int)>()
 external void soloud_vst3CloseEditor(int pluginHandle);
@@ -6114,6 +6193,45 @@ typedef DartSoLoudSourceInstanceLifecycleCallback_tFunction =
       int aPlayIndex,
       ffi.Pointer<ffi.Void> aUserData,
     );
+
+/// File-only peak jobs. No engine or audio device is required. One worker
+/// owns step/copy; cancel and close may run concurrently from any thread.
+/// State: 0 reading, 1 complete (integrity checked), 2 cancelled.
+final class SoloudPeakInfo extends ffi.Struct {
+  @ffi.Uint64()
+  external int totalFrames;
+
+  @ffi.Uint64()
+  external int completedFrames;
+
+  @ffi.Uint32()
+  external int sampleRate;
+
+  @ffi.Uint32()
+  external int channels;
+
+  @ffi.Uint32()
+  external int bucketCount;
+
+  @ffi.Uint32()
+  external int state;
+
+  static ffi.Pointer<SoloudPeakInfo> $allocate(
+    ffi.Allocator $allocator, {
+    required int totalFrames,
+    required int completedFrames,
+    required int sampleRate,
+    required int channels,
+    required int bucketCount,
+    required int state,
+  }) => $allocator<SoloudPeakInfo>()
+    ..ref.totalFrames = totalFrames
+    ..ref.completedFrames = completedFrames
+    ..ref.sampleRate = sampleRate
+    ..ref.channels = channels
+    ..ref.bucketCount = bucketCount
+    ..ref.state = state;
+}
 
 /// Result of atomically scheduling a prepared voice group.
 enum VoiceGroupStartResult {

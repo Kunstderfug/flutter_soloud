@@ -56,6 +56,7 @@ const forkFfiSymbols = {
 /// Prefixes of fork FFI symbol families, with the reason none of them is
 /// compiled for the web.
 const forkFfiSymbolPrefixes = {
+  'soloud_peak': 'file peak jobs are native only (#ifndef __EMSCRIPTEN__)',
   'soloud_clap':
       'CLAP hosting is desktop only (#ifndef __EMSCRIPTEN__ in src/bindings.h)',
 };

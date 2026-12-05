@@ -1,6 +1,6 @@
 ---
 name: flutter-soloud-visualization
-version: 3
+version: 4
 description: Teaches flutter_soloud's two visualization paths — live FFT/wave data via setVisualizationEnabled + the audioVisualizationEvents stream (of the engine output, or of one mixing bus via Bus.setVisualizationEnabled), and offline waveform extraction via readSamplesFromFile/readSamplesFromMem (plus getApproximateVolume / Bus.getChannelVolume for VU meters). Use when the user asks for a spectrum analyzer, equalizer bars, oscilloscope/waveform display, audio-reactive UI or game visuals (pulsing to the music), a VU/level meter, a per-group (music/SFX) visualizer, or a static waveform preview or seek bar of an audio file, and when code computes levels or an FFT in Dart from decoded samples or fakes the bars with random values.
 ---
 
@@ -12,6 +12,31 @@ flutter_soloud has two unrelated ways to get drawable sample data out of the SoL
 2. **Offline waveform reading** — `readSamplesFromFile` / `readSamplesFromMem` decode an audio file in a background isolate and return a fixed number of equally-spaced samples. For static waveform previews (SoundCloud-style).
 
 Pick the right one. The live stream cannot give you the waveform of a not-yet-played file; the offline readers cannot follow playback.
+
+## Fork: exact FLAC min/max buckets (4 Dec 2026)
+
+For native file envelopes that need every sample's extrema, use
+`FlacPeakReader(path, bucketsPerSecond)` on a worker isolate. It needs no
+`SoLoud.init()` or audio device. Repeated `step()` calls return new signed
+16-bit min/max pairs and original source rate/channels/frame counts. Yield to
+the event loop between steps. Bucket `b` covers source frames
+`floor(b * sampleRate / bps)` through `floor((b + 1) * sampleRate / bps) - 1`;
+the final short bucket appears only on completion. Channels use combined
+extrema, never averaging, and mono remains one source channel.
+
+Always call `close()` in `finally` before the worker exits. Send its integer
+`token` to the owning isolate so it can call `FlacPeakReader.cancelToken(token)`
+even while a decode step is in progress. Await worker cleanup before reporting
+cancel complete; terminating an isolate holding the reader skips that cleanup.
+Publish caches only after `isComplete`: decoder errors, truncation and failed
+MD5 checks throw `NativePeakException`. A file with no stored MD5 still gets
+frame CRC and frame-count checks when its length is declared. The web is
+unsupported, and `NO_XIPH_LIBS` builds report native error 7 (unavailable).
+
+The C++ `Reducer` accepts float32, signed 16/24/32-bit interleaved PCM through
+a sample-format/channel descriptor, or signed planar integers with their bit
+depth. It is reusable by capture code, but this API reads finished FLAC files;
+it does not gather live microphone peaks.
 
 ## Minimal example (live FFT + wave)
 

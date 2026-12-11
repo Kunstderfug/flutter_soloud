@@ -1,7 +1,8 @@
 // The fork's capture pause and resume with the real engine and the default
 // input device: one continuous take with nothing written for the paused
 // time, the files flushed at pause, stop and cancel while paused, wrong-state
-// errors, and playback on the engine going on through a pause. See
+// errors, playback on the engine going on through a pause, and the clock's
+// last input buffer (a frame count paired with its arrival time). See
 // FORK_MAINTENANCE.md.
 @Tags(['device'])
 @TestOn('vm')
@@ -306,6 +307,124 @@ void main() {
     expect(soloud.captureInputLatency(), running);
     soloud.stopCapture();
     expect(soloud.captureInputLatency(), isNull);
+  });
+
+  test('the last input buffer pairs a frame count with its time', () async {
+    final soloud = SoLoud.instance;
+    final p = _paths();
+    _start(p);
+
+    // Before any input: nothing to pair. (Input may already have arrived on
+    // a fast device; then the pair must still never run ahead of the take.)
+    final first = soloud.captureClockSnapshot();
+    if (first.inputDeviceFrame == 0) {
+      expect(first.lastInputBufferEndFrame, 0);
+      expect(first.lastInputBufferHostTimeNanos, 0);
+    } else {
+      // ignore: avoid_print
+      print('last input buffer test: input arrived before the first read');
+    }
+
+    await _waitForInput(0);
+    // Sample faster than the buffers come, to see each buffer's size and
+    // how old the latest buffer is at each read.
+    final samples = <SoLoudCaptureClockSnapshot>[];
+    final until = DateTime.now().add(const Duration(milliseconds: 300));
+    while (DateTime.now().isBefore(until)) {
+      samples.add(soloud.captureClockSnapshot());
+      await _sleep(1);
+    }
+    var bufferFrames = 0;
+    for (var i = 0; i < samples.length; i++) {
+      final s = samples[i];
+      expect(s.lastInputBufferHostTimeNanos, greaterThan(0));
+      expect(s.lastInputBufferEndFrame, greaterThan(0));
+      // Read together and before the read time and frame count, so the
+      // pair never runs ahead of either.
+      expect(s.lastInputBufferEndFrame, lessThanOrEqualTo(s.inputDeviceFrame));
+      expect(
+        s.lastInputBufferHostTimeNanos,
+        lessThanOrEqualTo(s.hostTimeNanos),
+      );
+      if (i > 0) {
+        final prev = samples[i - 1];
+        final frames = s.lastInputBufferEndFrame - prev.lastInputBufferEndFrame;
+        expect(frames, greaterThanOrEqualTo(0));
+        // A later buffer arrived later; the same buffer keeps its time.
+        if (frames == 0) {
+          expect(
+            s.lastInputBufferHostTimeNanos,
+            prev.lastInputBufferHostTimeNanos,
+          );
+        } else {
+          expect(
+            s.lastInputBufferHostTimeNanos,
+            greaterThan(prev.lastInputBufferHostTimeNanos),
+          );
+          if (bufferFrames == 0 || frames < bufferFrames) {
+            bufferFrames = frames;
+          }
+        }
+      }
+    }
+    expect(bufferFrames, greaterThan(0));
+    final bufferNanos = bufferFrames * 1000000000 ~/ _rate;
+    var maxAge = 0;
+    for (final s in samples) {
+      final age = s.hostTimeNanos - s.lastInputBufferHostTimeNanos;
+      if (age > maxAge) maxAge = age;
+      expect(age, lessThan(3 * bufferNanos));
+    }
+    // ignore: avoid_print
+    print(
+      'last input buffer test: ${samples.length} reads, buffer '
+      '$bufferFrames frames, oldest buffer at a read ${maxAge ~/ 1000} us',
+    );
+
+    // Paused: the pair is the last buffer before the pause.
+    final pause = soloud.pauseCapture();
+    final paused = soloud.captureClockSnapshot();
+    expect(paused.lastInputBufferEndFrame, pause.takeFrameCount);
+    expect(
+      paused.lastInputBufferHostTimeNanos,
+      lessThanOrEqualTo(pause.pauseHostTimeNanos),
+    );
+    await _sleep(200);
+    final resume = soloud.resumeCapture();
+    final resumed = soloud.captureClockSnapshot();
+    if (resumed.inputDeviceFrame == resume.resumeFrameIndex) {
+      // No input since the resume yet: still the buffer before the pause.
+      expect(resumed.lastInputBufferEndFrame, resume.resumeFrameIndex);
+      expect(
+        resumed.lastInputBufferHostTimeNanos,
+        paused.lastInputBufferHostTimeNanos,
+      );
+    } else {
+      // ignore: avoid_print
+      print('last input buffer test: input arrived right after the resume');
+    }
+    await _waitForInput(resume.resumeFrameIndex);
+    final after = soloud.captureClockSnapshot();
+    expect(after.lastInputBufferEndFrame, greaterThan(resume.resumeFrameIndex));
+    expect(
+      after.lastInputBufferHostTimeNanos,
+      greaterThanOrEqualTo(after.lastResumeFirstInputHostTimeNanos),
+    );
+    expect(
+      after.lastResumeFirstInputHostTimeNanos,
+      greaterThanOrEqualTo(resume.resumeHostTimeNanos),
+    );
+    soloud.stopCapture();
+
+    // A new session starts from nothing again.
+    final next = _paths();
+    _start(next);
+    final fresh = soloud.captureClockSnapshot();
+    if (fresh.inputDeviceFrame == 0) {
+      expect(fresh.lastInputBufferEndFrame, 0);
+      expect(fresh.lastInputBufferHostTimeNanos, 0);
+    }
+    soloud.cancelCapture();
   });
 
   test('wrong-state calls throw and change nothing', () async {

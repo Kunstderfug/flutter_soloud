@@ -320,6 +320,8 @@ mixin _FlutterSoLoudFfiFork on FlutterSoLoud {
     final lastPauseHostTimeNanos = calloc<ffi.Uint64>();
     final lastResumeHostTimeNanos = calloc<ffi.Uint64>();
     final lastResumeFirstInputHostTimeNanos = calloc<ffi.Uint64>();
+    final lastInputBufferEndFrame = calloc<ffi.Uint64>();
+    final lastInputBufferHostTimeNanos = calloc<ffi.Uint64>();
     final error = native.getCaptureClockSnapshotWithPause(
       hostTimeNanos,
       sessionStartHostTimeNanos,
@@ -331,6 +333,8 @@ mixin _FlutterSoLoudFfiFork on FlutterSoLoud {
       lastPauseHostTimeNanos,
       lastResumeHostTimeNanos,
       lastResumeFirstInputHostTimeNanos,
+      lastInputBufferEndFrame,
+      lastInputBufferHostTimeNanos,
     );
     final result = error == native.PlayerErrors.noError
         ? SoLoudCaptureClockSnapshot(
@@ -345,6 +349,8 @@ mixin _FlutterSoLoudFfiFork on FlutterSoLoud {
             lastResumeHostTimeNanos: lastResumeHostTimeNanos.value,
             lastResumeFirstInputHostTimeNanos:
                 lastResumeFirstInputHostTimeNanos.value,
+            lastInputBufferEndFrame: lastInputBufferEndFrame.value,
+            lastInputBufferHostTimeNanos: lastInputBufferHostTimeNanos.value,
           )
         : null;
     calloc
@@ -357,7 +363,9 @@ mixin _FlutterSoLoudFfiFork on FlutterSoLoud {
       ..free(pauseCount)
       ..free(lastPauseHostTimeNanos)
       ..free(lastResumeHostTimeNanos)
-      ..free(lastResumeFirstInputHostTimeNanos);
+      ..free(lastResumeFirstInputHostTimeNanos)
+      ..free(lastInputBufferEndFrame)
+      ..free(lastInputBufferHostTimeNanos);
     return (error: PlayerErrors.values[error.value], result: result);
   }
 

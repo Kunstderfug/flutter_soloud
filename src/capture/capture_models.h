@@ -66,6 +66,13 @@ struct CaptureClockInfo
   // Host time of the first input buffer after the last resume; 0 until it
   // arrives. Its first frame is the take frame the resume returned.
   uint64_t lastResumeFirstInputHostTimeNanos = 0;
+  // The take frame count right after the latest kept input buffer, and the
+  // host time read when that buffer reached the capture callback. Read
+  // together, so both describe the same buffer. Both 0 until the first kept
+  // buffer. Input arriving while paused is not kept, so after a resume these
+  // still describe the last buffer before the pause until new input arrives.
+  uint64_t lastInputBufferEndFrame = 0;
+  uint64_t lastInputBufferHostTimeNanos = 0;
 };
 
 struct CapturePauseInfo

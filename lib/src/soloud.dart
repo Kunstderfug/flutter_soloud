@@ -6244,7 +6244,11 @@ interface class SoLoud with _SoLoudForkApi {
   /// counted there was heard this long before its buffer arrived; a frame
   /// at the start of a buffer was heard one buffer length earlier still
   /// (for example `firstInputBufferFrameIndex` in [stopCapture]'s result,
-  /// whose host time is read when that buffer arrives).
+  /// whose host time is read when that buffer arrives). To place the take
+  /// in time, pair this with
+  /// [SoLoudCaptureClockSnapshot.lastInputBufferEndFrame] and
+  /// [SoLoudCaptureClockSnapshot.lastInputBufferHostTimeNanos], which name a
+  /// frame count and the time its buffer arrived.
   ///
   /// What each platform reports:
   /// - macOS (Core Audio): the input device's latency, its safety offset

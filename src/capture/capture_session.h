@@ -55,6 +55,9 @@ private:
                                unsigned int channels);
     static bool finalizeWav(FILE *file, uint64_t dataSizeBytes);
     void handleFrames(const void *input, ma_uint32 frameCount);
+    void publishLastInputBuffer(uint64_t endFrame, uint64_t hostTimeNanos);
+    void readLastInputBuffer(uint64_t *endFrame,
+                             uint64_t *hostTimeNanos) const;
     void reset();
 
     Player &mPlayer;
@@ -78,6 +81,18 @@ private:
     std::atomic<float> mCurrentRms{0.0f};
     std::atomic<float> mPeakSinceLastRead{0.0f};
     std::atomic<float> mHeldPeak{0.0f};
+
+    // The latest kept input buffer: the take frame count right after it and
+    // the host time it reached the callback. The callback is the only writer
+    // and must not block, and the reader (the Dart thread) needs both values
+    // from the same buffer, so they sit behind a sequence lock: the writer
+    // makes mLastInputBufferSeq odd, stores both, then makes it even again;
+    // the reader retries while it is odd or changed under it. A 16-byte
+    // atomic would do the same job but is not lock-free on every target
+    // (it can fall back to a library lock), which the callback must avoid.
+    std::atomic<uint64_t> mLastInputBufferSeq{0};
+    std::atomic<uint64_t> mLastInputBufferEndFrame{0};
+    std::atomic<uint64_t> mLastInputBufferHostTimeNanos{0};
 
     // Pause and resume. While mPaused is set the input callback keeps
     // nothing. mCallbacksInFlight lets pause() wait out a callback that

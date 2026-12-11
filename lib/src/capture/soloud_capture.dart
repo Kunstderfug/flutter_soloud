@@ -284,6 +284,8 @@ final class SoLoudCaptureClockSnapshot {
     this.lastPauseHostTimeNanos = 0,
     this.lastResumeHostTimeNanos = 0,
     this.lastResumeFirstInputHostTimeNanos = 0,
+    this.lastInputBufferEndFrame = 0,
+    this.lastInputBufferHostTimeNanos = 0,
   });
 
   /// Current monotonic clock timestamp.
@@ -322,6 +324,33 @@ final class SoLoudCaptureClockSnapshot {
   /// it arrives (or if never resumed). Its first frame is the take frame
   /// [SoLoudCaptureResumeResult.resumeFrameIndex] returned.
   final int lastResumeFirstInputHostTimeNanos;
+
+  /// The take frame count right after the latest kept input buffer; 0 until
+  /// the first buffer.
+  ///
+  /// It pairs with [lastInputBufferHostTimeNanos]: both are read together,
+  /// so they always describe the same buffer. It never exceeds
+  /// [inputDeviceFrame] in the same snapshot.
+  ///
+  /// Input arriving while paused is not kept, so after a resume the pair
+  /// still describes the last buffer before the pause until a new buffer
+  /// arrives. A [lastInputBufferEndFrame] that does not exceed
+  /// [SoLoudCaptureResumeResult.resumeFrameIndex] means no buffer has
+  /// arrived since the resume.
+  final int lastInputBufferEndFrame;
+
+  /// The host time (same clock as [hostTimeNanos]) read when the buffer
+  /// ending at [lastInputBufferEndFrame] reached the capture callback; 0
+  /// until the first buffer.
+  ///
+  /// A frame counted in [lastInputBufferEndFrame] reached the microphone
+  /// `SoLoud.captureInputLatency()` before this host time, so the end of
+  /// that buffer (take frame [lastInputBufferEndFrame]) was at the
+  /// microphone at about `lastInputBufferHostTimeNanos - captureInputLatency`.
+  /// Unlike
+  /// [hostTimeNanos] (the read time) this does not drift by the time since
+  /// the buffer arrived, which can be anything up to one buffer length.
+  final int lastInputBufferHostTimeNanos;
 
   /// Elapsed nanoseconds since [sessionStartHostTimeNanos], paused time
   /// included.

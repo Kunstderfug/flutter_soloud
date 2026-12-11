@@ -343,7 +343,9 @@ extern "C"
       unsigned int *sampleRate, uint64_t *inputDeviceFrame,
       unsigned int *paused, uint64_t *pausedNanos, unsigned int *pauseCount,
       uint64_t *lastPauseHostTimeNanos, uint64_t *lastResumeHostTimeNanos,
-      uint64_t *lastResumeFirstInputHostTimeNanos)
+      uint64_t *lastResumeFirstInputHostTimeNanos,
+      uint64_t *lastInputBufferEndFrame,
+      uint64_t *lastInputBufferHostTimeNanos)
   {
     if (!gPlayer)
       return backendNotInited;
@@ -352,7 +354,9 @@ extern "C"
         paused == nullptr || pausedNanos == nullptr ||
         pauseCount == nullptr || lastPauseHostTimeNanos == nullptr ||
         lastResumeHostTimeNanos == nullptr ||
-        lastResumeFirstInputHostTimeNanos == nullptr)
+        lastResumeFirstInputHostTimeNanos == nullptr ||
+        lastInputBufferEndFrame == nullptr ||
+        lastInputBufferHostTimeNanos == nullptr)
       return nullPointer;
 
     CaptureClockInfo info;
@@ -370,6 +374,8 @@ extern "C"
       *lastResumeHostTimeNanos = info.lastResumeHostTimeNanos;
       *lastResumeFirstInputHostTimeNanos =
           info.lastResumeFirstInputHostTimeNanos;
+      *lastInputBufferEndFrame = info.lastInputBufferEndFrame;
+      *lastInputBufferHostTimeNanos = info.lastInputBufferHostTimeNanos;
     }
     return result;
   }

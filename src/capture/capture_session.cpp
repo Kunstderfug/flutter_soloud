@@ -186,15 +186,18 @@ void CaptureSession::handleFrames(const void *input, ma_uint32 frameCount)
         return;
     if (!mRecording || mFile == nullptr || input == nullptr || frameCount == 0)
         return;
+    // One reading of when this buffer reached the callback, used for every
+    // time this buffer reports.
+    const uint64_t arrivalHostTimeNanos = nowHostTimeNanos();
     if (mAwaitingResumeInput.load(std::memory_order_relaxed))
     {
-        mResumeFirstInputHostTimeNanos.store(nowHostTimeNanos());
+        mResumeFirstInputHostTimeNanos.store(arrivalHostTimeNanos);
         mAwaitingResumeInput.store(false);
     }
     uint64_t expected = 0;
     const uint64_t currentFrame = mFrameCount.load();
     if (mFirstInputHostTimeNanos.compare_exchange_strong(
-            expected, nowHostTimeNanos()))
+            expected, arrivalHostTimeNanos))
         mFirstInputFrameIndex.store(currentFrame);
 
     const size_t sampleCount = static_cast<size_t>(frameCount) * mChannels;
@@ -219,7 +222,56 @@ void CaptureSession::handleFrames(const void *input, ma_uint32 frameCount)
     atomicMaxFloat(mPeakSinceLastRead, peak);
     atomicMaxFloat(mHeldPeak, peak);
     mWriter.enqueue(samples, frameCount);
-    mFrameCount.fetch_add(frameCount);
+    const uint64_t endFrame = mFrameCount.fetch_add(frameCount) + frameCount;
+    publishLastInputBuffer(endFrame, arrivalHostTimeNanos);
+}
+
+// Writer side of the sequence lock (see capture_session.h). Called only from
+// the capture callback, or from reset() once the callback can no longer run,
+// so there is never a second writer. Lock-free and wait-free.
+void CaptureSession::publishLastInputBuffer(uint64_t endFrame,
+                                            uint64_t hostTimeNanos)
+{
+    const uint64_t seq =
+        mLastInputBufferSeq.load(std::memory_order_relaxed);
+    mLastInputBufferSeq.store(seq + 1, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+    mLastInputBufferEndFrame.store(endFrame, std::memory_order_relaxed);
+    mLastInputBufferHostTimeNanos.store(hostTimeNanos,
+                                        std::memory_order_relaxed);
+    mLastInputBufferSeq.store(seq + 2, std::memory_order_release);
+}
+
+// Reader side: retry while a write is under way or happened meanwhile. The
+// write is two stores, so a retry is rare and the next try almost always
+// succeeds. Should every try fail, both are reported as 0 (not known yet),
+// never a frame from one buffer with the time of another.
+void CaptureSession::readLastInputBuffer(uint64_t *endFrame,
+                                         uint64_t *hostTimeNanos) const
+{
+    constexpr int maxAttempts = 1000;
+    for (int attempt = 0; attempt < maxAttempts; ++attempt)
+    {
+        const uint64_t before =
+            mLastInputBufferSeq.load(std::memory_order_acquire);
+        if ((before & 1) == 0)
+        {
+            const uint64_t frame =
+                mLastInputBufferEndFrame.load(std::memory_order_relaxed);
+            const uint64_t time =
+                mLastInputBufferHostTimeNanos.load(std::memory_order_relaxed);
+            std::atomic_thread_fence(std::memory_order_acquire);
+            if (mLastInputBufferSeq.load(std::memory_order_relaxed) == before)
+            {
+                *endFrame = frame;
+                *hostTimeNanos = time;
+                return;
+            }
+        }
+        std::this_thread::yield();
+    }
+    *endFrame = 0;
+    *hostTimeNanos = 0;
 }
 
 PlayerErrors CaptureSession::start(
@@ -456,6 +508,13 @@ PlayerErrors CaptureSession::clockSnapshot(CaptureClockInfo *info) const
 {
     if (!mRecording || info == nullptr)
         return invalidParameter;
+    // The last buffer first, then the read time and the frame count: the
+    // callback moves mFrameCount before it publishes the buffer and reads
+    // the buffer's time before both, so this order keeps
+    // lastInputBufferEndFrame <= inputDeviceFrame and
+    // lastInputBufferHostTimeNanos <= hostTimeNanos.
+    readLastInputBuffer(&info->lastInputBufferEndFrame,
+                        &info->lastInputBufferHostTimeNanos);
     info->hostTimeNanos = nowHostTimeNanos();
     info->sessionStartHostTimeNanos = mSessionStartHostTimeNanos;
     info->sampleRate = mSampleRate;
@@ -613,6 +672,7 @@ void CaptureSession::reset()
     mInputGain = 1.0f;
     mGainBuffer.clear();
     mFrameCount.store(0);
+    publishLastInputBuffer(0, 0);
     mFirstInputHostTimeNanos.store(0);
     mFirstInputFrameIndex.store(0);
     mCurrentPeak.store(0.0f);

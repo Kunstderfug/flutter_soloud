@@ -129,12 +129,18 @@ extern "C"
   /// take's frames, so it does not move while paused. pausedNanos is every
   /// finished pause plus the current one. The last-pause/resume times and
   /// the first input after the last resume are 0 until they happen.
+  /// lastInputBufferEndFrame and lastInputBufferHostTimeNanos describe the
+  /// same buffer: the take frame count right after the latest kept input
+  /// buffer and the host time it reached the capture callback (both 0 until
+  /// the first kept buffer).
   FFI_PLUGIN_EXPORT enum PlayerErrors getCaptureClockSnapshotWithPause(
       uint64_t *hostTimeNanos, uint64_t *sessionStartHostTimeNanos,
       unsigned int *sampleRate, uint64_t *inputDeviceFrame,
       unsigned int *paused, uint64_t *pausedNanos, unsigned int *pauseCount,
       uint64_t *lastPauseHostTimeNanos, uint64_t *lastResumeHostTimeNanos,
-      uint64_t *lastResumeFirstInputHostTimeNanos);
+      uint64_t *lastResumeFirstInputHostTimeNanos,
+      uint64_t *lastInputBufferEndFrame,
+      uint64_t *lastInputBufferHostTimeNanos);
 
   /// Pause the capture session: no input is kept, the input device is
   /// stopped where it can be (releasing the microphone) and the WAV file is

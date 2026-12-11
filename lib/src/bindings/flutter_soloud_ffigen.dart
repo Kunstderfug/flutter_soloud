@@ -631,6 +631,10 @@ PlayerErrors getCaptureClockSnapshot(
 /// take's frames, so it does not move while paused. pausedNanos is every
 /// finished pause plus the current one. The last-pause/resume times and
 /// the first input after the last resume are 0 until they happen.
+/// lastInputBufferEndFrame and lastInputBufferHostTimeNanos describe the
+/// same buffer: the take frame count right after the latest kept input
+/// buffer and the host time it reached the capture callback (both 0 until
+/// the first kept buffer).
 @ffi.Native<
   ffi.UnsignedInt Function(
     ffi.Pointer<ffi.Uint64>,
@@ -640,6 +644,8 @@ PlayerErrors getCaptureClockSnapshot(
     ffi.Pointer<ffi.UnsignedInt>,
     ffi.Pointer<ffi.Uint64>,
     ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
     ffi.Pointer<ffi.Uint64>,
     ffi.Pointer<ffi.Uint64>,
     ffi.Pointer<ffi.Uint64>,
@@ -656,6 +662,8 @@ external int _getCaptureClockSnapshotWithPause(
   ffi.Pointer<ffi.Uint64> lastPauseHostTimeNanos,
   ffi.Pointer<ffi.Uint64> lastResumeHostTimeNanos,
   ffi.Pointer<ffi.Uint64> lastResumeFirstInputHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> lastInputBufferEndFrame,
+  ffi.Pointer<ffi.Uint64> lastInputBufferHostTimeNanos,
 );
 
 PlayerErrors getCaptureClockSnapshotWithPause(
@@ -669,6 +677,8 @@ PlayerErrors getCaptureClockSnapshotWithPause(
   ffi.Pointer<ffi.Uint64> lastPauseHostTimeNanos,
   ffi.Pointer<ffi.Uint64> lastResumeHostTimeNanos,
   ffi.Pointer<ffi.Uint64> lastResumeFirstInputHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> lastInputBufferEndFrame,
+  ffi.Pointer<ffi.Uint64> lastInputBufferHostTimeNanos,
 ) {
   return PlayerErrors.fromValue(
     _getCaptureClockSnapshotWithPause(
@@ -682,6 +692,8 @@ PlayerErrors getCaptureClockSnapshotWithPause(
       lastPauseHostTimeNanos,
       lastResumeHostTimeNanos,
       lastResumeFirstInputHostTimeNanos,
+      lastInputBufferEndFrame,
+      lastInputBufferHostTimeNanos,
     ),
   );
 }

@@ -511,6 +511,15 @@ CaptureControlResult CaptureSession::pause(CapturePauseInfo *info)
     // engine's playback device; it returns once the last callback is done.
     // If it fails, the device keeps running and its input is dropped.
     const bool deviceStopped = ma_device_stop(&mDevice) == MA_SUCCESS;
+    if (deviceStopped)
+    {
+        // miniaudio keeps a part-filled period of input (and the converter's
+        // history) across a stop and would hand it to the first callback
+        // after Resume, ahead of the new stretch. The device thread is idle
+        // now, so drop it: those frames come after the press of Pause.
+        mDevice.capture.intermediaryBufferLen = 0;
+        ma_data_converter_reset(&mDevice.capture.converter);
+    }
 
     // Paused input has no level.
     mCurrentPeak.store(0.0f);
@@ -549,6 +558,10 @@ CaptureControlResult CaptureSession::resume(CaptureResumeInfo *info)
         return captureControlNotPaused;
 
     const uint64_t resumeTime = nowHostTimeNanos();
+    // No input is kept while paused, so this is where the new stretch
+    // starts. Read it before input is let in: a callback can run before
+    // ma_device_start() returns.
+    const uint64_t resumeFrame = mFrameCount.load();
     mResumeFirstInputHostTimeNanos.store(0);
     mAwaitingResumeInput.store(true);
     mPaused.store(false);
@@ -569,7 +582,7 @@ CaptureControlResult CaptureSession::resume(CaptureResumeInfo *info)
     mFinishedPausesNanos += resumeTime - mPauseHostTimeNanos;
     mResumeHostTimeNanos = resumeTime;
     info->resumeHostTimeNanos = resumeTime;
-    info->resumeFrameIndex = mFrameCount.load();
+    info->resumeFrameIndex = resumeFrame;
     info->pausedNanos = mFinishedPausesNanos;
     info->inputDeviceStarted = deviceStarted;
     return captureControlOk;

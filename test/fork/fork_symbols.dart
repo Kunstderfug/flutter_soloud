@@ -17,6 +17,7 @@ const forkNotBoundOnWeb = {
   '_getCaptureClockSnapshot': 'native capture only (web: notImplemented)',
   '_getCaptureClockSnapshotWithPause':
       'native capture only (web: notImplemented)',
+  '_getCaptureInputLatency': 'native capture only (web: notImplemented)',
   '_getCaptureLevelSnapshot': 'native capture only (web: notImplemented)',
   '_isCaptureRecording': 'native capture only (web: notImplemented)',
   '_listCaptureDevices': 'native capture only (web: notImplemented)',
@@ -40,6 +41,7 @@ const forkFfiSymbols = {
   'freeListCaptureDevices',
   'getCaptureClockSnapshot',
   'getCaptureClockSnapshotWithPause',
+  'getCaptureInputLatency',
   'getCaptureLevelSnapshot',
   'isCaptureRecording',
   'listCaptureDevices',

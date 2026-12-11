@@ -68,6 +68,7 @@ void main() {
       soloud.cancelCapture,
       soloud.captureClockSnapshot,
       soloud.captureLevelSnapshot,
+      soloud.captureInputLatency,
       soloud.getPlaybackAnchors,
       soloud.seekPrecise,
       soloud.measureLoadedSourceLoudness,

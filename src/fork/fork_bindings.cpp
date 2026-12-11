@@ -328,6 +328,16 @@ extern "C"
     return result;
   }
 
+  FFI_PLUGIN_EXPORT enum PlayerErrors getCaptureInputLatency(double *seconds)
+  {
+    if (!gPlayer)
+      return backendNotInited;
+    if (seconds == nullptr)
+      return nullPointer;
+    *seconds = gPlayer->getCaptureInputLatency();
+    return noError;
+  }
+
   FFI_PLUGIN_EXPORT enum PlayerErrors getCaptureClockSnapshotWithPause(
       uint64_t *hostTimeNanos, uint64_t *sessionStartHostTimeNanos,
       unsigned int *sampleRate, uint64_t *inputDeviceFrame,

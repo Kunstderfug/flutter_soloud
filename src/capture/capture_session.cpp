@@ -23,6 +23,7 @@ namespace SoLoud
 {
     extern ma_context context;
     ma_result miniaudio_listCaptureDevices(std::vector<ma_device_info> &aDevices);
+    double miniaudio_getCaptureInputLatency(ma_device *pDevice);
 }
 
 namespace
@@ -488,6 +489,16 @@ PlayerErrors CaptureSession::levelSnapshot(CaptureLevelInfo *info)
     return noError;
 }
 
+// Read on the thread that starts and stops the session (the Dart isolate),
+// like the other snapshots, so the device cannot be torn down meanwhile.
+double CaptureSession::inputLatencySeconds() const
+{
+    if (!mRecording || !mDeviceInitialized)
+        return 0.0;
+    return SoLoud::miniaudio_getCaptureInputLatency(
+        const_cast<ma_device *>(&mDevice));
+}
+
 CaptureControlResult CaptureSession::pause(CapturePauseInfo *info)
 {
     if (!mPlayer.mInited)
@@ -675,6 +686,11 @@ PlayerErrors Player::getCaptureClockSnapshot(CaptureClockInfo *info) const
 PlayerErrors Player::getCaptureLevelSnapshot(CaptureLevelInfo *info)
 {
     return mCaptureSession->levelSnapshot(info);
+}
+
+double Player::getCaptureInputLatency() const
+{
+    return mCaptureSession->inputLatencySeconds();
 }
 
 CaptureControlResult Player::pauseCapture(CapturePauseInfo *info)

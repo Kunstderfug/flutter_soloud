@@ -119,6 +119,12 @@ extern "C"
                           float *peakSinceLastRead, float *heldPeak,
                           uint64_t *frameCount);
 
+  /// Input latency of the active capture session in seconds: how long sound
+  /// at the microphone takes to reach the end of the buffer handed to the
+  /// capture callback. 0 when nothing is recording or the back end does not
+  /// report it.
+  FFI_PLUGIN_EXPORT enum PlayerErrors getCaptureInputLatency(double *seconds);
+
   /// The clock snapshot with the pause facts. inputDeviceFrame counts the
   /// take's frames, so it does not move while paused. pausedNanos is every
   /// finished pause plus the current one. The last-pause/resume times and

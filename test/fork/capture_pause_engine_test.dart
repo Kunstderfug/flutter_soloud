@@ -286,6 +286,28 @@ void main() {
     expect(soloud.captureClockSnapshot, throwsA(isA<SoLoudException>()));
   });
 
+  test('input latency is reported only during a session', () async {
+    final soloud = SoLoud.instance;
+    expect(soloud.captureInputLatency(), isNull);
+
+    final p = _paths();
+    _start(p);
+    await _waitForInput(0);
+    final running = soloud.captureInputLatency();
+    // Core Audio always reports it; WASAPI may not, other back ends never.
+    if (Platform.isMacOS || Platform.isIOS) {
+      expect(running, isNotNull);
+    }
+    if (running != null) {
+      expect(running, greaterThan(Duration.zero));
+      expect(running, lessThan(const Duration(seconds: 1)));
+    }
+    soloud.pauseCapture();
+    expect(soloud.captureInputLatency(), running);
+    soloud.stopCapture();
+    expect(soloud.captureInputLatency(), isNull);
+  });
+
   test('wrong-state calls throw and change nothing', () async {
     final soloud = SoLoud.instance;
     expect(

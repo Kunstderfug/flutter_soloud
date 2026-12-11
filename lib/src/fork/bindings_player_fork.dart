@@ -138,6 +138,11 @@ mixin _FlutterSoLoudForkApi {
   ({PlayerErrors error, SoLoudCaptureLevelSnapshot? result})
   getCaptureLevelSnapshot();
 
+  /// Input latency of the active capture session in seconds; 0 when nothing
+  /// is recording or the back end does not report it.
+  @mustBeOverridden
+  ({PlayerErrors error, double seconds}) getCaptureInputLatency();
+
   /// Pause the active capture session. `info` is set only on
   /// [CaptureControlResult.ok].
   @mustBeOverridden

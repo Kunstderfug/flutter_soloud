@@ -38,6 +38,7 @@ const forkBeforeInitExempt = {
   'stopCapture': 'throws its own error without a capture session',
   'captureClockSnapshot': 'throws its own error without a capture session',
   'captureLevelSnapshot': 'throws its own error without a capture session',
+  'captureInputLatency': 'null without a capture session',
   'pauseCapture': 'throws its own error without a capture session',
   'resumeCapture': 'throws its own error without a capture session',
 };

@@ -721,6 +721,19 @@ PlayerErrors getCaptureLevelSnapshot(
   );
 }
 
+/// Input latency of the active capture session in seconds: how long sound
+/// at the microphone takes to reach the end of the buffer handed to the
+/// capture callback. 0 when nothing is recording or the back end does not
+/// report it.
+@ffi.Native<ffi.UnsignedInt Function(ffi.Pointer<ffi.Double>)>(
+  symbol: 'getCaptureInputLatency',
+)
+external int _getCaptureInputLatency(ffi.Pointer<ffi.Double> seconds);
+
+PlayerErrors getCaptureInputLatency(ffi.Pointer<ffi.Double> seconds) {
+  return PlayerErrors.fromValue(_getCaptureInputLatency(seconds));
+}
+
 @ffi.Native<
   ffi.UnsignedInt Function(
     ffi.UnsignedInt,

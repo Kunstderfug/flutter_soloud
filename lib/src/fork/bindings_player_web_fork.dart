@@ -239,6 +239,11 @@ mixin _FlutterSoLoudWebFork on FlutterSoLoud {
   }
 
   @override
+  ({PlayerErrors error, double seconds}) getCaptureInputLatency() {
+    return (error: PlayerErrors.notImplemented, seconds: 0);
+  }
+
+  @override
   ({CaptureControlResult result, SoLoudCapturePauseResult? info})
   pauseCapture() {
     return (result: CaptureControlResult.notImplemented, info: null);

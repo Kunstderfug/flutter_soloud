@@ -42,6 +42,7 @@ public:
     bool isRecording() const;
     PlayerErrors clockSnapshot(CaptureClockInfo *info) const;
     PlayerErrors levelSnapshot(CaptureLevelInfo *info);
+    double inputLatencySeconds() const;
     CaptureControlResult pause(CapturePauseInfo *info);
     CaptureControlResult resume(CaptureResumeInfo *info);
 

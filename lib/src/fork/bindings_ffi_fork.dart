@@ -475,6 +475,15 @@ mixin _FlutterSoLoudFfiFork on FlutterSoLoud {
     return (error: PlayerErrors.values[error.value], result: result);
   }
 
+  @override
+  ({PlayerErrors error, double seconds}) getCaptureInputLatency() {
+    final seconds = calloc<ffi.Double>();
+    final error = native.getCaptureInputLatency(seconds);
+    final value = error == native.PlayerErrors.noError ? seconds.value : 0.0;
+    calloc.free(seconds);
+    return (error: PlayerErrors.values[error.value], seconds: value);
+  }
+
   void _ensureCaptureLevelPointers() {
     _captureLevelCurrentPeak ??= calloc<ffi.Float>();
     _captureLevelCurrentRms ??= calloc<ffi.Float>();

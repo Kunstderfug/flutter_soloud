@@ -194,6 +194,22 @@ mixin _SoLoudForkApi {
     return ret.result!;
   }
 
+  Duration? _forkCaptureInputLatency() {
+    final ret = _soloud._controller.soLoudFFI.getCaptureInputLatency();
+    // Not built for this platform, or no engine (so nothing recording):
+    // null, as when the platform does not report it.
+    if (ret.error != PlayerErrors.notImplemented &&
+        ret.error != PlayerErrors.backendNotInited) {
+      _soloud._logPlayerError(ret.error, from: 'captureInputLatency() result');
+    }
+    if (ret.error != PlayerErrors.noError ||
+        !ret.seconds.isFinite ||
+        ret.seconds <= 0) {
+      return null;
+    }
+    return Duration(microseconds: (ret.seconds * 1e6).round());
+  }
+
   SoLoudCapturePauseResult _forkPauseCapture() {
     final ret = _soloud._controller.soLoudFFI.pauseCapture();
     return _captureControlInfo(ret.result, ret.info, 'pauseCapture()');

@@ -1440,6 +1440,122 @@ namespace SoLoud
         return list_devices(ma_device_type_capture, aDevices);
     }
 
+    // Input latency of an initialized capture device in seconds: how long
+    // sound at the microphone takes to reach the end of the buffer handed to
+    // the data callback. The buffer's own length is not included. Returns 0.0
+    // when the back end does not report it. Read-only; lives here because the
+    // iOS part needs Objective-C++ (this file builds as .mm on Apple).
+    double miniaudio_getCaptureInputLatency(ma_device *pDevice)
+    {
+        if (pDevice == nullptr || pDevice->pContext == nullptr)
+            return 0.0;
+        ma_context *pContext = pDevice->pContext;
+        (void)pContext;
+
+#if defined(__APPLE__)
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE == 1
+        // AVAudioSession.inputLatency covers the route (ADC, driver, any
+        // external interface). IOBufferDuration is the callback buffer, which
+        // the caller accounts for with frame counts, so it is not added.
+        @try {
+            AVAudioSession *session = [AVAudioSession sharedInstance];
+            if (session != nil && session.inputLatency > 0.0)
+                return (double)session.inputLatency;
+        } @catch (id) {}
+#elif defined(MA_HAS_COREAUDIO)
+        if (pContext->backend == ma_backend_coreaudio &&
+            pContext->coreaudio.AudioObjectGetPropertyData != nullptr &&
+            pDevice->coreaudio.deviceObjectIDCapture != 0)
+        {
+            ma_AudioObjectGetPropertyData_proc getProperty =
+                (ma_AudioObjectGetPropertyData_proc)pContext->coreaudio.AudioObjectGetPropertyData;
+            const AudioObjectID deviceID =
+                (AudioObjectID)pDevice->coreaudio.deviceObjectIDCapture;
+
+            // Frame counts below are at the device's nominal rate.
+            // kAudioDevicePropertyNominalSampleRate = 'nsrt',
+            // kAudioObjectPropertyScopeGlobal = 'glob'.
+            Float64 deviceRate = 0.0;
+            {
+                AudioObjectPropertyAddress address = { 0x6e737274, 0x676c6f62, 0 };
+                UInt32 size = sizeof(deviceRate);
+                if (getProperty(deviceID, &address, 0, nullptr, &size, &deviceRate) != noErr)
+                    deviceRate = 0.0;
+            }
+            if (deviceRate <= 0.0)
+                deviceRate = (double)(pDevice->capture.internalSampleRate > 0
+                                          ? pDevice->capture.internalSampleRate
+                                          : pDevice->sampleRate);
+
+            double latencySec = 0.0;
+            if (deviceRate > 0.0)
+            {
+                // Apple's total input latency: device latency + stream
+                // latency + safety offset, all in frames, input scope.
+                // kAudioDevicePropertyLatency = 'ltnc',
+                // kAudioDevicePropertySafetyOffset = 'saft',
+                // kAudioObjectPropertyScopeInput = 'inpt'.
+                UInt32 frames = 0;
+                AudioObjectPropertyAddress address = { 0x6c746e63, 0x696e7074, 0 };
+                UInt32 size = sizeof(frames);
+                if (getProperty(deviceID, &address, 0, nullptr, &size, &frames) == noErr)
+                    latencySec += (double)frames / deviceRate;
+
+                frames = 0;
+                address.mSelector = 0x73616674;
+                size = sizeof(frames);
+                if (getProperty(deviceID, &address, 0, nullptr, &size, &frames) == noErr)
+                    latencySec += (double)frames / deviceRate;
+
+                // First input stream's latency. kAudioDevicePropertyStreams =
+                // 'stm#' (input scope); kAudioStreamPropertyLatency = 'ltnc'
+                // (global scope on the stream).
+                AudioStreamID streams[16];
+                address.mSelector = 0x73746d23;
+                size = sizeof(streams);
+                if (getProperty(deviceID, &address, 0, nullptr, &size, streams) == noErr &&
+                    size >= sizeof(AudioStreamID))
+                {
+                    AudioObjectPropertyAddress streamAddress = { 0x6c746e63, 0x676c6f62, 0 };
+                    frames = 0;
+                    UInt32 streamSize = sizeof(frames);
+                    if (getProperty(streams[0], &streamAddress, 0, nullptr, &streamSize, &frames) == noErr)
+                        latencySec += (double)frames / deviceRate;
+                }
+            }
+
+            // The capture AudioUnit's own latency (usually 0 for AUHAL).
+            // kAudioUnitProperty_Latency = 12, kAudioUnitScope_Global = 0.
+            if (pDevice->coreaudio.audioUnitCapture != nullptr &&
+                pContext->coreaudio.AudioUnitGetProperty != nullptr)
+            {
+                Float64 unitLatency = 0.0;
+                UInt32 size = sizeof(unitLatency);
+                if (((ma_AudioUnitGetProperty_proc)pContext->coreaudio.AudioUnitGetProperty)(
+                        (AudioUnit)pDevice->coreaudio.audioUnitCapture, 12, 0, 0, &unitLatency, &size) == noErr &&
+                    unitLatency > 0.0)
+                    latencySec += (double)unitLatency;
+            }
+
+            if (latencySec > 0.0)
+                return latencySec;
+        }
+#endif
+#endif
+
+#if (defined(_WIN32) || defined(_WIN64)) && defined(MA_HAS_WASAPI)
+        if (pContext->backend == ma_backend_wasapi && pDevice->wasapi.pAudioClientCapture != nullptr)
+        {
+            ma_IAudioClient *pAudioClient = (ma_IAudioClient*)pDevice->wasapi.pAudioClientCapture;
+            MA_REFERENCE_TIME hnsLatency = 0;
+            if (SUCCEEDED(ma_IAudioClient_GetStreamLatency(pAudioClient, &hnsLatency)) && hnsLatency > 0)
+                return (double)hnsLatency / 10000000.0;
+        }
+#endif
+
+        return 0.0;
+    }
+
     void soloud_miniaudio_audiomixer(ma_device* pDevice, void* pOutput, const void* pInput, ma_uint32 frameCount)
     {
         // Per callback thread, not per process: a device re-opened after

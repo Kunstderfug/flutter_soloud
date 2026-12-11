@@ -6235,6 +6235,38 @@ interface class SoLoud with _SoLoudForkApi {
   SoLoudCaptureLevelSnapshot captureLevelSnapshot() =>
       _forkCaptureLevelSnapshot();
 
+  /// The active capture session's input latency: how long sound at the
+  /// microphone takes to reach the end of the buffer handed to the capture
+  /// callback, as the platform reports it for the device in use.
+  ///
+  /// The capture buffer's own length is not included. The frame count in
+  /// [captureClockSnapshot] moves at the end of each buffer, so a frame
+  /// counted there was heard this long before its buffer arrived; a frame
+  /// at the start of a buffer was heard one buffer length earlier still
+  /// (for example `firstInputBufferFrameIndex` in [stopCapture]'s result,
+  /// whose host time is read when that buffer arrives).
+  ///
+  /// What each platform reports:
+  /// - macOS (Core Audio): the input device's latency, its safety offset
+  ///   and the first input stream's latency, in device frames at the
+  ///   device's nominal rate, plus the capture audio unit's own latency.
+  ///   This is Apple's total input latency (device + stream + safety
+  ///   offset); the I/O buffer size is not part of it.
+  /// - iOS: `AVAudioSession.inputLatency` for the current route.
+  ///   `IOBufferDuration` is the callback buffer and is not added.
+  /// - Windows (WASAPI): `IAudioClient::GetStreamLatency` of the capture
+  ///   stream, which is the audio engine's delay for the stream, not the
+  ///   converter or hardware delay of the device.
+  /// - Android, Linux and the web: not reported.
+  ///
+  /// Returns null when no capture session is running, or when the platform
+  /// or back end reports nothing (or zero). Never throws for those cases. It
+  /// only reads the device and changes nothing; it can be read while the
+  /// session is paused. The value can change when the input route changes,
+  /// so read it after [startCapture] or [startCaptureAndPlay] and again
+  /// before [stopCapture] if it matters.
+  Duration? captureInputLatency() => _forkCaptureInputLatency();
+
   /// Pause the active capture session without ending the take.
   ///
   /// From the returned [SoLoudCapturePauseResult.pauseHostTimeNanos] on, no

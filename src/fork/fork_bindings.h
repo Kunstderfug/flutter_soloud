@@ -119,6 +119,33 @@ extern "C"
                           float *peakSinceLastRead, float *heldPeak,
                           uint64_t *frameCount);
 
+  /// The clock snapshot with the pause facts. inputDeviceFrame counts the
+  /// take's frames, so it does not move while paused. pausedNanos is every
+  /// finished pause plus the current one. The last-pause/resume times and
+  /// the first input after the last resume are 0 until they happen.
+  FFI_PLUGIN_EXPORT enum PlayerErrors getCaptureClockSnapshotWithPause(
+      uint64_t *hostTimeNanos, uint64_t *sessionStartHostTimeNanos,
+      unsigned int *sampleRate, uint64_t *inputDeviceFrame,
+      unsigned int *paused, uint64_t *pausedNanos, unsigned int *pauseCount,
+      uint64_t *lastPauseHostTimeNanos, uint64_t *lastResumeHostTimeNanos,
+      uint64_t *lastResumeFirstInputHostTimeNanos);
+
+  /// Pause the capture session: no input is kept, the input device is
+  /// stopped where it can be (releasing the microphone) and the WAV file is
+  /// written out and flushed. Files stay open. A wrong state changes nothing.
+  FFI_PLUGIN_EXPORT enum CaptureControlResult
+  pauseCapture(uint64_t *pauseHostTimeNanos, uint64_t *takeFrameCount,
+               uint64_t *fileFrameCount, uint64_t *mirrorFrameCount,
+               uint64_t *writerOverflowFrames, uint64_t *writerSilenceFrames,
+               unsigned int *writerFailed, unsigned int *flushed,
+               unsigned int *inputDeviceStopped);
+
+  /// Resume a paused capture session. New input is written right after the
+  /// last frame kept before the pause, at resumeFrameIndex.
+  FFI_PLUGIN_EXPORT enum CaptureControlResult
+  resumeCapture(uint64_t *resumeHostTimeNanos, uint64_t *resumeFrameIndex,
+                uint64_t *pausedNanos, unsigned int *inputDeviceStarted);
+
   // Voice groups: one-deadline group start.
 
   /// Atomically schedule all prepared members of a voice group at one

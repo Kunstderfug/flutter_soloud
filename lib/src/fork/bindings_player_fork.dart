@@ -137,4 +137,16 @@ mixin _FlutterSoLoudForkApi {
   @mustBeOverridden
   ({PlayerErrors error, SoLoudCaptureLevelSnapshot? result})
   getCaptureLevelSnapshot();
+
+  /// Pause the active capture session. `info` is set only on
+  /// [CaptureControlResult.ok].
+  @mustBeOverridden
+  ({CaptureControlResult result, SoLoudCapturePauseResult? info})
+  pauseCapture();
+
+  /// Resume the paused capture session. `info` is set only on
+  /// [CaptureControlResult.ok].
+  @mustBeOverridden
+  ({CaptureControlResult result, SoLoudCaptureResumeResult? info})
+  resumeCapture();
 }

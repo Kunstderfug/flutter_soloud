@@ -627,6 +627,65 @@ PlayerErrors getCaptureClockSnapshot(
   );
 }
 
+/// The clock snapshot with the pause facts. inputDeviceFrame counts the
+/// take's frames, so it does not move while paused. pausedNanos is every
+/// finished pause plus the current one. The last-pause/resume times and
+/// the first input after the last resume are 0 until they happen.
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+  )
+>(symbol: 'getCaptureClockSnapshotWithPause')
+external int _getCaptureClockSnapshotWithPause(
+  ffi.Pointer<ffi.Uint64> hostTimeNanos,
+  ffi.Pointer<ffi.Uint64> sessionStartHostTimeNanos,
+  ffi.Pointer<ffi.UnsignedInt> sampleRate,
+  ffi.Pointer<ffi.Uint64> inputDeviceFrame,
+  ffi.Pointer<ffi.UnsignedInt> paused,
+  ffi.Pointer<ffi.Uint64> pausedNanos,
+  ffi.Pointer<ffi.UnsignedInt> pauseCount,
+  ffi.Pointer<ffi.Uint64> lastPauseHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> lastResumeHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> lastResumeFirstInputHostTimeNanos,
+);
+
+PlayerErrors getCaptureClockSnapshotWithPause(
+  ffi.Pointer<ffi.Uint64> hostTimeNanos,
+  ffi.Pointer<ffi.Uint64> sessionStartHostTimeNanos,
+  ffi.Pointer<ffi.UnsignedInt> sampleRate,
+  ffi.Pointer<ffi.Uint64> inputDeviceFrame,
+  ffi.Pointer<ffi.UnsignedInt> paused,
+  ffi.Pointer<ffi.Uint64> pausedNanos,
+  ffi.Pointer<ffi.UnsignedInt> pauseCount,
+  ffi.Pointer<ffi.Uint64> lastPauseHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> lastResumeHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> lastResumeFirstInputHostTimeNanos,
+) {
+  return PlayerErrors.fromValue(
+    _getCaptureClockSnapshotWithPause(
+      hostTimeNanos,
+      sessionStartHostTimeNanos,
+      sampleRate,
+      inputDeviceFrame,
+      paused,
+      pausedNanos,
+      pauseCount,
+      lastPauseHostTimeNanos,
+      lastResumeHostTimeNanos,
+      lastResumeFirstInputHostTimeNanos,
+    ),
+  );
+}
+
 @ffi.Native<
   ffi.UnsignedInt Function(
     ffi.Pointer<ffi.Float>,
@@ -1669,6 +1728,60 @@ external int _oscillateVolume(int handle, double from, double to, double time);
 
 PlayerErrors oscillateVolume(int handle, double from, double to, double time) {
   return PlayerErrors.fromValue(_oscillateVolume(handle, from, to, time));
+}
+
+/// Pause the capture session: no input is kept, the input device is
+/// stopped where it can be (releasing the microphone) and the WAV file is
+/// written out and flushed. Files stay open. A wrong state changes nothing.
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+  )
+>(symbol: 'pauseCapture')
+external int _pauseCapture(
+  ffi.Pointer<ffi.Uint64> pauseHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> takeFrameCount,
+  ffi.Pointer<ffi.Uint64> fileFrameCount,
+  ffi.Pointer<ffi.Uint64> mirrorFrameCount,
+  ffi.Pointer<ffi.Uint64> writerOverflowFrames,
+  ffi.Pointer<ffi.Uint64> writerSilenceFrames,
+  ffi.Pointer<ffi.UnsignedInt> writerFailed,
+  ffi.Pointer<ffi.UnsignedInt> flushed,
+  ffi.Pointer<ffi.UnsignedInt> inputDeviceStopped,
+);
+
+CaptureControlResult pauseCapture(
+  ffi.Pointer<ffi.Uint64> pauseHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> takeFrameCount,
+  ffi.Pointer<ffi.Uint64> fileFrameCount,
+  ffi.Pointer<ffi.Uint64> mirrorFrameCount,
+  ffi.Pointer<ffi.Uint64> writerOverflowFrames,
+  ffi.Pointer<ffi.Uint64> writerSilenceFrames,
+  ffi.Pointer<ffi.UnsignedInt> writerFailed,
+  ffi.Pointer<ffi.UnsignedInt> flushed,
+  ffi.Pointer<ffi.UnsignedInt> inputDeviceStopped,
+) {
+  return CaptureControlResult.fromValue(
+    _pauseCapture(
+      pauseHostTimeNanos,
+      takeFrameCount,
+      fileFrameCount,
+      mirrorFrameCount,
+      writerOverflowFrames,
+      writerSilenceFrames,
+      writerFailed,
+      flushed,
+      inputDeviceStopped,
+    ),
+  );
 }
 
 /// Switch pause state for an already loaded sound identified by [handle]
@@ -2763,6 +2876,39 @@ PlayerErrors resetRealtimeStream(int hash) {
 /// audio clock again (leading by two output buffers).
 @ffi.Native<ffi.Void Function()>()
 external void resetStreamTime();
+
+/// Resume a paused capture session. New input is written right after the
+/// last frame kept before the pause, at resumeFrameIndex.
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.UnsignedInt>,
+  )
+>(symbol: 'resumeCapture')
+external int _resumeCapture(
+  ffi.Pointer<ffi.Uint64> resumeHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> resumeFrameIndex,
+  ffi.Pointer<ffi.Uint64> pausedNanos,
+  ffi.Pointer<ffi.UnsignedInt> inputDeviceStarted,
+);
+
+CaptureControlResult resumeCapture(
+  ffi.Pointer<ffi.Uint64> resumeHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> resumeFrameIndex,
+  ffi.Pointer<ffi.Uint64> pausedNanos,
+  ffi.Pointer<ffi.UnsignedInt> inputDeviceStarted,
+) {
+  return CaptureControlResult.fromValue(
+    _resumeCapture(
+      resumeHostTimeNanos,
+      resumeFrameIndex,
+      pausedNanos,
+      inputDeviceStarted,
+    ),
+  );
+}
 
 @ffi.Native<ffi.Void Function(ffi.Pointer<ffi.Void>)>()
 external void retireDartCallbacksFinalizer(ffi.Pointer<ffi.Void> token);
@@ -5530,6 +5676,49 @@ final class AudioMetadataFFI extends ffi.Struct {
   external Eac3MetadataFFI eac3Metadata;
 
   external M4aMetadataFFI m4aMetadata;
+}
+
+/// Result of pausing or resuming the capture session.
+enum CaptureControlResult {
+  /// Done.
+  captureControlOk(0),
+
+  /// The audio engine is not initialized.
+  captureControlBackendNotInitialized(1),
+
+  /// A required output pointer is null.
+  captureControlNullPointer(2),
+
+  /// No capture session is recording.
+  captureControlNotRecording(3),
+
+  /// Pause was called while the session is already paused.
+  captureControlAlreadyPaused(4),
+
+  /// Resume was called while the session is not paused.
+  captureControlNotPaused(5),
+
+  /// The input device would not start again. The session stays paused with
+  /// its files open; resume can be tried again, or the take stopped.
+  captureControlDeviceFailed(6),
+
+  /// This platform has no native capture (web).
+  captureControlNotImplemented(7);
+
+  final int value;
+  const CaptureControlResult(this.value);
+
+  static CaptureControlResult fromValue(int value) => switch (value) {
+    0 => captureControlOk,
+    1 => captureControlBackendNotInitialized,
+    2 => captureControlNullPointer,
+    3 => captureControlNotRecording,
+    4 => captureControlAlreadyPaused,
+    5 => captureControlNotPaused,
+    6 => captureControlDeviceFailed,
+    7 => captureControlNotImplemented,
+    _ => throw ArgumentError('Unknown value for CaptureControlResult: $value'),
+  };
 }
 
 /// Comment key-value pair structure

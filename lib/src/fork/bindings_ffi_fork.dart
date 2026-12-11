@@ -314,11 +314,23 @@ mixin _FlutterSoLoudFfiFork on FlutterSoLoud {
     final sessionStartHostTimeNanos = calloc<ffi.Uint64>();
     final sampleRate = calloc<ffi.UnsignedInt>();
     final inputDeviceFrame = calloc<ffi.Uint64>();
-    final error = native.getCaptureClockSnapshot(
+    final paused = calloc<ffi.UnsignedInt>();
+    final pausedNanos = calloc<ffi.Uint64>();
+    final pauseCount = calloc<ffi.UnsignedInt>();
+    final lastPauseHostTimeNanos = calloc<ffi.Uint64>();
+    final lastResumeHostTimeNanos = calloc<ffi.Uint64>();
+    final lastResumeFirstInputHostTimeNanos = calloc<ffi.Uint64>();
+    final error = native.getCaptureClockSnapshotWithPause(
       hostTimeNanos,
       sessionStartHostTimeNanos,
       sampleRate,
       inputDeviceFrame,
+      paused,
+      pausedNanos,
+      pauseCount,
+      lastPauseHostTimeNanos,
+      lastResumeHostTimeNanos,
+      lastResumeFirstInputHostTimeNanos,
     );
     final result = error == native.PlayerErrors.noError
         ? SoLoudCaptureClockSnapshot(
@@ -326,14 +338,113 @@ mixin _FlutterSoLoudFfiFork on FlutterSoLoud {
             sessionStartHostTimeNanos: sessionStartHostTimeNanos.value,
             sampleRate: sampleRate.value,
             inputDeviceFrame: inputDeviceFrame.value,
+            paused: paused.value != 0,
+            pausedNanos: pausedNanos.value,
+            pauseCount: pauseCount.value,
+            lastPauseHostTimeNanos: lastPauseHostTimeNanos.value,
+            lastResumeHostTimeNanos: lastResumeHostTimeNanos.value,
+            lastResumeFirstInputHostTimeNanos:
+                lastResumeFirstInputHostTimeNanos.value,
           )
         : null;
     calloc
       ..free(hostTimeNanos)
       ..free(sessionStartHostTimeNanos)
       ..free(sampleRate)
-      ..free(inputDeviceFrame);
+      ..free(inputDeviceFrame)
+      ..free(paused)
+      ..free(pausedNanos)
+      ..free(pauseCount)
+      ..free(lastPauseHostTimeNanos)
+      ..free(lastResumeHostTimeNanos)
+      ..free(lastResumeFirstInputHostTimeNanos);
     return (error: PlayerErrors.values[error.value], result: result);
+  }
+
+  @override
+  ({CaptureControlResult result, SoLoudCapturePauseResult? info})
+  pauseCapture() {
+    final pauseHostTimeNanos = calloc<ffi.Uint64>();
+    final takeFrameCount = calloc<ffi.Uint64>();
+    final fileFrameCount = calloc<ffi.Uint64>();
+    final mirrorFrameCount = calloc<ffi.Uint64>();
+    final writerOverflowFrames = calloc<ffi.Uint64>();
+    final writerSilenceFrames = calloc<ffi.Uint64>();
+    final writerFailed = calloc<ffi.UnsignedInt>();
+    final flushed = calloc<ffi.UnsignedInt>();
+    final inputDeviceStopped = calloc<ffi.UnsignedInt>();
+    final result = CaptureControlResult.fromValue(
+      native
+          .pauseCapture(
+            pauseHostTimeNanos,
+            takeFrameCount,
+            fileFrameCount,
+            mirrorFrameCount,
+            writerOverflowFrames,
+            writerSilenceFrames,
+            writerFailed,
+            flushed,
+            inputDeviceStopped,
+          )
+          .value,
+    );
+    final info = result == CaptureControlResult.ok
+        ? SoLoudCapturePauseResult(
+            pauseHostTimeNanos: pauseHostTimeNanos.value,
+            takeFrameCount: takeFrameCount.value,
+            fileFrameCount: fileFrameCount.value,
+            mirrorFrameCount: mirrorFrameCount.value,
+            writerOverflowFrames: writerOverflowFrames.value,
+            writerSilenceFrames: writerSilenceFrames.value,
+            writerFailed: writerFailed.value != 0,
+            flushed: flushed.value != 0,
+            inputDeviceStopped: inputDeviceStopped.value != 0,
+          )
+        : null;
+    calloc
+      ..free(pauseHostTimeNanos)
+      ..free(takeFrameCount)
+      ..free(fileFrameCount)
+      ..free(mirrorFrameCount)
+      ..free(writerOverflowFrames)
+      ..free(writerSilenceFrames)
+      ..free(writerFailed)
+      ..free(flushed)
+      ..free(inputDeviceStopped);
+    return (result: result, info: info);
+  }
+
+  @override
+  ({CaptureControlResult result, SoLoudCaptureResumeResult? info})
+  resumeCapture() {
+    final resumeHostTimeNanos = calloc<ffi.Uint64>();
+    final resumeFrameIndex = calloc<ffi.Uint64>();
+    final pausedNanos = calloc<ffi.Uint64>();
+    final inputDeviceStarted = calloc<ffi.UnsignedInt>();
+    final result = CaptureControlResult.fromValue(
+      native
+          .resumeCapture(
+            resumeHostTimeNanos,
+            resumeFrameIndex,
+            pausedNanos,
+            inputDeviceStarted,
+          )
+          .value,
+    );
+    final info = result == CaptureControlResult.ok
+        ? SoLoudCaptureResumeResult(
+            resumeHostTimeNanos: resumeHostTimeNanos.value,
+            resumeFrameIndex: resumeFrameIndex.value,
+            pausedNanos: pausedNanos.value,
+            inputDeviceStarted: inputDeviceStarted.value != 0,
+          )
+        : null;
+    calloc
+      ..free(resumeHostTimeNanos)
+      ..free(resumeFrameIndex)
+      ..free(pausedNanos)
+      ..free(inputDeviceStarted);
+    return (result: result, info: info);
   }
 
   @override

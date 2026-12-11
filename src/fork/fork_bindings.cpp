@@ -328,6 +328,97 @@ extern "C"
     return result;
   }
 
+  FFI_PLUGIN_EXPORT enum PlayerErrors getCaptureClockSnapshotWithPause(
+      uint64_t *hostTimeNanos, uint64_t *sessionStartHostTimeNanos,
+      unsigned int *sampleRate, uint64_t *inputDeviceFrame,
+      unsigned int *paused, uint64_t *pausedNanos, unsigned int *pauseCount,
+      uint64_t *lastPauseHostTimeNanos, uint64_t *lastResumeHostTimeNanos,
+      uint64_t *lastResumeFirstInputHostTimeNanos)
+  {
+    if (!gPlayer)
+      return backendNotInited;
+    if (hostTimeNanos == nullptr || sessionStartHostTimeNanos == nullptr ||
+        sampleRate == nullptr || inputDeviceFrame == nullptr ||
+        paused == nullptr || pausedNanos == nullptr ||
+        pauseCount == nullptr || lastPauseHostTimeNanos == nullptr ||
+        lastResumeHostTimeNanos == nullptr ||
+        lastResumeFirstInputHostTimeNanos == nullptr)
+      return nullPointer;
+
+    CaptureClockInfo info;
+    PlayerErrors result = gPlayer->getCaptureClockSnapshot(&info);
+    if (result == noError)
+    {
+      *hostTimeNanos = info.hostTimeNanos;
+      *sessionStartHostTimeNanos = info.sessionStartHostTimeNanos;
+      *sampleRate = info.sampleRate;
+      *inputDeviceFrame = info.inputDeviceFrame;
+      *paused = info.paused ? 1 : 0;
+      *pausedNanos = info.pausedNanos;
+      *pauseCount = info.pauseCount;
+      *lastPauseHostTimeNanos = info.lastPauseHostTimeNanos;
+      *lastResumeHostTimeNanos = info.lastResumeHostTimeNanos;
+      *lastResumeFirstInputHostTimeNanos =
+          info.lastResumeFirstInputHostTimeNanos;
+    }
+    return result;
+  }
+
+  FFI_PLUGIN_EXPORT enum CaptureControlResult
+  pauseCapture(uint64_t *pauseHostTimeNanos, uint64_t *takeFrameCount,
+               uint64_t *fileFrameCount, uint64_t *mirrorFrameCount,
+               uint64_t *writerOverflowFrames, uint64_t *writerSilenceFrames,
+               unsigned int *writerFailed, unsigned int *flushed,
+               unsigned int *inputDeviceStopped)
+  {
+    if (!gPlayer)
+      return captureControlBackendNotInitialized;
+    if (pauseHostTimeNanos == nullptr || takeFrameCount == nullptr ||
+        fileFrameCount == nullptr || mirrorFrameCount == nullptr ||
+        writerOverflowFrames == nullptr || writerSilenceFrames == nullptr ||
+        writerFailed == nullptr || flushed == nullptr ||
+        inputDeviceStopped == nullptr)
+      return captureControlNullPointer;
+
+    CapturePauseInfo info{};
+    const CaptureControlResult result = gPlayer->pauseCapture(&info);
+    if (result == captureControlOk)
+    {
+      *pauseHostTimeNanos = info.pauseHostTimeNanos;
+      *takeFrameCount = info.takeFrameCount;
+      *fileFrameCount = info.fileFrameCount;
+      *mirrorFrameCount = info.mirrorFrameCount;
+      *writerOverflowFrames = info.writerOverflowFrames;
+      *writerSilenceFrames = info.writerSilenceFrames;
+      *writerFailed = info.writerFailed ? 1 : 0;
+      *flushed = info.flushed ? 1 : 0;
+      *inputDeviceStopped = info.inputDeviceStopped ? 1 : 0;
+    }
+    return result;
+  }
+
+  FFI_PLUGIN_EXPORT enum CaptureControlResult
+  resumeCapture(uint64_t *resumeHostTimeNanos, uint64_t *resumeFrameIndex,
+                uint64_t *pausedNanos, unsigned int *inputDeviceStarted)
+  {
+    if (!gPlayer)
+      return captureControlBackendNotInitialized;
+    if (resumeHostTimeNanos == nullptr || resumeFrameIndex == nullptr ||
+        pausedNanos == nullptr || inputDeviceStarted == nullptr)
+      return captureControlNullPointer;
+
+    CaptureResumeInfo info{};
+    const CaptureControlResult result = gPlayer->resumeCapture(&info);
+    if (result == captureControlOk)
+    {
+      *resumeHostTimeNanos = info.resumeHostTimeNanos;
+      *resumeFrameIndex = info.resumeFrameIndex;
+      *pausedNanos = info.pausedNanos;
+      *inputDeviceStarted = info.inputDeviceStarted ? 1 : 0;
+    }
+    return result;
+  }
+
   /////////////////////////////////////////
   /// Voice groups
   /////////////////////////////////////////

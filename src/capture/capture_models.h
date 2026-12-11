@@ -52,7 +52,56 @@ struct CaptureClockInfo
   uint64_t hostTimeNanos;
   uint64_t sessionStartHostTimeNanos;
   unsigned int sampleRate;
+  // Frames in the take so far. Frames dropped while paused are not counted,
+  // so this stops moving during a pause and equals the take's frame count.
   uint64_t inputDeviceFrame;
+  // Pause facts (getCaptureClockSnapshotWithPause). All zero/false until the
+  // session is first paused.
+  bool paused = false;
+  // Paused time so far: every finished pause plus the current one.
+  uint64_t pausedNanos = 0;
+  unsigned int pauseCount = 0;
+  uint64_t lastPauseHostTimeNanos = 0;
+  uint64_t lastResumeHostTimeNanos = 0;
+  // Host time of the first input buffer after the last resume; 0 until it
+  // arrives. Its first frame is the take frame the resume returned.
+  uint64_t lastResumeFirstInputHostTimeNanos = 0;
+};
+
+struct CapturePauseInfo
+{
+  // Host time (same clock as the clock snapshot) when input stopped being
+  // kept. No later input frame is in the take.
+  uint64_t pauseHostTimeNanos;
+  // Frames the take holds at the pause (the clock snapshot's
+  // inputDeviceFrame).
+  uint64_t takeFrameCount;
+  // Frames written to the WAV file and flushed to disk at the pause. Equal to
+  // takeFrameCount unless the flush timed out or the writer failed.
+  uint64_t fileFrameCount;
+  // Frames handed to the mirror encoder. The encoder may still hold the last
+  // partial block in memory until stop.
+  uint64_t mirrorFrameCount;
+  uint64_t writerOverflowFrames;
+  uint64_t writerSilenceFrames;
+  bool writerFailed;
+  // Every queued frame reached the WAV file and was flushed.
+  bool flushed;
+  // The input device was stopped, so the microphone is released.
+  bool inputDeviceStopped;
+};
+
+struct CaptureResumeInfo
+{
+  // Host time of the resume call, before the input device started again.
+  uint64_t resumeHostTimeNanos;
+  // Take frame where the first input after this resume will be written. Equal
+  // to the frame count at the pause: nothing is written for the paused time.
+  uint64_t resumeFrameIndex;
+  // Total paused time so far, this pause included.
+  uint64_t pausedNanos;
+  // The input device had to be started again (it was stopped at pause).
+  bool inputDeviceStarted;
 };
 
 struct CaptureLevelInfo

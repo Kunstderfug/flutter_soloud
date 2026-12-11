@@ -61,6 +61,14 @@
   /// @brief Capture the current input level from the active capture session.
   PlayerErrors getCaptureLevelSnapshot(CaptureLevelInfo *info);
 
+  /// @brief Pause the active capture session: stop keeping input, release
+  /// the input device where possible and flush the WAV file. Files stay open.
+  CaptureControlResult pauseCapture(CapturePauseInfo *info);
+
+  /// @brief Resume a paused capture session. New input follows the last
+  /// frame kept before the pause; nothing is written for the paused time.
+  CaptureControlResult resumeCapture(CaptureResumeInfo *info);
+
   // Engine power.
 
   /// Queue a one-shot output stop when the application has proved domain idle,

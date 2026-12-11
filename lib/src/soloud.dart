@@ -6235,6 +6235,38 @@ interface class SoLoud with _SoLoudForkApi {
   SoLoudCaptureLevelSnapshot captureLevelSnapshot() =>
       _forkCaptureLevelSnapshot();
 
+  /// Pause the active capture session without ending the take.
+  ///
+  /// From the returned [SoLoudCapturePauseResult.pauseHostTimeNanos] on, no
+  /// input is kept and nothing is written for the paused time, so after
+  /// [resumeCapture] the take continues right after its last frame: one
+  /// continuous take with the paused stretch cut out. The input device is
+  /// stopped where possible, releasing the microphone; playback on the
+  /// engine is not touched. The WAV file is written out and flushed; both
+  /// files stay open. While paused, [captureClockSnapshot] reports
+  /// `paused` and a frame count that does not move, and
+  /// [captureLevelSnapshot] reports no level. [stopCapture] and
+  /// [cancelCapture] work while paused, as while recording.
+  ///
+  /// Throws [SoLoudCaptureControlException] with
+  /// [CaptureControlResult.notRecording] or
+  /// [CaptureControlResult.alreadyPaused], changing nothing, and
+  /// [SoLoudNotImplementedException] on the web.
+  SoLoudCapturePauseResult pauseCapture() => _forkPauseCapture();
+
+  /// Resume a capture session paused by [pauseCapture].
+  ///
+  /// New input is written at [SoLoudCaptureResumeResult.resumeFrameIndex],
+  /// right after the last frame kept before the pause.
+  ///
+  /// Throws [SoLoudCaptureControlException] with
+  /// [CaptureControlResult.notRecording] or [CaptureControlResult.notPaused],
+  /// changing nothing; with [CaptureControlResult.deviceFailed] when the
+  /// input device would not start again, leaving the session paused with
+  /// its files open (try again, or stop); and [SoLoudNotImplementedException]
+  /// on the web.
+  SoLoudCaptureResumeResult resumeCapture() => _forkResumeCapture();
+
   /// Atomically schedules every prepared member of [voiceGroupHandle] at one
   /// absolute [engineDeadline].
   ///

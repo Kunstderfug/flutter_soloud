@@ -1,3 +1,6 @@
+import 'package:flutter_soloud/src/exceptions/exceptions.dart';
+import 'package:flutter_soloud/src/fork/fork_enums.dart';
+
 /// Native capture mirror formats supported by SoLoud capture.
 ///
 /// Encoder availability is build-dependent. Check
@@ -265,6 +268,9 @@ final class SoLoudCaptureStopResult {
 }
 
 /// A clock snapshot from the active miniaudio capture session.
+///
+/// Every host time here is on the same monotonic clock as the start, stop,
+/// pause and resume results.
 final class SoLoudCaptureClockSnapshot {
   /// Create a native capture clock snapshot.
   const SoLoudCaptureClockSnapshot({
@@ -272,6 +278,12 @@ final class SoLoudCaptureClockSnapshot {
     required this.sessionStartHostTimeNanos,
     required this.sampleRate,
     required this.inputDeviceFrame,
+    this.paused = false,
+    this.pausedNanos = 0,
+    this.pauseCount = 0,
+    this.lastPauseHostTimeNanos = 0,
+    this.lastResumeHostTimeNanos = 0,
+    this.lastResumeFirstInputHostTimeNanos = 0,
   });
 
   /// Current monotonic clock timestamp.
@@ -283,22 +295,165 @@ final class SoLoudCaptureClockSnapshot {
   /// Capture sample rate used for frame estimates.
   final int sampleRate;
 
-  /// Number of captured input frames at [hostTimeNanos].
+  /// Number of input frames the take holds at [hostTimeNanos].
+  ///
+  /// Input arriving while paused is not kept or counted, so this stops
+  /// moving during a pause and is always the take's (and the WAV file's)
+  /// frame count, never device frames since start.
   final int inputDeviceFrame;
 
-  /// Elapsed nanoseconds since [sessionStartHostTimeNanos].
+  /// Whether the session is paused at [hostTimeNanos].
+  final bool paused;
+
+  /// Paused time so far: every finished pause plus, when [paused], the
+  /// current one up to [hostTimeNanos]. 0 if the session was never paused.
+  final int pausedNanos;
+
+  /// How many times the session has been paused.
+  final int pauseCount;
+
+  /// Host time of the latest pause; 0 if never paused.
+  final int lastPauseHostTimeNanos;
+
+  /// Host time of the latest resume; 0 if never resumed.
+  final int lastResumeHostTimeNanos;
+
+  /// Host time of the first input buffer after the latest resume, or 0 until
+  /// it arrives (or if never resumed). Its first frame is the take frame
+  /// [SoLoudCaptureResumeResult.resumeFrameIndex] returned.
+  final int lastResumeFirstInputHostTimeNanos;
+
+  /// Elapsed nanoseconds since [sessionStartHostTimeNanos], paused time
+  /// included.
   int get sessionElapsedNanos {
     final elapsed = hostTimeNanos - sessionStartHostTimeNanos;
     return elapsed < 0 ? 0 : elapsed;
   }
 
-  /// Estimated native frame position at [hostTimeNanos].
+  /// Estimated native frame position at [hostTimeNanos]: the session's
+  /// elapsed time without [pausedNanos], in frames. It does not move while
+  /// paused, like [inputDeviceFrame].
   int get estimatedFrame {
     if (sampleRate <= 0) {
       return 0;
     }
-    return (sessionElapsedNanos * sampleRate / 1000000000).round();
+    final recordingNanos = sessionElapsedNanos - pausedNanos;
+    if (recordingNanos <= 0) {
+      return 0;
+    }
+    return (recordingNanos * sampleRate / 1000000000).round();
   }
+}
+
+/// What `SoLoud.pauseCapture` did.
+///
+/// The take keeps every frame up to the pause; nothing is written for the
+/// paused time. The WAV file is written out and flushed to disk, its header
+/// sizes stay as while recording (they are set at stop), and both files stay
+/// open for `SoLoud.resumeCapture` or `SoLoud.stopCapture`.
+final class SoLoudCapturePauseResult {
+  /// Create a capture pause result.
+  const SoLoudCapturePauseResult({
+    required this.pauseHostTimeNanos,
+    required this.takeFrameCount,
+    required this.fileFrameCount,
+    required this.mirrorFrameCount,
+    required this.writerOverflowFrames,
+    required this.writerSilenceFrames,
+    required this.writerFailed,
+    required this.flushed,
+    required this.inputDeviceStopped,
+  });
+
+  /// Host time when input stopped being kept (same clock as
+  /// [SoLoudCaptureClockSnapshot.hostTimeNanos]). No later input is in the
+  /// take.
+  final int pauseHostTimeNanos;
+
+  /// Frames the take holds at the pause. The take resumes at this frame.
+  final int takeFrameCount;
+
+  /// Frames in the WAV file on disk after the flush. Equal to
+  /// [takeFrameCount] unless [flushed] is false or [writerFailed].
+  final int fileFrameCount;
+
+  /// Frames handed to the mirror encoder. The FLAC encoder keeps its last
+  /// partial block in memory until stop, so the mirror file on disk can be up
+  /// to one block shorter while paused; at stop it matches the WAV.
+  final int mirrorFrameCount;
+
+  /// Input frames the writer dropped because its queue was full (each one
+  /// replaced by a silent frame), since the take started.
+  final int writerOverflowFrames;
+
+  /// Silent frames written for those dropped frames, since the take started.
+  final int writerSilenceFrames;
+
+  /// Whether writing the WAV file has failed.
+  final bool writerFailed;
+
+  /// Whether every queued frame reached the WAV file and was flushed.
+  final bool flushed;
+
+  /// Whether the input device was stopped, releasing the microphone. When
+  /// false the device keeps running and its input is dropped.
+  final bool inputDeviceStopped;
+
+  /// [takeFrameCount] at [sampleRate], as a duration.
+  Duration takeDuration(int sampleRate) => sampleRate <= 0
+      ? Duration.zero
+      : Duration(microseconds: takeFrameCount * 1000000 ~/ sampleRate);
+}
+
+/// What `SoLoud.resumeCapture` did.
+final class SoLoudCaptureResumeResult {
+  /// Create a capture resume result.
+  const SoLoudCaptureResumeResult({
+    required this.resumeHostTimeNanos,
+    required this.resumeFrameIndex,
+    required this.pausedNanos,
+    required this.inputDeviceStarted,
+  });
+
+  /// Host time of the resume call, before the input device started again
+  /// (same clock as [SoLoudCaptureClockSnapshot.hostTimeNanos]). The first
+  /// input after it arrives a little later; read
+  /// [SoLoudCaptureClockSnapshot.lastResumeFirstInputHostTimeNanos].
+  final int resumeHostTimeNanos;
+
+  /// Take frame where the first input after this resume is written: the
+  /// frame count at the pause.
+  final int resumeFrameIndex;
+
+  /// Total paused time so far, this pause included.
+  final int pausedNanos;
+
+  /// Whether the input device had to be started again.
+  final bool inputDeviceStarted;
+}
+
+/// Thrown by `SoLoud.pauseCapture` and `SoLoud.resumeCapture` when the
+/// session is in the wrong state or the input device would not start again.
+/// Nothing changed, except that after [CaptureControlResult.deviceFailed] the
+/// session stays paused.
+class SoLoudCaptureControlException extends SoLoudCppException {
+  /// Creates a new [SoLoudCaptureControlException].
+  const SoLoudCaptureControlException(this.result, [super.message]);
+
+  /// Why the call did nothing.
+  final CaptureControlResult result;
+
+  @override
+  String get description => switch (result) {
+    CaptureControlResult.notRecording => 'No capture session is recording.',
+    CaptureControlResult.alreadyPaused =>
+      'The capture session is already paused.',
+    CaptureControlResult.notPaused => 'The capture session is not paused.',
+    CaptureControlResult.deviceFailed =>
+      'The input device would not start again; the capture session is '
+          'still paused.',
+    _ => 'Capture pause or resume failed: ${result.name}.',
+  };
 }
 
 /// A live input-level snapshot from the active miniaudio capture session.

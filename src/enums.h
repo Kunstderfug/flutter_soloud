@@ -102,6 +102,30 @@ typedef enum VoiceGroupStartResult {
   voiceGroupStartDeadlineReached = 8,
 } VoiceGroupStartResult_t;
 
+// fork: capture pause and resume (src/capture/capture_session.cpp). Same
+// order as CaptureControlResult in lib/src/fork/fork_enums.dart.
+
+/// Result of pausing or resuming the capture session.
+typedef enum CaptureControlResult {
+  /// Done.
+  captureControlOk = 0,
+  /// The audio engine is not initialized.
+  captureControlBackendNotInitialized = 1,
+  /// A required output pointer is null.
+  captureControlNullPointer = 2,
+  /// No capture session is recording.
+  captureControlNotRecording = 3,
+  /// Pause was called while the session is already paused.
+  captureControlAlreadyPaused = 4,
+  /// Resume was called while the session is not paused.
+  captureControlNotPaused = 5,
+  /// The input device would not start again. The session stays paused with
+  /// its files open; resume can be tried again, or the take stopped.
+  captureControlDeviceFailed = 6,
+  /// This platform has no native capture (web).
+  captureControlNotImplemented = 7,
+} CaptureControlResult_t;
+
 // fork: the per-voice state of getPlaybackAnchors
 // (src/fork/player_playback_anchor.cpp). Same order as SoLoud's
 // PlaybackAnchorState and lib/src/fork/playback_anchor.dart.

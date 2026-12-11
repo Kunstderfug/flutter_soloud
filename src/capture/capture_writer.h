@@ -27,6 +27,11 @@ public:
     void stop();
     bool enqueue(const float *samples, ma_uint32 frameCount);
     CaptureWriterStats stats() const;
+    // Pause only: waits until the writer thread has written every queued
+    // frame and any overflow silence, then flushes the WAV file's stdio
+    // buffer. Call only once nothing is enqueueing any more. False when the
+    // wait timed out or the flush failed. Changes nothing the writer does.
+    bool waitUntilWritten(unsigned int timeoutMs);
 
 #if defined(FLUTTER_SOLOUD_CAPTURE_TESTING)
     bool startForTesting(FILE *file, unsigned int channels,

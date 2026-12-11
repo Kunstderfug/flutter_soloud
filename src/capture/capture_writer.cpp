@@ -203,6 +203,36 @@ bool CaptureWriter::writeFrames(const float *samples, ma_uint32 frameCount)
     return true;
 }
 
+bool CaptureWriter::waitUntilWritten(unsigned int timeoutMs)
+{
+    if (mFile == nullptr)
+        return false;
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(timeoutMs);
+    while (true)
+    {
+        bool pendingSilence;
+        {
+            std::lock_guard<std::mutex> lock(mOverflowMutex);
+            pendingSilence = mDropUntilSilenceDrained;
+        }
+        // mReadSample moves only after writeFrames() returns, so equal
+        // indexes mean the last queued frames are in the file. The writer
+        // thread then finds nothing to write and does not touch the file.
+        const bool queued = mReadSample.load(std::memory_order_acquire) !=
+                            mWriteSample.load(std::memory_order_acquire);
+        if (!queued && !pendingSilence)
+            break;
+        // Without a writer thread (tests, or after stop) nothing drains.
+        if (!mThread.joinable() ||
+            std::chrono::steady_clock::now() >= deadline)
+            return false;
+        mCondition.notify_one();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return fflush(mFile) == 0 && !mFailed.load();
+}
+
 CaptureWriterStats CaptureWriter::stats() const
 {
     return {

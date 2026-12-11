@@ -237,4 +237,16 @@ mixin _FlutterSoLoudWebFork on FlutterSoLoud {
   getCaptureLevelSnapshot() {
     return (error: PlayerErrors.notImplemented, result: null);
   }
+
+  @override
+  ({CaptureControlResult result, SoLoudCapturePauseResult? info})
+  pauseCapture() {
+    return (result: CaptureControlResult.notImplemented, info: null);
+  }
+
+  @override
+  ({CaptureControlResult result, SoLoudCaptureResumeResult? info})
+  resumeCapture() {
+    return (result: CaptureControlResult.notImplemented, info: null);
+  }
 }

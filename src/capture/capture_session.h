@@ -42,6 +42,8 @@ public:
     bool isRecording() const;
     PlayerErrors clockSnapshot(CaptureClockInfo *info) const;
     PlayerErrors levelSnapshot(CaptureLevelInfo *info);
+    CaptureControlResult pause(CapturePauseInfo *info);
+    CaptureControlResult resume(CaptureResumeInfo *info);
 
 private:
     static void dataCallback(ma_device *device, void *output,
@@ -75,4 +77,16 @@ private:
     std::atomic<float> mCurrentRms{0.0f};
     std::atomic<float> mPeakSinceLastRead{0.0f};
     std::atomic<float> mHeldPeak{0.0f};
+
+    // Pause and resume. While mPaused is set the input callback keeps
+    // nothing. mCallbacksInFlight lets pause() wait out a callback that
+    // started before the flag was set.
+    std::atomic<bool> mPaused{false};
+    std::atomic<int> mCallbacksInFlight{0};
+    std::atomic<bool> mAwaitingResumeInput{false};
+    std::atomic<uint64_t> mResumeFirstInputHostTimeNanos{0};
+    uint64_t mPauseHostTimeNanos = 0;
+    uint64_t mResumeHostTimeNanos = 0;
+    uint64_t mFinishedPausesNanos = 0;
+    unsigned int mPauseCount = 0;
 };

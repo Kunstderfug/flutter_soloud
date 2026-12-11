@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_soloud/flutter_soloud.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -99,6 +101,104 @@ void main() {
       expect(level.peakSinceLastRead, 0.75);
       expect(level.heldPeak, 0.9);
       expect(level.frameCount, 9600);
+    });
+
+    test('clock estimates leave paused time out', () {
+      const paused = SoLoudCaptureClockSnapshot(
+        hostTimeNanos: 1_750_000_000,
+        sessionStartHostTimeNanos: 1_000_000_000,
+        sampleRate: 48000,
+        inputDeviceFrame: 12000,
+        paused: true,
+        pausedNanos: 500_000_000,
+        pauseCount: 1,
+        lastPauseHostTimeNanos: 1_250_000_000,
+      );
+      expect(paused.sessionElapsedNanos, 750_000_000);
+      expect(paused.estimatedFrame, 12000);
+
+      const oddClock = SoLoudCaptureClockSnapshot(
+        hostTimeNanos: 1_100_000_000,
+        sessionStartHostTimeNanos: 1_000_000_000,
+        sampleRate: 48000,
+        inputDeviceFrame: 0,
+        pausedNanos: 200_000_000,
+      );
+      expect(oddClock.estimatedFrame, 0);
+
+      const neverPaused = SoLoudCaptureClockSnapshot(
+        hostTimeNanos: 2_000_000_000,
+        sessionStartHostTimeNanos: 1_000_000_000,
+        sampleRate: 48000,
+        inputDeviceFrame: 48000,
+      );
+      expect(neverPaused.paused, isFalse);
+      expect(neverPaused.pausedNanos, 0);
+      expect(neverPaused.pauseCount, 0);
+      expect(neverPaused.estimatedFrame, 48000);
+    });
+
+    test('pause results give the take length', () {
+      const pause = SoLoudCapturePauseResult(
+        pauseHostTimeNanos: 5,
+        takeFrameCount: 96000,
+        fileFrameCount: 96000,
+        mirrorFrameCount: 96000,
+        writerOverflowFrames: 0,
+        writerSilenceFrames: 0,
+        writerFailed: false,
+        flushed: true,
+        inputDeviceStopped: true,
+      );
+      expect(pause.takeDuration(48000), const Duration(seconds: 2));
+    });
+  });
+
+  group('CaptureControlResult', () {
+    test('matches the C enum in src/enums.h', () {
+      final header = File('src/enums.h').readAsStringSync();
+      final body = RegExp(
+        r'typedef enum CaptureControlResult\s*\{(.*?)\}',
+        dotAll: true,
+      ).firstMatch(header)!.group(1)!;
+      final c = [
+        for (final m in RegExp(
+          r'captureControl(\w+)\s*=\s*(\d+)',
+        ).allMatches(body.replaceAll(RegExp('//.*'), '')))
+          (
+            m.group(1)![0].toLowerCase() + m.group(1)!.substring(1),
+            int.parse(m.group(2)!),
+          ),
+      ];
+      expect([
+        for (final r in CaptureControlResult.values) (r.name, r.value),
+      ], c);
+    });
+
+    test('maps every native value and rejects unknown ones', () {
+      for (final result in CaptureControlResult.values) {
+        expect(CaptureControlResult.fromValue(result.value), same(result));
+      }
+      expect(
+        () =>
+            CaptureControlResult.fromValue(CaptureControlResult.values.length),
+        throwsArgumentError,
+      );
+    });
+
+    test('control exceptions say why nothing happened', () {
+      for (final result in CaptureControlResult.values) {
+        final e = SoLoudCaptureControlException(result);
+        expect(e, isA<SoLoudException>());
+        expect(e.result, result);
+        expect(e.description, isNotEmpty);
+      }
+      expect(
+        const SoLoudCaptureControlException(
+          CaptureControlResult.alreadyPaused,
+        ).description,
+        contains('already paused'),
+      );
     });
   });
 }

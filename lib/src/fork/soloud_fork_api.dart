@@ -194,6 +194,37 @@ mixin _SoLoudForkApi {
     return ret.result!;
   }
 
+  SoLoudCapturePauseResult _forkPauseCapture() {
+    final ret = _soloud._controller.soLoudFFI.pauseCapture();
+    return _captureControlInfo(ret.result, ret.info, 'pauseCapture()');
+  }
+
+  SoLoudCaptureResumeResult _forkResumeCapture() {
+    final ret = _soloud._controller.soLoudFFI.resumeCapture();
+    return _captureControlInfo(ret.result, ret.info, 'resumeCapture()');
+  }
+
+  /// Returns [info] on [CaptureControlResult.ok]; otherwise throws the
+  /// exception the other capture calls throw for the same cause, or
+  /// [SoLoudCaptureControlException] for a wrong state or a device failure.
+  T _captureControlInfo<T>(CaptureControlResult result, T? info, String from) {
+    if (result == CaptureControlResult.ok && info != null) {
+      return info;
+    }
+    SoLoud._log.severe(() => '$from: $result');
+    throw switch (result) {
+      CaptureControlResult.backendNotInitialized =>
+        SoLoudCppException.fromPlayerError(PlayerErrors.backendNotInited),
+      CaptureControlResult.nullPointer => SoLoudCppException.fromPlayerError(
+        PlayerErrors.nullPointer,
+      ),
+      CaptureControlResult.notImplemented => SoLoudCppException.fromPlayerError(
+        PlayerErrors.notImplemented,
+      ),
+      _ => SoLoudCaptureControlException(result),
+    };
+  }
+
   VoiceGroupStartResult _forkScheduleVoiceGroupStartAt(
     SoundHandle voiceGroupHandle,
     SoundHandle requiredMain,

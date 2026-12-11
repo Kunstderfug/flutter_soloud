@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 
 // fork: MSVC deprecates the POSIX strdup name (C4996, an error under /WX).
 // _strdup also allocates with malloc(), so callers still free() the result.
@@ -172,8 +173,23 @@ void CaptureSession::dataCallback(ma_device *device, void *output,
 
 void CaptureSession::handleFrames(const void *input, ma_uint32 frameCount)
 {
+    // Pause: counted before mPaused is read, so pause() either sees this
+    // callback in flight or the callback sees the flag.
+    struct InFlight
+    {
+        std::atomic<int> &count;
+        explicit InFlight(std::atomic<int> &c) : count(c) { count.fetch_add(1); }
+        ~InFlight() { count.fetch_sub(1); }
+    } inFlight(mCallbacksInFlight);
+    if (mPaused.load())
+        return;
     if (!mRecording || mFile == nullptr || input == nullptr || frameCount == 0)
         return;
+    if (mAwaitingResumeInput.load(std::memory_order_relaxed))
+    {
+        mResumeFirstInputHostTimeNanos.store(nowHostTimeNanos());
+        mAwaitingResumeInput.store(false);
+    }
     uint64_t expected = 0;
     const uint64_t currentFrame = mFrameCount.load();
     if (mFirstInputHostTimeNanos.compare_exchange_strong(
@@ -443,6 +459,18 @@ PlayerErrors CaptureSession::clockSnapshot(CaptureClockInfo *info) const
     info->sessionStartHostTimeNanos = mSessionStartHostTimeNanos;
     info->sampleRate = mSampleRate;
     info->inputDeviceFrame = mFrameCount.load();
+    const bool paused = mPaused.load();
+    info->paused = paused;
+    info->pausedNanos =
+        mFinishedPausesNanos +
+        (paused && info->hostTimeNanos > mPauseHostTimeNanos
+             ? info->hostTimeNanos - mPauseHostTimeNanos
+             : 0);
+    info->pauseCount = mPauseCount;
+    info->lastPauseHostTimeNanos = mPauseHostTimeNanos;
+    info->lastResumeHostTimeNanos = mResumeHostTimeNanos;
+    info->lastResumeFirstInputHostTimeNanos =
+        mResumeFirstInputHostTimeNanos.load();
     return noError;
 }
 
@@ -458,6 +486,93 @@ PlayerErrors CaptureSession::levelSnapshot(CaptureLevelInfo *info)
     info->heldPeak = mHeldPeak.load();
     info->frameCount = mFrameCount.load();
     return noError;
+}
+
+CaptureControlResult CaptureSession::pause(CapturePauseInfo *info)
+{
+    if (!mPlayer.mInited)
+        return captureControlBackendNotInitialized;
+    if (info == nullptr)
+        return captureControlNullPointer;
+    if (!mRecording || !mDeviceInitialized || mFile == nullptr)
+        return captureControlNotRecording;
+    if (mPaused.load())
+        return captureControlAlreadyPaused;
+
+    // From here on no input is kept. Wait out a callback that read the flag
+    // before it was set; callbacks are short and never wait on this thread.
+    const uint64_t pauseTime = nowHostTimeNanos();
+    mPaused.store(true);
+    while (mCallbacksInFlight.load() != 0)
+        std::this_thread::yield();
+    mAwaitingResumeInput.store(false);
+
+    // Release the microphone. This stops only the capture device, never the
+    // engine's playback device; it returns once the last callback is done.
+    // If it fails, the device keeps running and its input is dropped.
+    const bool deviceStopped = ma_device_stop(&mDevice) == MA_SUCCESS;
+
+    // Paused input has no level.
+    mCurrentPeak.store(0.0f);
+    mCurrentRms.store(0.0f);
+    mPeakSinceLastRead.store(0.0f);
+
+    // Nothing enqueues now, so the queue can be written out and flushed. The
+    // WAV header keeps its sizes until stop, as while recording.
+    const bool flushed = mWriter.waitUntilWritten(2000);
+    const CaptureWriterStats writerStats = mWriter.stats();
+
+    mPauseHostTimeNanos = pauseTime;
+    ++mPauseCount;
+
+    info->pauseHostTimeNanos = pauseTime;
+    info->takeFrameCount = mFrameCount.load();
+    info->fileFrameCount = writerStats.frameCount;
+    info->mirrorFrameCount = mMirror.frameCount();
+    info->writerOverflowFrames = writerStats.overflowFrames;
+    info->writerSilenceFrames = writerStats.silenceFrames;
+    info->writerFailed = writerStats.failed;
+    info->flushed = flushed;
+    info->inputDeviceStopped = deviceStopped;
+    return captureControlOk;
+}
+
+CaptureControlResult CaptureSession::resume(CaptureResumeInfo *info)
+{
+    if (!mPlayer.mInited)
+        return captureControlBackendNotInitialized;
+    if (info == nullptr)
+        return captureControlNullPointer;
+    if (!mRecording || !mDeviceInitialized || mFile == nullptr)
+        return captureControlNotRecording;
+    if (!mPaused.load())
+        return captureControlNotPaused;
+
+    const uint64_t resumeTime = nowHostTimeNanos();
+    mResumeFirstInputHostTimeNanos.store(0);
+    mAwaitingResumeInput.store(true);
+    mPaused.store(false);
+    // Usually stopped at pause; it may also still run (stopping failed) or
+    // have been stopped by the system meanwhile (an iOS interruption).
+    bool deviceStarted = false;
+    if (!ma_device_is_started(&mDevice))
+    {
+        if (ma_device_start(&mDevice) != MA_SUCCESS)
+        {
+            mPaused.store(true);
+            mAwaitingResumeInput.store(false);
+            return captureControlDeviceFailed;
+        }
+        deviceStarted = true;
+    }
+
+    mFinishedPausesNanos += resumeTime - mPauseHostTimeNanos;
+    mResumeHostTimeNanos = resumeTime;
+    info->resumeHostTimeNanos = resumeTime;
+    info->resumeFrameIndex = mFrameCount.load();
+    info->pausedNanos = mFinishedPausesNanos;
+    info->inputDeviceStarted = deviceStarted;
+    return captureControlOk;
 }
 
 void CaptureSession::reset()
@@ -480,6 +595,13 @@ void CaptureSession::reset()
     mCurrentRms.store(0.0f);
     mPeakSinceLastRead.store(0.0f);
     mHeldPeak.store(0.0f);
+    mPaused.store(false);
+    mAwaitingResumeInput.store(false);
+    mResumeFirstInputHostTimeNanos.store(0);
+    mPauseHostTimeNanos = 0;
+    mResumeHostTimeNanos = 0;
+    mFinishedPausesNanos = 0;
+    mPauseCount = 0;
     mMirror.reset();
 }
 
@@ -540,4 +662,14 @@ PlayerErrors Player::getCaptureClockSnapshot(CaptureClockInfo *info) const
 PlayerErrors Player::getCaptureLevelSnapshot(CaptureLevelInfo *info)
 {
     return mCaptureSession->levelSnapshot(info);
+}
+
+CaptureControlResult Player::pauseCapture(CapturePauseInfo *info)
+{
+    return mCaptureSession->pause(info);
+}
+
+CaptureControlResult Player::resumeCapture(CaptureResumeInfo *info)
+{
+    return mCaptureSession->resume(info);
 }

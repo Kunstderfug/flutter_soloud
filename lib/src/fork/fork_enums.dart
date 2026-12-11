@@ -53,6 +53,54 @@ enum VoiceGroupStartResult {
   };
 }
 
+/// Result of `SoLoud.pauseCapture` and `SoLoud.resumeCapture`.
+///
+/// WARNING: Keep these in sync with `CaptureControlResult` in `src/enums.h`.
+enum CaptureControlResult {
+  /// Done.
+  ok(0),
+
+  /// The audio engine is not initialized.
+  backendNotInitialized(1),
+
+  /// A required output pointer was null (a bindings bug).
+  nullPointer(2),
+
+  /// No capture session is recording.
+  notRecording(3),
+
+  /// The session is already paused.
+  alreadyPaused(4),
+
+  /// The session is not paused.
+  notPaused(5),
+
+  /// The input device would not start again. The session stays paused with
+  /// its files open: resume can be tried again, or the take stopped.
+  deviceFailed(6),
+
+  /// This platform has no native capture (web).
+  notImplemented(7);
+
+  const CaptureControlResult(this.value);
+
+  /// The integer returned by the native API.
+  final int value;
+
+  /// Maps a native integer result to its public Dart value.
+  static CaptureControlResult fromValue(int value) => switch (value) {
+    0 => ok,
+    1 => backendNotInitialized,
+    2 => nullPointer,
+    3 => notRecording,
+    4 => alreadyPaused,
+    5 => notPaused,
+    6 => deviceFailed,
+    7 => notImplemented,
+    _ => throw ArgumentError('Unknown value for CaptureControlResult: $value'),
+  };
+}
+
 /// Doubles of filter state one loaded-source loudness step carries: two
 /// channels of two biquads (`kLoadedSourceLoudnessStateSize` in
 /// src/fork/loaded_source_loudness.h).

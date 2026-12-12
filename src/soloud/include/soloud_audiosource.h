@@ -238,6 +238,15 @@ namespace SoLoud
 		long long mLoopStartFrame;
 		// When looping, wrap before this exact frame offset. -1 means use mLoopEndPoint.
 		long long mLoopEndFrame;
+		// ###### flutter_soloud local patch (loop gap) ######
+		// When looping, seconds of silence between the loop end and the loop
+		// start. Zero wraps at once.
+		time mLoopGap;
+		// Silent source frames the running gap still has to read; 0 means the
+		// gap is over and the next read wraps. -1 when no gap is running.
+		long long mLoopGapFramesLeft;
+		// Silent source frames the running gap has read so far.
+		long long mLoopGapFramesRead;
 		// Number of source frames decoded since the last seek.
 		uint64_t mSourceSamplePosition;
 

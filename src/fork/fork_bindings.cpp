@@ -390,6 +390,27 @@ extern "C"
     }
   }
 
+#ifndef __EMSCRIPTEN__
+  FFI_PLUGIN_EXPORT enum PlayerErrors setLoopGap(unsigned int handle,
+                                                 double seconds)
+  {
+    if (!gPlayer || !gPlayer->isInited())
+      return backendNotInited;
+    try
+    {
+      return gPlayer->setLoopGap(handle, seconds);
+    }
+    catch (const std::bad_alloc &)
+    {
+      return outOfMemory;
+    }
+    catch (...)
+    {
+      return unknownError;
+    }
+  }
+#endif // __EMSCRIPTEN__
+
   /////////////////////////////////////////
   /// Loaded-source loudness
   /////////////////////////////////////////

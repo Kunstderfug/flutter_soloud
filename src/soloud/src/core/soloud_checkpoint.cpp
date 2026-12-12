@@ -563,6 +563,10 @@ namespace SoLoud
 		cv.mLoopEndPoint = v->mLoopEndPoint;
 		cv.mLoopStartFrame = v->mLoopStartFrame;
 		cv.mLoopEndFrame = v->mLoopEndFrame;
+		// ###### flutter_soloud local patch (loop gap) ######
+		cv.mLoopGap = v->mLoopGap;
+		cv.mLoopGapFramesLeft = v->mLoopGapFramesLeft;
+		cv.mLoopGapFramesRead = v->mLoopGapFramesRead;
 		cv.mSourceSamplePosition = v->mSourceSamplePosition;
 
 		// Resample ping-pong pointers become pool block indices.
@@ -706,6 +710,10 @@ namespace SoLoud
 		v->mLoopEndPoint = cv.mLoopEndPoint;
 		v->mLoopStartFrame = cv.mLoopStartFrame;
 		v->mLoopEndFrame = cv.mLoopEndFrame;
+		// ###### flutter_soloud local patch (loop gap) ######
+		v->mLoopGap = cv.mLoopGap;
+		v->mLoopGapFramesLeft = cv.mLoopGapFramesLeft;
+		v->mLoopGapFramesRead = cv.mLoopGapFramesRead;
 		v->mSourceSamplePosition = cv.mSourceSamplePosition;
 		// mBaseSamplerate is immutable; mFilter pointers are instance
 		// identity.

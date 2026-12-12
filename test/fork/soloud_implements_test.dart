@@ -70,6 +70,7 @@ void main() {
       soloud.captureLevelSnapshot,
       soloud.getPlaybackAnchors,
       soloud.seekPrecise,
+      soloud.setLoopGap,
       soloud.measureLoadedSourceLoudness,
       soloud.loadedSourceLoudnessValidity,
     ];

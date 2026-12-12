@@ -549,6 +549,12 @@ namespace SoLoud
 		// Live playback applies the change at the next source refill; the getter
 		// reflects it immediately.
 		void setLoopEndPoint(handle aVoiceHandle, time aLoopEndPoint);
+		// ###### flutter_soloud local patch (loop gap) ######
+		// Set the silence between the loop end and the loop start, in seconds,
+		// clamped to 0..5 (NaN is 0). Zero, the default, wraps at once. A new
+		// value applies from the next gap; zero also ends a running one at the
+		// next source refill. seek and setLooping(false) end it too.
+		void setLoopGap(handle aVoiceHandle, time aLoopGap);
 		// Set voice's loop state
 		void setLooping(handle aVoiceHandle, bool aLooping);
 		// Set whether sound should auto-stop when it ends

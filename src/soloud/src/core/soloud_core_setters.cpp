@@ -23,6 +23,7 @@ freely, subject to the following restrictions:
 */
 
 #include "soloud_internal.h"
+#include "soloud_fork_playback.h" // fork: loop gap
 
 // Setters - set various bits of SoLoud state
 
@@ -292,6 +293,21 @@ namespace SoLoud
 		FOR_ALL_VOICES_POST
 	}
 
+	// ###### flutter_soloud local patch (loop gap) ######
+	void Soloud::setLoopGap(handle aVoiceHandle, time aLoopGap)
+	{
+		const time gap = !(aLoopGap > 0) ? 0
+			: aLoopGap > fork_playback::MAX_LOOP_GAP ? fork_playback::MAX_LOOP_GAP
+			: aLoopGap;
+		FOR_ALL_VOICES_PRE
+			mVoice[ch]->mLoopGap = gap;
+			// No gap any more: a running one is over, the next read wraps.
+			if (gap == 0 && mVoice[ch]->mLoopGapFramesLeft > 0)
+				mVoice[ch]->mLoopGapFramesLeft = 0;
+			voiceStateChanged_internal(ch);
+		FOR_ALL_VOICES_POST
+	}
+
 	void Soloud::setLooping(handle aVoiceHandle, bool aLooping)
 	{
 		FOR_ALL_VOICES_PRE
@@ -302,6 +318,7 @@ namespace SoLoud
 			else
 			{
 				mVoice[ch]->mFlags &= ~AudioSourceInstance::LOOPING;
+				fork_playback::cancelLoopGap(mVoice[ch]); // fork: loop gap
 			}
 			// ###### flutter_soloud local patch (retroactive re-mix) ######
 			voiceStateChanged_internal(ch);

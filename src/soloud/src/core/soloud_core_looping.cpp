@@ -41,8 +41,41 @@ namespace SoLoud
 			const uint64_t loopEndFrame = loop.end;
 			const bool boundedLoop = loop.bounded;
 
+			// fork: the silence between two loops. Once started it runs to its
+			// end, whatever the loop region becomes, and then wraps.
+			if (aVoice->mLoopGapFramesLeft >= 0)
+			{
+				if (!looping)
+				{
+					fork_playback::cancelLoopGap(aVoice);
+					continue;
+				}
+				if (aVoice->mLoopGapFramesLeft > 0)
+				{
+					readCount += fork_playback::readLoopGap(aVoice, aBuffer,
+						readCount, aSamplesToRead - readCount, aBufferSize);
+					continue;
+				}
+				if (aVoice->seek(fork_playback::wrapSeekTime(aVoice, loopStartFrame),
+					mScratch.mData, mScratchSize) != SO_NO_ERROR)
+				{
+					break;
+				}
+				fork_playback::syncSourceCursor(aVoice, loopStartFrame);
+				fork_playback::endLoopGap(aVoice);
+				if (boundedLoop && aVoice->mSourceSamplePosition >= loopEndFrame)
+				{
+					break;
+				}
+				aVoice->mLoopCount++;
+				restartedWithoutProgress = true;
+				continue;
+			}
+
 			if (boundedLoop && aVoice->mSourceSamplePosition >= loopEndFrame)
 			{
+				if (fork_playback::startLoopGap(aVoice)) // fork: silence first
+					continue;
 				const double seekTime = fork_playback::wrapSeekTime(aVoice, loopStartFrame); // fork: exact frame
 				if (aVoice->seek(seekTime, mScratch.mData,
 					mScratchSize) != SO_NO_ERROR)
@@ -86,6 +119,8 @@ namespace SoLoud
 
 			if (!looping || (decoded == 0 && restartedWithoutProgress))
 				break;
+			if (fork_playback::startLoopGap(aVoice)) // fork: silence first
+				continue;
 
 			const double seekTime = fork_playback::wrapSeekTime(aVoice, loopStartFrame); // fork: exact frame
 			if (aVoice->seek(seekTime, mScratch.mData,

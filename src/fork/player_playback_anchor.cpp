@@ -1,7 +1,8 @@
 // Player::getPlaybackAnchors and Player::seekPrecise, the fork's exact
-// played-position reading. Kept out of the upstream src/player.cpp; declared
-// in player_fork_methods.inc. The engine side is
-// src/soloud/src/core/soloud_core_playback_anchor.cpp.
+// played-position reading, and Player::setLoopGap. Kept out of the upstream
+// src/player.cpp; declared in player_fork_methods.inc. The engine side is
+// src/soloud/src/core/soloud_core_playback_anchor.cpp and, for the gap,
+// soloud_core_looping.cpp and soloud_fork_playback.h.
 #include "../player.h"
 
 #include <cmath>
@@ -90,4 +91,15 @@ PlayerErrors Player::seekPrecise(SoLoud::handle handle, double seconds)
     default:
         return unknownError;
     }
+}
+
+PlayerErrors Player::setLoopGap(SoLoud::handle handle, double seconds)
+{
+    if (!mInited.load(std::memory_order_acquire))
+        return backendNotInited;
+    if (!std::isfinite(seconds))
+        return invalidParameter;
+    // Clamps, and skips voices that have ended, as the other loop setters do.
+    soloud.setLoopGap(handle, seconds);
+    return noError;
 }

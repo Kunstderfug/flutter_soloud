@@ -251,6 +251,26 @@ mixin _SoLoudForkApi {
     }
   }
 
+  void _forkSetLoopGap(SoundHandle handle, Duration gap) {
+    if (!_soloud.isInitialized) {
+      throw const SoLoudNotInitializedException();
+    }
+    final error = _soloud._controller.soLoudFFI.setLoopGap(
+      handle,
+      gap < Duration.zero
+          ? Duration.zero
+          : gap > _maxLoopGap
+          ? _maxLoopGap
+          : gap,
+    );
+    _soloud._logPlayerError(error, from: 'setLoopGap() result');
+    if (error != PlayerErrors.noError) {
+      throw SoLoudCppException.fromPlayerError(error);
+    }
+  }
+
+  static const _maxLoopGap = Duration(seconds: 5);
+
   Future<LoadedSourceLoudness> _forkMeasureLoadedSourceLoudness(
     AudioSource source, {
     required bool Function()? isCancelled,

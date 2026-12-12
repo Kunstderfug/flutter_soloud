@@ -474,6 +474,12 @@ mixin _FlutterSoLoudFfiFork on FlutterSoLoud {
   }
 
   @override
+  PlayerErrors setLoopGap(SoundHandle handle, Duration gap) {
+    final error = native.setLoopGap(handle.id, gap.inMicroseconds / 1e6);
+    return PlayerErrors.values[error.value];
+  }
+
+  @override
   ({
     LoadedSourceLoudnessStatus status,
     int serialHi,

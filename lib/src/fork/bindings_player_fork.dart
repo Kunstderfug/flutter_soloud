@@ -37,6 +37,11 @@ mixin _FlutterSoLoudForkApi {
   @mustBeOverridden
   PlayerErrors seekPrecise(SoundHandle handle, double seconds);
 
+  /// Silence between the loop end and the loop start of [handle], a voice or
+  /// a voice group, clamped to 0..5 s. The web does nothing.
+  @mustBeOverridden
+  PlayerErrors setLoopGap(SoundHandle handle, Duration gap);
+
   /// The identity and shape of the complete float PCM [soundHash] keeps in
   /// memory: a Wav's data, or a complete PRESERVED float buffer stream.
   ///

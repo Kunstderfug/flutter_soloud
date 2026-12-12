@@ -3418,6 +3418,19 @@ PlayerErrors setLinuxAudioBackend(int backend) {
 @ffi.Native<ffi.Void Function(ffi.UnsignedInt, ffi.Double)>()
 external void setLoopEndPoint(int handle, double time);
 
+/// Sets the silence a looping voice, or every voice of a group, plays
+/// between its loop end and its loop start. [seconds] is clamped to 0..5; 0
+/// wraps at once. NaN or infinity is invalidParameter. A handle that is no
+/// longer valid is ignored.
+@ffi.Native<ffi.UnsignedInt Function(ffi.UnsignedInt, ffi.Double)>(
+  symbol: 'setLoopGap',
+)
+external int _setLoopGap(int handle, double seconds);
+
+PlayerErrors setLoopGap(int handle, double seconds) {
+  return PlayerErrors.fromValue(_setLoopGap(handle, seconds));
+}
+
 /// Set sound loop point value.
 ///
 /// [handle]

@@ -190,6 +190,10 @@ namespace SoLoud
 		time mLoopEndPoint;
 		long long mLoopStartFrame;
 		long long mLoopEndFrame;
+		// ###### flutter_soloud local patch (loop gap) ######
+		time mLoopGap;
+		long long mLoopGapFramesLeft;
+		long long mLoopGapFramesRead;
 		uint64_t mSourceSamplePosition;
 		// Resample pool block indices mResampleData[0..1] pointed to, -1 for
 		// NULL. The ping-pong order is significant: [0] holds the current

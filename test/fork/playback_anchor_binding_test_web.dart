@@ -84,4 +84,16 @@ void registerPlaybackAnchorBindingTests() {
       }
     ''');
   });
+
+  test('web setLoopGap does nothing and reports no error', () {
+    // No engine function is called: an empty module would throw.
+    jsEval('globalThis.Module_soloud = {};');
+    expect(
+      FlutterSoLoudWeb().setLoopGap(
+        const SoundHandle(17),
+        const Duration(seconds: 2),
+      ),
+      PlayerErrors.noError,
+    );
+  });
 }

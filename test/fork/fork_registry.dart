@@ -20,6 +20,8 @@ forkBeforeInitCalls = {
   // Playback anchors.
   'getPlaybackAnchors': (s, _, h) => s.getPlaybackAnchors([h]),
   'seekPrecise': (s, _, h) => s.seekPrecise(h, 1),
+  // Loop gap.
+  'setLoopGap': (s, _, h) => s.setLoopGap(h, const Duration(seconds: 1)),
 };
 
 /// Fork members of SoLoud that do not throw before init, with the reason.

@@ -592,6 +592,7 @@ namespace SoLoud
 				!(samplePosition > 0) ? 0
 				: samplePosition >= 18446744073709549568.0 ? UINT64_MAX
 				: (uint64_t)samplePosition);
+			fork_playback::endLoopGap(mVoice[ch]); // fork: loop gap
 		}
 		// ###### flutter_soloud local patch (retroactive re-mix) ######
 		// A rollback restores the source position from before the seek.

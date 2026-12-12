@@ -1,6 +1,6 @@
 ---
 name: flutter-soloud-playback
-version: 5
+version: 6
 description: Teaches everyday playback control in the flutter_soloud package — play()/playSource, pause/stop/seek, looping regions, play speed, per-play pitch/volume variation, voice limit and protection, and voice groups. Use when the user asks to play a sound or sound effect, play the same sound many times (gunshots, footsteps, hits, UI clicks), loop music or an engine hum, pause/resume/stop playback or build a pause menu, seek or show position, loop a region of a track, change playback speed, or manage concurrent voices with flutter_soloud. For repeated sounds on a regular cadence, the lowest latency on a tap, or sample-accurate timing (playClocked, playScheduled), see flutter-soloud-scheduling.
 ---
 
@@ -160,6 +160,17 @@ Duration? end = SoLoud.instance.getLoopEndPoint(h);
 ```
 
 Live `setLoopPoint`/`setLoopEndPoint` changes are reflected in the getters immediately but only apply to playback at the next source refill — up to ~512 already-decoded frames plus backend latency still use the old region. Pass the bounds to `play()` when they must hold from sample one.
+
+`setLoopGap` puts silence between two loops, 0 to 5 s (clamped), for a voice or a voice group:
+
+```dart
+SoLoud.instance.setLoopGap(h, const Duration(seconds: 2)); // Duration.zero (default) = no gap
+```
+
+- The gap is real time at any play speed. A change applies from the next gap; `Duration.zero` also ends a running one. Set it while the voice is paused for it to hold from the first loop.
+- Pausing holds the gap; `seek` and `setLooping(h, false)` drop it. `getPosition` runs on past the loop end during the gap, so clamp it to the loop end to show a playhead.
+- `getPlaybackAnchors` reports `inexact` in the gap. An anchor read before it is exact only up to the loop end: don't wrap a projection across it.
+- On the web it does nothing: loops have no gap.
 
 ### Playback speed
 

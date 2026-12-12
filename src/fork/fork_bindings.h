@@ -183,6 +183,17 @@ extern "C"
   FFI_PLUGIN_EXPORT enum PlayerErrors seekPrecise(unsigned int handle,
                                                   double seconds);
 
+#ifndef __EMSCRIPTEN__
+  // Loop gap: silence between two loops.
+
+  /// Sets the silence a looping voice, or every voice of a group, plays
+  /// between its loop end and its loop start. [seconds] is clamped to 0..5; 0
+  /// wraps at once. NaN or infinity is invalidParameter. A handle that is no
+  /// longer valid is ignored.
+  FFI_PLUGIN_EXPORT enum PlayerErrors setLoopGap(unsigned int handle,
+                                                 double seconds);
+#endif // __EMSCRIPTEN__
+
   // Loaded-source loudness (src/fork/loaded_source_loudness.cpp).
 
   /// Describes the float PCM sound [soundHash] keeps in memory, for

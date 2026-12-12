@@ -71,6 +71,7 @@ void main() {
       soloud.captureInputLatency,
       soloud.getPlaybackAnchors,
       soloud.seekPrecise,
+      soloud.setLoopGap,
       soloud.measureLoadedSourceLoudness,
       soloud.loadedSourceLoudnessValidity,
     ];

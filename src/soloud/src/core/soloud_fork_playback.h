@@ -35,6 +35,7 @@ freely, subject to the following restrictions:
 
 #include <math.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "soloud.h"
 
@@ -115,6 +116,76 @@ namespace SoLoud
 			uint64_t frame, length;
 			aVoice->mSourceSamplePosition =
 				aVoice->fork_getSourceCursor(frame, length) ? frame : aFallback;
+		}
+
+		// Longest loop gap, in seconds.
+		static const double MAX_LOOP_GAP = 5.0;
+
+		// Source frames of a gap that starts now. A voice consumes mSamplerate
+		// frames per second, its play speed included, so the gap lasts its real
+		// time at any speed.
+		static inline long long loopGapFrames(const AudioSourceInstance *aVoice)
+		{
+			const double frames = aVoice->mLoopGap * (double)aVoice->mSamplerate;
+			// Written so a NaN is caught too.
+			if (!(frames >= 0.5) || !(frames < 9e15))
+				return 0;
+			return (long long)floor(frames + 0.5);
+		}
+
+		// Whether a gap runs or the next read starts one, given that the read
+		// cursor is at the loop end or not.
+		static inline bool loopGapAhead(const AudioSourceInstance *aVoice, bool aAtLoopEnd)
+		{
+			if (aVoice->mLoopGapFramesLeft >= 0)
+				return aVoice->mLoopGapFramesLeft > 0;
+			return aAtLoopEnd && loopGapFrames(aVoice) > 0;
+		}
+
+		// At the loop end: starts the gap. False when there is none.
+		static inline bool startLoopGap(AudioSourceInstance *aVoice)
+		{
+			if (!(aVoice->mLoopGap > 0))
+				return false;
+			const long long frames = loopGapFrames(aVoice);
+			if (frames <= 0)
+				return false;
+			aVoice->mLoopGapFramesLeft = frames;
+			aVoice->mLoopGapFramesRead = 0;
+			return true;
+		}
+
+		static inline void endLoopGap(AudioSourceInstance *aVoice)
+		{
+			aVoice->mLoopGapFramesLeft = -1;
+			aVoice->mLoopGapFramesRead = 0;
+		}
+
+		// Drops a running gap of a voice that stops looping and goes on past
+		// the loop end: the position, which ran on through the silence, goes
+		// back by it, so it names the frame that is heard again.
+		static inline void cancelLoopGap(AudioSourceInstance *aVoice)
+		{
+			if (aVoice->mLoopGapFramesLeft >= 0 && aVoice->mBaseSamplerate > 0)
+			{
+				aVoice->mStreamPosition -= (double)aVoice->mLoopGapFramesRead / aVoice->mBaseSamplerate;
+				if (aVoice->mStreamPosition < 0)
+					aVoice->mStreamPosition = 0;
+			}
+			endLoopGap(aVoice);
+		}
+
+		// Reads the running gap: zeroes up to aFrames frames of every channel
+		// from aOffset of a planar buffer and returns how many.
+		static inline unsigned int readLoopGap(AudioSourceInstance *aVoice, float *aBuffer, unsigned int aOffset, unsigned int aFrames, unsigned int aBufferSize)
+		{
+			if (aVoice->mLoopGapFramesLeft < (long long)aFrames)
+				aFrames = (unsigned int)aVoice->mLoopGapFramesLeft;
+			for (unsigned int c = 0; c < aVoice->mChannels; c++)
+				memset(aBuffer + (size_t)c * aBufferSize + aOffset, 0, aFrames * sizeof(float));
+			aVoice->mLoopGapFramesLeft -= aFrames;
+			aVoice->mLoopGapFramesRead += aFrames;
+			return aFrames;
 		}
 
 		// What the next mix will do with the active-voice list, read once per

@@ -89,6 +89,10 @@ namespace SoLoud
 		mLoopEndPoint = 0;
 		mLoopStartFrame = -1;
 		mLoopEndFrame = -1;
+		// ###### flutter_soloud local patch (loop gap) ######
+		mLoopGap = 0;
+		mLoopGapFramesLeft = -1;
+		mLoopGapFramesRead = 0;
 		mSourceSamplePosition = 0;
 		for (i = 0; i < FILTERS_PER_STREAM; i++)
 		{

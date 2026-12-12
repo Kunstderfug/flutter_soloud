@@ -1,7 +1,8 @@
 // fork: the web side of GPhil's additions to the bindings. Capture, the
 // domain idle stop and playback anchors are not available on the web; atomic
 // voice-group start and the loaded-source loudness measurement call the WASM
-// exports, and seekPrecise calls seek. See FORK_MAINTENANCE.md.
+// exports, seekPrecise calls seek, and setLoopGap does nothing. See
+// FORK_MAINTENANCE.md.
 part of '../bindings/bindings_player_web.dart';
 
 /// The fork's overrides of [FlutterSoLoud] for the web.
@@ -56,6 +57,10 @@ mixin _FlutterSoLoudWebFork on FlutterSoLoud {
     final clamped = seconds.clamp(0.0, _largestFloat);
     return PlayerErrors.values[wasmSeek(handle.id, clamped)];
   }
+
+  @override
+  PlayerErrors setLoopGap(SoundHandle handle, Duration gap) =>
+      PlayerErrors.noError;
 
   static const double _largestFloat = 3.4028234663852886e38;
 

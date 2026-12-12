@@ -33,8 +33,9 @@ enum PlaybackAnchorState {
 
   /// The engine cannot say exactly which source frame is heard, for example
   /// a source without a read cursor, a running fader, an own filter on the
-  /// voice, more playing voices than the active-voice limit, or a bus that
-  /// does not step one frame per output.
+  /// voice, more playing voices than the active-voice limit, a bus that does
+  /// not step one frame per output, or the silence of a loop gap
+  /// (`SoLoud.setLoopGap`).
   inexact(6),
 
   /// This platform does not report anchors (web).
@@ -69,8 +70,10 @@ enum PlaybackAnchorState {
 /// Project it forward only, to engine times at or after [timeSeconds]:
 /// the source frame heard at engine time `t` is
 /// `frame + (t - timeSeconds) * frameRate`, wrapped into the loop region
-/// when the voice loops. Up to one mix block before [frame] is already read,
-/// so an anchor cannot say what is heard before [timeSeconds].
+/// when the voice loops. With a loop gap (`SoLoud.setLoopGap`) that holds
+/// only up to the loop end, where the silence starts. Up to one mix block
+/// before [frame] is already read, so an anchor cannot say what is heard
+/// before [timeSeconds].
 ///
 /// Only [state] is meaningful unless the state is [PlaybackAnchorState.ok],
 /// [PlaybackAnchorState.delayed] or [PlaybackAnchorState.paused]; the other

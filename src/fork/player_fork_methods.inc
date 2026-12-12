@@ -109,6 +109,10 @@
   /// source frame. Same checks as [seek].
   PlayerErrors seekPrecise(SoLoud::handle handle, double seconds);
 
+  /// @brief Set the silence between two loops of a voice or a voice group, in
+  /// seconds, clamped to 0..5. An ended voice is ignored.
+  PlayerErrors setLoopGap(SoLoud::handle handle, double seconds);
+
   // Loaded-source loudness (src/fork/loaded_source_loudness.cpp).
 
   /// @brief The next process-unique load serial for addSound(): 1, 2, ...,

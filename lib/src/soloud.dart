@@ -6363,6 +6363,33 @@ interface class SoLoud with _SoLoudForkApi {
   void seekPrecise(SoundHandle handle, double seconds) =>
       _forkSeekPrecise(handle, seconds);
 
+  /// Sets the silence that [handle], a voice or a voice group, plays between
+  /// the end of its loop and its return to the loop start.
+  ///
+  /// [gap] is clamped to 0..5 seconds and is real time at any play speed.
+  /// [Duration.zero], the default, loops without a pause. It matters only
+  /// while the voice loops, at its loop end point or at the sound's natural
+  /// end. Call it on a paused voice for it to apply from the first loop; on a
+  /// playing one up to 512 source frames that are already decoded, plus
+  /// backend latency, still use the old value. A new value applies from the
+  /// next gap, except that [Duration.zero] also ends a running one.
+  ///
+  /// During the gap the voice goes on running: pausing holds the gap and
+  /// resuming plays the rest of it, [getPosition] goes on past the loop end
+  /// until the loop starts again, and the loop count goes up when the gap
+  /// ends. [seek] drops a running gap, and so does turning looping off, after
+  /// which the sound goes on from the loop end.
+  ///
+  /// [getPlaybackAnchors] reports [PlaybackAnchorState.inexact] in the gap.
+  /// An anchor read before it is exact only up to the loop end.
+  ///
+  /// A handle that is no longer valid is ignored. On the web this does
+  /// nothing: loops have no gap there.
+  ///
+  /// Throws [SoLoudNotInitializedException] if the engine is not initialized.
+  void setLoopGap(SoundHandle handle, Duration gap) =>
+      _forkSetLoopGap(handle, gap);
+
   /// Measures the K-weighted loudness of [source] from the PCM the engine
   /// already keeps in memory for it, without decoding the file again and
   /// without copying the PCM into Dart.

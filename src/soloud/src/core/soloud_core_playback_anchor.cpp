@@ -333,8 +333,12 @@ namespace SoLoud
 				loopEnd = (loop.bounded && loop.end < length) ? loop.end : length;
 				if (loop.start >= loopEnd)
 					return PLAYBACK_ANCHOR_INEXACT;
+				// Silence comes before the next unread frame, or is being
+				// read: no source frame is heard then.
+				if (loopGapAhead(voice, cursor >= loopEnd))
+					return PLAYBACK_ANCHOR_INEXACT;
 				// The next read wraps before it reads anything.
-				if (cursor >= loopEnd)
+				if (cursor >= loopEnd || voice->mLoopGapFramesLeft == 0)
 					nextFrame = loop.start;
 			}
 			else if (cursor >= length)
@@ -354,6 +358,12 @@ namespace SoLoud
 				{
 					if (anchorFrame >= (double)loopEnd)
 					{
+						// The next output is in the silence, or past it.
+						if (loopGapFrames(voice) > 0)
+						{
+							fillUnknown(aValues);
+							return PLAYBACK_ANCHOR_INEXACT;
+						}
 						const double start = (double)loop.start;
 						anchorFrame = start + std::fmod(anchorFrame - start, (double)(loopEnd - loop.start));
 					}

@@ -537,6 +537,11 @@ inline void testReset() {
     EXPECT(soloud_vst3Reset(handle, 0) == unknownError, "an exception was hidden");
     state->throwInActivate.store(false);
     EXPECT(soloud_vst3Reset(handle, 0) == noError, "no way back after an exception");
+    state->throwInStart.store(true);
+    EXPECT(soloud_vst3Reset(handle, 0) == unknownError, "an exception was hidden");
+    EXPECT(state->active.load() == 0, "a plug-in that did not start was left on");
+    state->throwInStart.store(false);
+    EXPECT(soloud_vst3Reset(handle, 0) == noError, "no way back after a failed start");
     Vst3HostManager::instance().unloadPlugin(handle);
 }
 

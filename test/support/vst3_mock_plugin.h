@@ -27,6 +27,7 @@ struct State {
   std::atomic<int> deactivations{0};
   std::atomic<bool> failActivate{false};
   std::atomic<bool> throwInActivate{false};
+  std::atomic<bool> throwInStart{false}; // setProcessing(true)
   std::atomic<long> emptyProcessCalls{0};
   std::atomic<double> contextSampleRate{0.0};
   // setProcessing() or setActive(false) on a plug-in that is not active.
@@ -50,6 +51,7 @@ struct State {
     deactivations.store(0);
     failActivate.store(false);
     throwInActivate.store(false);
+    throwInStart.store(false);
     emptyProcessCalls.store(0);
     contextSampleRate.store(0.0);
     lifecycleErrors.store(0);

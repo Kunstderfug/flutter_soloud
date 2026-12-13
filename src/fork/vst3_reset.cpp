@@ -53,7 +53,13 @@ bool Vst3PluginInstance::reset(bool offline) {
     return false;
   }
   // kNotImplemented is a valid answer, as in initialize().
-  mProcessor->setProcessing(true);
+  try {
+    mProcessor->setProcessing(true);
+  } catch (...) {
+    // Back to off, so the next reset starts from a state it knows.
+    mComponent->setActive(false);
+    return false;
+  }
   mContinuousSamples = 0;
   // Idle from here on: an edit made right after the last block is flushed.
   mLastProcessNs.store(0, std::memory_order_release);

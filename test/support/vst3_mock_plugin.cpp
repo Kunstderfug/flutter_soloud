@@ -154,6 +154,9 @@ public:
     if (gState.active.load() == 0) {
       gState.lifecycleErrors.fetch_add(1);
     }
+    if (state && gState.throwInStart.load()) {
+      throw 1;
+    }
     gState.processing.store(state ? 1 : 0);
     return kResultOk;
   }

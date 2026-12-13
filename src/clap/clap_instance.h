@@ -405,6 +405,9 @@ namespace soloud_clap
         /// calls stop_processing in this instance's audio role.
         void stopProcessingExclusive();
 
+        /// Clears the plugin's sound memory and sets its render mode (main).
+        void reset(bool offline);
+
         // --- DSP ------------------------------------------------------------
         /// [slotParams] are the filter slot's current parameter values
         /// ([slotParamCount] of them, index 0 the wet) and [slotChangedMask]

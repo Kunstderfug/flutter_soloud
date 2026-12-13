@@ -111,7 +111,16 @@ public:
                                  TBool) override {
     return kResultOk;
   }
-  tresult PLUGIN_API setActive(TBool) override { return kResultOk; }
+  tresult PLUGIN_API setActive(TBool state) override {
+    if (state && gState.failActivate.load()) {
+      return kResultFalse;
+    }
+    gState.active.store(state ? 1 : 0);
+    if (!state) {
+      gState.deactivations.fetch_add(1);
+    }
+    return kResultOk;
+  }
   // Component and controller state (one object): nothing to save.
   tresult PLUGIN_API setState(IBStream *) override { return gState.stateResult.load(); }
   tresult PLUGIN_API getState(IBStream *) override { return kResultOk; }
@@ -133,13 +142,20 @@ public:
   tresult PLUGIN_API setupProcessing(ProcessSetup &setup) override {
     gState.setupSampleRate.store(setup.sampleRate);
     gState.setupMaxBlock.store(setup.maxSamplesPerBlock);
+    gState.setupMode.store(setup.processMode);
     return kResultOk;
   }
-  tresult PLUGIN_API setProcessing(TBool) override { return kResultOk; }
+  tresult PLUGIN_API setProcessing(TBool state) override {
+    gState.processing.store(state ? 1 : 0);
+    return kResultOk;
+  }
   uint32 PLUGIN_API getTailSamples() override { return 0; }
 
   tresult PLUGIN_API process(ProcessData &data) override {
     gState.processCalls.fetch_add(1);
+    if (data.numSamples == 0) {
+      gState.emptyProcessCalls.fetch_add(1);
+    }
     if (IParameterChanges *changes = data.inputParameterChanges) {
       const int32 queues = changes->getParameterCount();
       int seen = gState.maxQueuesInBlock.load();

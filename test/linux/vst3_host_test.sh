@@ -98,6 +98,7 @@ c++ -std=c++17 -Wall -pthread "${SANITIZER[@]}" \
     -o "$WORK/vst3_host_test" \
     test/common/vst3_host_test.cpp \
     src/vst3/vst3_host.cpp \
+    src/fork/vst3_reset.cpp \
     src/vst3/vst3_editor_linux.cpp \
     "$SDK_LIB" \
     "${FS_LIB[@]}" \

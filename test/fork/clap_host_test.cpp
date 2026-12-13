@@ -2813,6 +2813,50 @@ namespace
     // 34. Latency
     // =========================================================================
 
+    // =========================================================================
+    // Reset: clears the sound memory and sets the render mode
+    // =========================================================================
+
+    void testReset()
+    {
+        const int h = load("mock.ext");
+        REQUIRE(h > 0);
+        CHECK(mgr().setParameterValue(h, 10, 1.5) == noError);
+        {
+            DspThread dsp(h);
+            CHECK(pumpUntil([&] { return dsp.audible() > 3; }));
+            for (int i = 1; i <= 20; ++i)
+            {
+                CHECK(soloud_clapReset(h, i % 2) == noError);
+                CHECK(gMock.state->resets.load() == i);
+                CHECK(gMock.state->renderMode.load() ==
+                      (i % 2 ? CLAP_RENDER_OFFLINE : CLAP_RENDER_REALTIME));
+            }
+            const int heard = dsp.audible();
+            CHECK(pumpUntil([&] { return dsp.audible() > heard + 3; }));
+            dsp.stop();
+        }
+        // Parameters stay, and the plugin is neither stopped nor restarted.
+        double v = -1;
+        CHECK(mgr().getParameterValue(h, 10, &v) == noError && v == 1.5);
+        CHECK(countEvent("mock.ext", "stop") == 0);
+        CHECK(countEvent("mock.ext", "deactivate") == 0);
+        PlayerErrors worker = unknownError;
+        onWorker([&] { worker = soloud_clapReset(h, 0); });
+        CHECK(worker == noError && gMock.state->resets.load() == 21);
+        CHECK(soloud_clapReset(0, 0) == invalidParameter);
+
+        // A plugin without the render extension is cleared all the same.
+        const int s = load("mock.stereo");
+        REQUIRE(s > 0);
+        CHECK(soloud_clapReset(s, 1) == noError);
+        CHECK(gMock.state->resets.load() == 22);
+        CHECK(gMock.state->renderMode.load() == CLAP_RENDER_REALTIME);
+        CHECK(gMock.state->violations.load() == 0);
+        CHECK(mgr().unloadPlugin(s) == noError);
+        CHECK(mgr().unloadPlugin(h) == noError);
+    }
+
     void testLatency()
     {
         captureLogs();
@@ -5906,6 +5950,7 @@ namespace
         {"out_overflow", testOutOverflow},
         {"params_rescan", testParamsRescan},
         {"state", testState},
+        {"reset", testReset},
         {"latency", testLatency},
         {"timers", testTimers},
         {"log", testLog},

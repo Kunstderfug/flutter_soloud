@@ -20,6 +20,13 @@ constexpr float kGarbage = 9.0f;
 struct State {
   std::atomic<double> setupSampleRate{0.0};
   std::atomic<int> setupMaxBlock{0};
+  // fork: for soloud_vst3Reset() and flushIdleParamChanges().
+  std::atomic<int> setupMode{-1};
+  std::atomic<int> active{0};
+  std::atomic<int> processing{0};
+  std::atomic<int> deactivations{0};
+  std::atomic<bool> failActivate{false};
+  std::atomic<long> emptyProcessCalls{0};
   std::atomic<long> processCalls{0};
   // process() writes kGarbage into its outputs and returns kResultFalse.
   std::atomic<bool> failProcess{false};
@@ -33,6 +40,12 @@ struct State {
   void reset() {
     setupSampleRate.store(0.0);
     setupMaxBlock.store(0);
+    setupMode.store(-1);
+    active.store(0);
+    processing.store(0);
+    deactivations.store(0);
+    failActivate.store(false);
+    emptyProcessCalls.store(0);
     processCalls.store(0);
     failProcess.store(false);
     stateResult.store(0);

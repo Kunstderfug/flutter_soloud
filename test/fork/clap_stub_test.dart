@@ -136,6 +136,13 @@ void main() {
     });
     expect(native.soloud_clapSendNote(12345, 1, 0, 60, 0.5, 0), rejected);
     expect(native.soloud_clapGetNoteDialect(12345), 0);
+    expect(native.soloud_clapReset(12345, 1), rejected);
+    expect(
+      native.soloud_vst3Reset(12345, 1),
+      native.soloud_vst3IsSupported() == 1
+          ? native.PlayerErrors.invalidParameter
+          : native.PlayerErrors.notImplemented,
+    );
     final source = native.soloud_clapGetSourceCallbackPtr();
     expect(source == nullptr, !supported);
     if (supported) {

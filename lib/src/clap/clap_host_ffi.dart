@@ -14,6 +14,7 @@ import 'package:flutter_soloud/src/clap/clap_types.dart';
 import 'package:flutter_soloud/src/enums.dart';
 import 'package:flutter_soloud/src/exceptions/exceptions.dart';
 import 'package:flutter_soloud/src/filters/custom_filter.dart';
+import 'package:flutter_soloud/src/fork/detached_effect.dart';
 import 'package:flutter_soloud/src/soloud.dart';
 import 'package:flutter_soloud/src/sound_handle.dart';
 import 'package:meta/meta.dart';
@@ -123,9 +124,7 @@ class ClapHost {
             return '';
           }
           final s = array[i];
-          return s == ffi.nullptr
-              ? ''
-              : readClapText(s, s.cast<Utf8>().length);
+          return s == ffi.nullptr ? '' : readClapText(s, s.cast<Utf8>().length);
         }
 
         return List<ClapPluginInfo>.unmodifiable([
@@ -199,25 +198,13 @@ class ClapHost {
     if (!SoLoud.instance.isInitialized) {
       throw const SoLoudNotInitializedException();
     }
-    final id = (pluginId != null && pluginId.isNotEmpty)
-        ? pluginId
-        : _defaultEffectId(bundlePath);
-    final handle = using((arena) {
-      final outHandle = arena<ffi.Int>();
-      final error = ffigen.soloud_clapLoadEffect(
-        bundlePath.toNativeUtf8(allocator: arena).cast(),
-        id.toNativeUtf8(allocator: arena).cast(),
-        sampleRate ?? SoLoud.instance.sampleRate,
-        maxBlockSize,
-        channels.count,
-        outHandle,
-      );
-      _check(error);
-      if (outHandle.value <= 0) {
-        throw SoLoudCppException.fromPlayerError(PlayerErrors.fileLoadFailed);
-      }
-      return outHandle.value;
-    });
+    final handle = _loadNativeEffect(
+      bundlePath: bundlePath,
+      pluginId: pluginId,
+      sampleRate: sampleRate ?? SoLoud.instance.sampleRate,
+      maxBlockSize: maxBlockSize,
+      channels: channels,
+    );
 
     var activatedHere = false;
     try {
@@ -244,6 +231,62 @@ class ClapHost {
     final plugin = ClapEffectPlugin._(pluginHandle: handle, slot: slot);
     _slotOwners.bind(slot, plugin, SoLoud.instance.engineSession);
     return plugin;
+  }
+
+  /// Loads a CLAP audio effect without attaching it to anything, choosing the
+  /// plugin as [loadEffect] does. Run it with [DetachedEffect.attachTo].
+  ///
+  /// [sampleRate] must be the rate of the audio it will filter.
+  ///
+  /// Throws a [SoLoudCppException] when the plugin cannot be loaded.
+  @experimental
+  ClapDetachedEffect loadDetachedEffect({
+    required String bundlePath,
+    required int sampleRate,
+    String? pluginId,
+    int maxBlockSize = 2048,
+    Channels channels = Channels.stereo,
+  }) {
+    if (!isSupported) {
+      throw SoLoudCppException.fromPlayerError(PlayerErrors.invalidParameter);
+    }
+    return ClapDetachedEffect._(
+      _loadNativeEffect(
+        bundlePath: bundlePath,
+        pluginId: pluginId,
+        sampleRate: sampleRate,
+        maxBlockSize: maxBlockSize,
+        channels: channels,
+      ),
+    );
+  }
+
+  int _loadNativeEffect({
+    required String bundlePath,
+    required String? pluginId,
+    required int sampleRate,
+    required int maxBlockSize,
+    required Channels channels,
+  }) {
+    final id = (pluginId != null && pluginId.isNotEmpty)
+        ? pluginId
+        : _defaultEffectId(bundlePath);
+    return using((arena) {
+      final outHandle = arena<ffi.Int>();
+      final error = ffigen.soloud_clapLoadEffect(
+        bundlePath.toNativeUtf8(allocator: arena).cast(),
+        id.toNativeUtf8(allocator: arena).cast(),
+        sampleRate,
+        maxBlockSize,
+        channels.count,
+        outHandle,
+      );
+      _check(error);
+      if (outHandle.value <= 0) {
+        throw SoLoudCppException.fromPlayerError(PlayerErrors.fileLoadFailed);
+      }
+      return outHandle.value;
+    });
   }
 
   /// Loads the CLAP instrument [pluginId] of the bundle at [bundlePath] and
@@ -923,6 +966,32 @@ class ClapEffectPlugin extends ClapPluginBase {
       }
     } catch (_) {}
     super.dispose();
+  }
+}
+
+/// A loaded CLAP audio effect that isn't tied to one filter slot.
+///
+/// See [ClapPluginBase] for its parameters, state, events and editor.
+@experimental
+class ClapDetachedEffect extends ClapPluginBase with DetachedEffect {
+  ClapDetachedEffect._(super.pluginHandle) : super._();
+
+  @override
+  int get callbackAddress {
+    _checkNotDisposed();
+    return ffigen.soloud_clapGetFilterCallbackPtr().address;
+  }
+
+  @override
+  int get userDataAddress {
+    _checkNotDisposed();
+    return ffigen.soloud_clapGetPluginUserData(pluginHandle).address;
+  }
+
+  @override
+  void reset({bool offline = false}) {
+    _checkNotDisposed();
+    _check(ffigen.soloud_clapReset(pluginHandle, offline ? 1 : 0));
   }
 }
 

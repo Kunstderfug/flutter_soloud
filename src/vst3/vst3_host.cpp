@@ -509,6 +509,7 @@ void Vst3PluginInstance::processAudioEffectBlock(
     return;
   }
 
+  mLastProcessNs.store(nowNs(), std::memory_order_release); // fork:
   mInputParamChanges.clear();
   mOutputParamChanges.clear();
   mInputEvents.clear();
@@ -556,6 +557,7 @@ unsigned int Vst3PluginInstance::processInstrumentBlock(
     return 0;
   }
 
+  mLastProcessNs.store(nowNs(), std::memory_order_release); // fork:
   mInputParamChanges.clear();
   mOutputParamChanges.clear();
   mInputEvents.clear();

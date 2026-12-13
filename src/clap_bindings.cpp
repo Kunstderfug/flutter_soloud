@@ -551,6 +551,18 @@ extern "C"
 #endif
     }
 
+    FFI_PLUGIN_EXPORT enum PlayerErrors soloud_clapReset(int pluginHandle,
+                                                         int offline)
+    {
+#ifdef SOLOUD_ENABLE_CLAP
+        return manager().reset(pluginHandle, offline != 0);
+#else
+        (void)pluginHandle;
+        (void)offline;
+        return notImplemented;
+#endif
+    }
+
     FFI_PLUGIN_EXPORT int soloud_clapHasEditor(int pluginHandle)
     {
 #ifdef SOLOUD_ENABLE_CLAP

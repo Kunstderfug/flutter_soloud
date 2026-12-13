@@ -10,12 +10,15 @@ import 'package:flutter_soloud/src/bindings/flutter_soloud_ffigen.dart'
 import 'package:flutter_soloud/src/enums.dart';
 import 'package:flutter_soloud/src/exceptions/exceptions.dart';
 import 'package:flutter_soloud/src/filters/custom_filter.dart';
+import 'package:flutter_soloud/src/fork/detached_effect.dart'; // fork:
 import 'package:flutter_soloud/src/soloud.dart';
 import 'package:flutter_soloud/src/sound_handle.dart';
 import 'package:flutter_soloud/src/vst3/vst3_types.dart';
 import 'package:meta/meta.dart';
 
 export 'package:flutter_soloud/src/vst3/vst3_types.dart';
+
+part '../fork/vst3_detached.dart'; // fork:
 
 final StreamController<Vst3ParamEditEvent> _guiEditController =
     StreamController<Vst3ParamEditEvent>.broadcast();

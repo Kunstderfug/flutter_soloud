@@ -5,11 +5,14 @@ import 'package:flutter_soloud/src/audio_source.dart';
 import 'package:flutter_soloud/src/enums.dart';
 import 'package:flutter_soloud/src/exceptions/exceptions.dart';
 import 'package:flutter_soloud/src/filters/custom_filter.dart';
+import 'package:flutter_soloud/src/fork/detached_effect.dart'; // fork:
 import 'package:flutter_soloud/src/sound_handle.dart';
 import 'package:flutter_soloud/src/vst3/vst3_types.dart';
 import 'package:meta/meta.dart';
 
 export 'package:flutter_soloud/src/vst3/vst3_types.dart';
+
+part '../fork/vst3_detached_web.dart'; // fork:
 
 /// Web stub for [Vst3Host] (VST3 plugin hosting is only supported on native
 /// desktop platforms: macOS, Windows, and Linux).

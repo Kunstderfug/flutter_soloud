@@ -851,6 +851,14 @@ namespace soloud_clap
         });
     }
 
+    PlayerErrors ClapHostManager::reset(int handle, bool offline)
+    {
+        return mainHop(handle, [&](ClapInstance &instance) {
+            instance.reset(offline);
+            return noError;
+        });
+    }
+
     PlayerErrors ClapHostManager::drainEvents(int handle, int capacity,
                                               int *outTypes,
                                               unsigned *outParamIds,

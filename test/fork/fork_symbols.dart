@@ -69,6 +69,7 @@ const forkFfiSymbolPrefixes = {
   'soloud_peak': 'file peak jobs are native only (#ifndef __EMSCRIPTEN__)',
   'soloud_clap':
       'CLAP hosting is desktop only (#ifndef __EMSCRIPTEN__ in src/bindings.h)',
+  'soloud_vst3Reset': 'VST3 hosting is desktop only (#ifndef __EMSCRIPTEN__)',
 };
 
 const _generatedPath = 'lib/src/bindings/flutter_soloud_ffigen.dart';

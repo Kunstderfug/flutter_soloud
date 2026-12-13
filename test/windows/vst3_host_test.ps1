@@ -72,6 +72,7 @@ Invoke-NativeBuild -Out $exe -Asan:$Asan -Runtime 'MT' `
     -Sources @(
         'test\common\vst3_host_test.cpp',
         'src\vst3\vst3_host.cpp',
+        'src\fork\vst3_reset.cpp',
         'src\vst3\vst3_editor_windows.cpp') `
     -Libs @($sdkLib, 'ole32.lib', 'user32.lib', 'gdi32.lib', 'shell32.lib')
 

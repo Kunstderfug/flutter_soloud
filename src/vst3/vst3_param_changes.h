@@ -55,6 +55,11 @@ public:
     return true;
   }
 
+  bool empty() const noexcept { // fork: for flushIdleParamChanges()
+    return mReadIdx.load(std::memory_order_acquire) ==
+           mWriteIdx.load(std::memory_order_acquire);
+  }
+
   void clear() noexcept {
     mReadIdx.store(mWriteIdx.load(std::memory_order_relaxed),
                    std::memory_order_release);

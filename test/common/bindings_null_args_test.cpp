@@ -1270,6 +1270,7 @@ CASE("vst3") {
     ERR(soloud_vst3GetState(p, &state, &size));
     ERR(soloud_vst3GetState(p, nullptr, nullptr));
     ERR(soloud_vst3SetState(p, nullptr, 100));
+    ERR(soloud_vst3Reset(p, 1)); // fork:
     ZERO(soloud_vst3HasEditor(p));
     ERR(soloud_vst3OpenEditor(p, nullptr));
     CALL((soloud_vst3CloseEditor(p), 0));

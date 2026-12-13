@@ -698,6 +698,19 @@ PlayerErrors getCaptureClockSnapshotWithPause(
   );
 }
 
+/// Input latency of the active capture session in seconds: how long sound
+/// at the microphone takes to reach the end of the buffer handed to the
+/// capture callback. 0 when nothing is recording or the back end does not
+/// report it.
+@ffi.Native<ffi.UnsignedInt Function(ffi.Pointer<ffi.Double>)>(
+  symbol: 'getCaptureInputLatency',
+)
+external int _getCaptureInputLatency(ffi.Pointer<ffi.Double> seconds);
+
+PlayerErrors getCaptureInputLatency(ffi.Pointer<ffi.Double> seconds) {
+  return PlayerErrors.fromValue(_getCaptureInputLatency(seconds));
+}
+
 @ffi.Native<
   ffi.UnsignedInt Function(
     ffi.Pointer<ffi.Float>,
@@ -731,19 +744,6 @@ PlayerErrors getCaptureLevelSnapshot(
       frameCount,
     ),
   );
-}
-
-/// Input latency of the active capture session in seconds: how long sound
-/// at the microphone takes to reach the end of the buffer handed to the
-/// capture callback. 0 when nothing is recording or the back end does not
-/// report it.
-@ffi.Native<ffi.UnsignedInt Function(ffi.Pointer<ffi.Double>)>(
-  symbol: 'getCaptureInputLatency',
-)
-external int _getCaptureInputLatency(ffi.Pointer<ffi.Double> seconds);
-
-PlayerErrors getCaptureInputLatency(ffi.Pointer<ffi.Double> seconds) {
-  return PlayerErrors.fromValue(_getCaptureInputLatency(seconds));
 }
 
 @ffi.Native<
@@ -4380,6 +4380,19 @@ PlayerErrors soloud_clapParameterValueToText(
   );
 }
 
+/// Clears the plugin's sound memory (delay lines, reverb tails) and sets it
+/// up for offline ([offline] != 0) or real-time rendering. Parameters stay.
+/// A block processed meanwhile passes dry. invalidParameter for an unknown
+/// handle. Main hop.
+@ffi.Native<ffi.UnsignedInt Function(ffi.Int, ffi.Int)>(
+  symbol: 'soloud_clapReset',
+)
+external int _soloud_clapReset(int pluginHandle, int offline);
+
+PlayerErrors soloud_clapReset(int pluginHandle, int offline) {
+  return PlayerErrors.fromValue(_soloud_clapReset(pluginHandle, offline));
+}
+
 /// Lists the plugins of the .clap bundle at [bundlePath] as parallel arrays
 /// of [outCount] strings: plugin ids, names, vendors, versions and features
 /// (joined with ';'). Free them with soloud_clapFreeScanResults(). Every
@@ -4874,6 +4887,18 @@ PlayerErrors soloud_vst3OpenEditor(
   return PlayerErrors.fromValue(
     _soloud_vst3OpenEditor(pluginHandle, windowTitle),
   );
+}
+
+/// soloud_clapReset() for a VST3 plugin. unknownError when the plugin does
+/// not come back on: it then passes audio through unchanged. Call it on the
+/// main thread, like soloud_vst3LoadPlugin().
+@ffi.Native<ffi.UnsignedInt Function(ffi.Int, ffi.Int)>(
+  symbol: 'soloud_vst3Reset',
+)
+external int _soloud_vst3Reset(int pluginHandle, int offline);
+
+PlayerErrors soloud_vst3Reset(int pluginHandle, int offline) {
+  return PlayerErrors.fromValue(_soloud_vst3Reset(pluginHandle, offline));
 }
 
 /// Scans a .vst3 bundle path and returns the number of audio plugin classes

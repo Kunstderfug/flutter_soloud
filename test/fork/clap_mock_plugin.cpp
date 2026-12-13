@@ -1270,7 +1270,11 @@ namespace
     void CLAP_ABI pluginReset(const clap_plugin_t *plugin)
     {
         InCall call;
-        (void)plugin;
+        MockPlugin *p = self(plugin);
+        enter(p, "reset", true);
+        if (!p->activated)
+            violation(p, "reset state");
+        gState.resets.fetch_add(1);
     }
 
     bool checkBuffers(MockPlugin *p, const clap_audio_buffer_t *buffers,
@@ -1437,6 +1441,22 @@ namespace
         return CLAP_PROCESS_CONTINUE;
     }
 
+    bool CLAP_ABI renderHardRealtime(const clap_plugin_t *)
+    {
+        return false;
+    }
+
+    bool CLAP_ABI renderSet(const clap_plugin_t *plugin,
+                            clap_plugin_render_mode mode)
+    {
+        InCall call;
+        enter(self(plugin), "render", false);
+        gState.renderMode.store(mode);
+        return true;
+    }
+
+    const clap_plugin_render_t kRenderExt = {renderHardRealtime, renderSet};
+
     const void *CLAP_ABI pluginGetExtension(const clap_plugin_t *plugin,
                                             const char *id)
     {
@@ -1455,6 +1475,8 @@ namespace
             return &kStateExt;
         if (std::strcmp(id, CLAP_EXT_LATENCY) == 0)
             return &kLatencyExt;
+        if (std::strcmp(id, CLAP_EXT_RENDER) == 0)
+            return &kRenderExt;
         if (std::strcmp(id, CLAP_EXT_TIMER_SUPPORT) == 0)
             return &kTimerExt;
         if (std::strcmp(id, CLAP_EXT_GUI) == 0 && gState.guiApis.load() != 0)
@@ -1747,6 +1769,8 @@ extern "C"
         gState.logFromAudio = 0;
         gState.flushCalls = 0;
         gState.failInitExt = 0;
+        gState.resets = 0;
+        gState.renderMode = -1;
         gState.failStartCount = 0;
         gState.guiApis = 0;
         gState.guiFailCreate = 0;

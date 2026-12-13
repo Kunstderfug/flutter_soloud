@@ -129,6 +129,8 @@ namespace soloud_clap
         PlayerErrors saveState(int handle, std::vector<unsigned char> &out);
         PlayerErrors loadState(int handle, const unsigned char *data,
                                size_t size);
+        /// Clears the plugin's sound memory and sets its render mode.
+        PlayerErrors reset(int handle, bool offline);
         /// Any non-audio thread; never waits for main.
         PlayerErrors drainEvents(int handle, int capacity, int *outTypes,
                                  unsigned *outParamIds, double *outValues,

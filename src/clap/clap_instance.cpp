@@ -669,6 +669,30 @@ namespace soloud_clap
         mMainHoldsProcessMutex = false;
     }
 
+    void ClapInstance::reset(bool offline)
+    {
+        checkPluginCall();
+        const auto *render = static_cast<const clap_plugin_render_t *>(
+            mPlugin->get_extension(mPlugin, CLAP_EXT_RENDER));
+        if (render != nullptr && render->set != nullptr)
+        {
+            checkPluginCall();
+            render->set(mPlugin, offline ? CLAP_RENDER_OFFLINE
+                                         : CLAP_RENDER_REALTIME);
+        }
+        // Only an active plugin has sound memory to clear.
+        if (lifecycle() != Lifecycle::activated || mPlugin->reset == nullptr)
+            return;
+        std::lock_guard<std::mutex> lock(mProcessMutex);
+        mMainHoldsProcessMutex = true;
+        {
+            AudioRole role(*this);
+            checkPluginCall();
+            mPlugin->reset(mPlugin);
+        }
+        mMainHoldsProcessMutex = false;
+    }
+
     // --- DSP ---------------------------------------------------------------
 
     void ClapInstance::silence(float *buffer, unsigned samples,

@@ -5,7 +5,8 @@
 /// and both headers are ffigen entry points (see ffigen.yaml).
 ///
 /// Definitions: `src/fork/fork_bindings.cpp` (engine power, capture and voice
-/// groups) and `src/clap_bindings.cpp` (CLAP plugin hosting).
+/// groups), `src/clap_bindings.cpp` (CLAP plugin hosting) and
+/// `src/fork/vst3_reset.cpp` (the fork's part of VST3 hosting).
 
 #pragma once
 
@@ -476,6 +477,25 @@ extern "C"
 
   /// 1 while the gui is on screen, else 0. Any thread.
   FFI_PLUGIN_EXPORT int soloud_clapIsEditorOpen(int pluginHandle);
+
+  /// Clears the plugin's sound memory (delay lines, reverb tails) and sets it
+  /// up for offline ([offline] != 0) or real-time rendering. Parameters stay.
+  /// A block processed meanwhile passes dry. invalidParameter for an unknown
+  /// handle. Main hop.
+  FFI_PLUGIN_EXPORT enum PlayerErrors soloud_clapReset(int pluginHandle,
+                                                       int offline);
+
+  // ---------------------------------------------------------------------------
+  // VST3 plugin hosting, the fork's part (src/fork/vst3_reset.cpp). Not on the
+  // web, which does not compile that file; notImplemented without
+  // SOLOUD_ENABLE_VST3.
+  // ---------------------------------------------------------------------------
+
+  /// soloud_clapReset() for a VST3 plugin. unknownError when the plugin does
+  /// not come back on: it then passes audio through unchanged. Call it on the
+  /// main thread, like soloud_vst3LoadPlugin().
+  FFI_PLUGIN_EXPORT enum PlayerErrors soloud_vst3Reset(int pluginHandle,
+                                                       int offline);
 #endif // __EMSCRIPTEN__
 
 #ifdef __cplusplus

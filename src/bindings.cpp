@@ -5827,6 +5827,7 @@ extern "C"
     if (plugin == nullptr)
       return invalidParameter;
 
+    plugin->flushIdleParamChanges(); // fork: edits made while nothing plays
     std::vector<uint8_t> bytes;
     if (!plugin->getState(bytes))
       return unknownError;

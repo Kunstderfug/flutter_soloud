@@ -24,6 +24,7 @@
 #define VST3_HOST_CHECKS_H
 
 #include "vst3/vst3_host.h"
+#include "fork/fork_bindings.h" // fork: soloud_vst3Reset()
 #include "vst3_mock_plugin.h"
 #include "pluginterfaces/base/funknown.h"
 
@@ -486,6 +487,81 @@ inline void testRejectedState() {
     Vst3HostManager::instance().unloadPlugin(handle);
 }
 
+// fork: src/fork/vst3_reset.cpp. A reset turns the plug-in off and on in the
+// asked mode, under a running mix too, and leaves it processing.
+inline void testReset() {
+    std::printf("Test: reset clears the plug-in and keeps it running\n");
+    EXPECT(soloud_vst3Reset(0, 0) == invalidParameter, "an unknown handle was reset");
+    const int handle = loadMock(bundlePath(), "Mock Effect");
+    auto *state = mockState(bundlePath());
+    EXPECT(handle > 0 && state != nullptr, "mock missing");
+    if (handle <= 0 || state == nullptr) return;
+    {
+        EffectAudioThread audio(handle);
+        EXPECT(waitFor([&] { return audio.blocks() > 0; }, std::chrono::seconds(5)),
+               "no block ran");
+        for (int i = 1; i <= 20; ++i) {
+            const int offline = i % 2;
+            EXPECT(soloud_vst3Reset(handle, offline) == noError, "reset failed");
+            EXPECT(state->deactivations.load() == i && state->active.load() == 1 &&
+                       state->processing.load() == 1,
+                   "reset %d left the plug-in off", i);
+            EXPECT(state->setupMode.load() == (offline ? Steinberg::Vst::kOffline
+                                                       : Steinberg::Vst::kRealtime),
+                   "mode %d after reset %d", state->setupMode.load(), i);
+        }
+    }
+    EXPECT(state->setupSampleRate.load() == kSampleRate && state->setupMaxBlock.load() == 512,
+           "reset changed the rate or block size");
+    const long before = state->processCalls.load();
+    std::vector<float> buffer(2 * 64, 0.5f);
+    processEffectBlock(handle, buffer, 64);
+    EXPECT(state->processCalls.load() == before + 1, "no processing after a reset");
+
+    // A plug-in that does not come back on passes audio through, and a later
+    // reset can still bring it back.
+    state->failActivate.store(true);
+    EXPECT(soloud_vst3Reset(handle, 0) == unknownError, "a failed activation was hidden");
+    processEffectBlock(handle, buffer, 64);
+    EXPECT(state->processCalls.load() == before + 1 && buffer[0] == 0.5f,
+           "a plug-in that is off was processed");
+    state->failActivate.store(false);
+    EXPECT(soloud_vst3Reset(handle, 0) == noError, "the plug-in did not come back");
+    processEffectBlock(handle, buffer, 64);
+    EXPECT(state->processCalls.load() == before + 2, "no processing after coming back");
+    Vst3HostManager::instance().unloadPlugin(handle);
+}
+
+// fork: an edit made while nothing plays is in the state saved next.
+inline void testIdleEditsReachProcessor() {
+    std::printf("Test: edits made while idle reach the processor before a save\n");
+    const int handle = loadMock(bundlePath(), "Mock Effect");
+    auto plugin = Vst3HostManager::instance().getPlugin(handle);
+    auto *state = mockState(bundlePath());
+    EXPECT(plugin != nullptr && state != nullptr, "mock missing");
+    if (!plugin || !state) return;
+    plugin->flushIdleParamChanges();
+    EXPECT(state->processCalls.load() == 0, "nothing was queued, yet it processed");
+    for (uint32_t id = 0; id < 200; ++id)
+        plugin->setParameterNormalized(id, 0.25);
+    plugin->flushIdleParamChanges();
+    EXPECT(state->lastValue[0].load() == 0.25 && state->lastValue[199].load() == 0.25,
+           "an idle edit did not arrive");
+    EXPECT(state->processCalls.load() == state->emptyProcessCalls.load(),
+           "the flush processed samples");
+    // Right after a block the running mix delivers them instead.
+    std::vector<float> buffer(2 * 64, 0.5f);
+    processEffectBlock(handle, buffer, 64);
+    plugin->setParameterNormalized(3, 0.75);
+    const long calls = state->processCalls.load();
+    plugin->flushIdleParamChanges();
+    EXPECT(state->processCalls.load() == calls, "flushed next to a running mix");
+    processEffectBlock(handle, buffer, 64);
+    EXPECT(state->lastValue[3].load() == 0.75, "the queued edit was lost");
+    plugin.reset();
+    Vst3HostManager::instance().unloadPlugin(handle);
+}
+
 /// Runs the tests named in argv[2] (or all), with the bundles in argv[1].
 inline int run(int argc, char **argv, const std::function<void()> &triggerExitUnload) {
     if (argc < 2) {
@@ -502,6 +578,8 @@ inline int run(int argc, char **argv, const std::function<void()> &triggerExitUn
     const std::string only = argc > 2 ? argv[2] : "";
     const std::pair<const char *, std::function<void()>> tests[] = {
         {"state", testRejectedState},
+        {"reset", testReset},
+        {"idle-edits", testIdleEditsReachProcessor},
         {"params", testParameterChangesReachProcessor},
         {"instrument", testInstrumentOutputIsNeverStale},
         {"editor", testEditorOpenCloseWhileProcessing},

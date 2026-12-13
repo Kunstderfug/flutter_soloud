@@ -103,6 +103,9 @@ struct MockClapState
     std::atomic<int> flushCalls{0};
     /// mock.ext init() returns false after its timer and log work.
     std::atomic<int> failInitExt{0};
+    /// reset() calls, and the last render mode set (-1: none).
+    std::atomic<int> resets{0};
+    std::atomic<int> renderMode{-1};
     /// The next N start_processing() calls fail.
     std::atomic<int> failStartCount{0};
 

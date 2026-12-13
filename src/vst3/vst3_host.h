@@ -100,6 +100,14 @@ public:
   bool getState(std::vector<uint8_t> &outState) const;
   bool setState(const uint8_t *data, size_t size);
 
+  // fork: src/fork/vst3_reset.cpp (main thread).
+  /// Clears the plugin's sound memory by turning it off and on, and sets it
+  /// up for offline or real-time rendering. False if it does not come back on.
+  bool reset(bool offline);
+  /// Hands queued edits to the processor while no audio runs, so a state
+  /// saved now has them. Does nothing while blocks are being processed.
+  void flushIdleParamChanges();
+
   // --- Native Desktop GUI Editor Window (Main Thread Only) ---
   bool hasEditor() const;
   bool openEditor(const char *windowTitle);
@@ -192,6 +200,10 @@ private:
   std::atomic<int> mTimeSigDenom{4};
   std::atomic<bool> mTransportPlaying{true};
   int64_t mContinuousSamples = 0;
+
+  // fork: when the last effect block ran, for flushIdleParamChanges().
+  static int64_t nowNs() noexcept;
+  std::atomic<int64_t> mLastProcessNs{0};
 };
 
 /// Singleton manager that tracks loaded VST3 plugin instances and dispatches

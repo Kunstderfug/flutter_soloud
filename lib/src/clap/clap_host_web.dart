@@ -4,6 +4,7 @@ import 'package:flutter_soloud/src/clap/clap_types.dart';
 import 'package:flutter_soloud/src/enums.dart';
 import 'package:flutter_soloud/src/exceptions/exceptions.dart';
 import 'package:flutter_soloud/src/filters/custom_filter.dart';
+import 'package:flutter_soloud/src/fork/detached_effect.dart';
 import 'package:flutter_soloud/src/sound_handle.dart';
 import 'package:meta/meta.dart';
 
@@ -44,6 +45,18 @@ class ClapHost {
     required CustomFilterSlot slot,
     String? pluginId,
     int? sampleRate,
+    int maxBlockSize = 2048,
+    Channels channels = Channels.stereo,
+  }) {
+    throw SoLoudCppException.fromPlayerError(PlayerErrors.invalidParameter);
+  }
+
+  /// Throws [SoLoudCppException] on the Web platform.
+  @experimental
+  ClapDetachedEffect loadDetachedEffect({
+    required String bundlePath,
+    required int sampleRate,
+    String? pluginId,
     int maxBlockSize = 2048,
     Channels channels = Channels.stereo,
   }) {
@@ -151,6 +164,11 @@ abstract class ClapEffectPlugin extends ClapPluginBase {
   /// Removes the binding of slot parameter [slotParamIndex].
   void unmapSlotParameter(int slotParamIndex);
 }
+
+/// Web stub for a loaded CLAP effect without a slot. It cannot be created on
+/// the Web platform.
+@experimental
+abstract class ClapDetachedEffect extends ClapPluginBase with DetachedEffect {}
 
 /// Web stub for a loaded CLAP instrument. It cannot be created on the Web
 /// platform.

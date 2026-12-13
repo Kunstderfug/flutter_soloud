@@ -684,13 +684,16 @@ namespace soloud_clap
         if (lifecycle() != Lifecycle::activated || mPlugin->reset == nullptr)
             return;
         std::lock_guard<std::mutex> lock(mProcessMutex);
-        mMainHoldsProcessMutex = true;
+        // Cleared on the way out even when the plugin throws.
+        struct Holding
         {
-            AudioRole role(*this);
-            checkPluginCall();
-            mPlugin->reset(mPlugin);
-        }
-        mMainHoldsProcessMutex = false;
+            bool &flag;
+            explicit Holding(bool &value) : flag(value) { flag = true; }
+            ~Holding() { flag = false; }
+        } holding(mMainHoldsProcessMutex);
+        AudioRole role(*this);
+        checkPluginCall();
+        mPlugin->reset(mPlugin);
     }
 
     // --- DSP ---------------------------------------------------------------

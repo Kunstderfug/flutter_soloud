@@ -31,9 +31,11 @@ bool Vst3PluginInstance::reset(bool offline) {
   if (mIsShutdown.load() || !mProcessor || !mComponent) {
     return false;
   }
-  mIsProcessing.store(false, std::memory_order_release);
-  mProcessor->setProcessing(false);
-  mComponent->setActive(false);
+  // Already off when an earlier reset could not turn the plugin back on.
+  if (mIsProcessing.exchange(false, std::memory_order_acq_rel)) {
+    mProcessor->setProcessing(false);
+    mComponent->setActive(false);
+  }
 
   Steinberg::Vst::ProcessSetup setup{};
   setup.processMode =
@@ -41,7 +43,8 @@ bool Vst3PluginInstance::reset(bool offline) {
   setup.symbolicSampleSize = Steinberg::Vst::kSample32;
   setup.maxSamplesPerBlock = static_cast<Steinberg::int32>(mMaxBlockSize);
   setup.sampleRate = static_cast<Steinberg::Vst::SampleRate>(mSampleRate);
-  // A plugin may refuse a mode; it then keeps the setup it had.
+  // A plugin may refuse a mode; it then keeps the setup it had, which still
+  // processes correctly.
   if (mProcessor->setupProcessing(setup) == Steinberg::kResultOk) {
     mProcessData.processMode = setup.processMode;
   }
@@ -52,6 +55,8 @@ bool Vst3PluginInstance::reset(bool offline) {
   // kNotImplemented is a valid answer, as in initialize().
   mProcessor->setProcessing(true);
   mContinuousSamples = 0;
+  // Idle from here on: an edit made right after the last block is flushed.
+  mLastProcessNs.store(0, std::memory_order_release);
   mIsProcessing.store(true, std::memory_order_release);
   return true;
 }
@@ -66,6 +71,8 @@ void Vst3PluginInstance::flushIdleParamChanges() {
     return;
   }
   // A process call without samples or buffers only delivers parameters.
+  // Its sample rate must be valid before the first block too.
+  mProcessContext.sampleRate = static_cast<double>(mSampleRate);
   Steinberg::Vst::ProcessData data = mProcessData;
   data.numSamples = 0;
   data.numInputs = 0;
@@ -77,7 +84,11 @@ void Vst3PluginInstance::flushIdleParamChanges() {
     mOutputParamChanges.clear();
     mInputEvents.clear();
     drainPendingParamChanges(PreallocatedParameterChanges::kMaxQueues);
-    mProcessor->process(data);
+    try {
+      mProcessor->process(data);
+    } catch (...) {
+      // The plugin's own failure: the state is saved without this edit.
+    }
   }
   mInputParamChanges.clear();
 }
@@ -95,7 +106,11 @@ FFI_PLUGIN_EXPORT enum PlayerErrors soloud_vst3Reset(int pluginHandle,
   if (plugin == nullptr) {
     return invalidParameter;
   }
-  return plugin->reset(offline != 0) ? noError : unknownError;
+  try {
+    return plugin->reset(offline != 0) ? noError : unknownError;
+  } catch (...) { // thrown by the plugin; nothing may leave an export
+    return unknownError;
+  }
 #else
   (void)pluginHandle;
   (void)offline;

@@ -854,8 +854,15 @@ namespace soloud_clap
     PlayerErrors ClapHostManager::reset(int handle, bool offline)
     {
         return mainHop(handle, [&](ClapInstance &instance) {
-            instance.reset(offline);
-            return noError;
+            try
+            {
+                instance.reset(offline);
+                return noError;
+            }
+            catch (...) // thrown by the plugin; nothing may leave an export
+            {
+                return unknownError;
+            }
         });
     }
 

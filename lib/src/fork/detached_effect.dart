@@ -60,7 +60,8 @@ mixin DetachedEffect {
   }
 
   /// Clears the plugin's sound memory (delay lines, reverb tails) and sets
-  /// it up for [offline] or real-time rendering. Its settings stay.
+  /// it up for [offline] or real-time rendering. Its settings stay. A plugin
+  /// that refuses the mode keeps the one it had and still processes.
   ///
   /// Throws [StateError] when the plugin was disposed.
   void reset({bool offline = false});

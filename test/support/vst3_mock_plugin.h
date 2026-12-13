@@ -26,7 +26,11 @@ struct State {
   std::atomic<int> processing{0};
   std::atomic<int> deactivations{0};
   std::atomic<bool> failActivate{false};
+  std::atomic<bool> throwInActivate{false};
   std::atomic<long> emptyProcessCalls{0};
+  std::atomic<double> contextSampleRate{0.0};
+  // setProcessing() or setActive(false) on a plug-in that is not active.
+  std::atomic<int> lifecycleErrors{0};
   std::atomic<long> processCalls{0};
   // process() writes kGarbage into its outputs and returns kResultFalse.
   std::atomic<bool> failProcess{false};
@@ -45,7 +49,10 @@ struct State {
     processing.store(0);
     deactivations.store(0);
     failActivate.store(false);
+    throwInActivate.store(false);
     emptyProcessCalls.store(0);
+    contextSampleRate.store(0.0);
+    lifecycleErrors.store(0);
     processCalls.store(0);
     failProcess.store(false);
     stateResult.store(0);

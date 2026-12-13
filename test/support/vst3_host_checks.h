@@ -496,6 +496,7 @@ inline void testReset() {
     auto *state = mockState(bundlePath());
     EXPECT(handle > 0 && state != nullptr, "mock missing");
     if (handle <= 0 || state == nullptr) return;
+    state->active.store(1); // loadMock() cleared the state of a running plug-in
     {
         EffectAudioThread audio(handle);
         EXPECT(waitFor([&] { return audio.blocks() > 0; }, std::chrono::seconds(5)),
@@ -527,8 +528,15 @@ inline void testReset() {
            "a plug-in that is off was processed");
     state->failActivate.store(false);
     EXPECT(soloud_vst3Reset(handle, 0) == noError, "the plug-in did not come back");
+    EXPECT(state->lifecycleErrors.load() == 0, "the plug-in was turned off twice");
     processEffectBlock(handle, buffer, 64);
     EXPECT(state->processCalls.load() == before + 2, "no processing after coming back");
+
+    // A plug-in that throws is an error, not a crash, and can come back too.
+    state->throwInActivate.store(true);
+    EXPECT(soloud_vst3Reset(handle, 0) == unknownError, "an exception was hidden");
+    state->throwInActivate.store(false);
+    EXPECT(soloud_vst3Reset(handle, 0) == noError, "no way back after an exception");
     Vst3HostManager::instance().unloadPlugin(handle);
 }
 
@@ -549,6 +557,8 @@ inline void testIdleEditsReachProcessor() {
            "an idle edit did not arrive");
     EXPECT(state->processCalls.load() == state->emptyProcessCalls.load(),
            "the flush processed samples");
+    EXPECT(state->contextSampleRate.load() == kSampleRate,
+           "no sample rate before the first block");
     // Right after a block the running mix delivers them instead.
     std::vector<float> buffer(2 * 64, 0.5f);
     processEffectBlock(handle, buffer, 64);
@@ -558,6 +568,11 @@ inline void testIdleEditsReachProcessor() {
     EXPECT(state->processCalls.load() == calls, "flushed next to a running mix");
     processEffectBlock(handle, buffer, 64);
     EXPECT(state->lastValue[3].load() == 0.75, "the queued edit was lost");
+    // After a reset nothing runs: an edit right then must not wait for a block.
+    EXPECT(soloud_vst3Reset(handle, 0) == noError, "reset failed");
+    plugin->setParameterNormalized(3, 0.5);
+    plugin->flushIdleParamChanges();
+    EXPECT(state->lastValue[3].load() == 0.5, "an edit right after a reset waited");
     plugin.reset();
     Vst3HostManager::instance().unloadPlugin(handle);
 }

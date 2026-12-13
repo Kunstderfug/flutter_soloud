@@ -112,10 +112,15 @@ public:
     return kResultOk;
   }
   tresult PLUGIN_API setActive(TBool state) override {
+    if (state && gState.throwInActivate.load()) {
+      throw 1;
+    }
     if (state && gState.failActivate.load()) {
       return kResultFalse;
     }
-    gState.active.store(state ? 1 : 0);
+    if (gState.active.exchange(state ? 1 : 0) == 0 && !state) {
+      gState.lifecycleErrors.fetch_add(1);
+    }
     if (!state) {
       gState.deactivations.fetch_add(1);
     }
@@ -146,6 +151,9 @@ public:
     return kResultOk;
   }
   tresult PLUGIN_API setProcessing(TBool state) override {
+    if (gState.active.load() == 0) {
+      gState.lifecycleErrors.fetch_add(1);
+    }
     gState.processing.store(state ? 1 : 0);
     return kResultOk;
   }
@@ -155,6 +163,9 @@ public:
     gState.processCalls.fetch_add(1);
     if (data.numSamples == 0) {
       gState.emptyProcessCalls.fetch_add(1);
+    }
+    if (data.processContext != nullptr) {
+      gState.contextSampleRate.store(data.processContext->sampleRate);
     }
     if (IParameterChanges *changes = data.inputParameterChanges) {
       const int32 queues = changes->getParameterCount();

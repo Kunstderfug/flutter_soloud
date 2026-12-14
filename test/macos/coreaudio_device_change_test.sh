@@ -2,7 +2,8 @@
 # CoreAudio output-device changes while the engine plays (macOS): builds
 # test/macos/coreaudio_device_change_test.mm with the whole engine and runs
 # it. Uses a process-private aggregate device (over BlackHole if installed,
-# else over the default output) to remove the device in use and to switch
+# else over the default output, using a built-in output if the default
+# is an aggregate) to remove the device in use and to switch
 # devices with changeDevice, checking that the engine neither crashes nor
 # stays silent and that Dart is told.
 #

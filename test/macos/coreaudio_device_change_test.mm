@@ -3,8 +3,8 @@
 // (miniaudio's default-device tracking in soloud_miniaudio.cpp's backend).
 //
 // The test creates a process-private aggregate device (over BlackHole when
-// it is installed, else over the current default output), so nothing about
-// the Mac's audio setup is changed by default:
+// installed, else the default output or a built-in output if the default
+// is an aggregate). The Mac's audio setup is unchanged by default:
 //   * the engine opened on that device plays (its voice mixes);
 //   * the device is removed while in use (the aggregate is destroyed): the
 //     process neither crashes nor hangs, Dart is told, and the engine plays
@@ -141,12 +141,34 @@ static void defaultOutputCase(const std::string &subUID) {
     dispose();
 }
 
+// fork: A nested aggregate can be listed by CoreAudio with zero output
+// streams. Use a real subdevice for the fixture and keep the user's
+// aggregate as the default output for the recovery and switching checks.
+static AudioObjectID aggregateBase() {
+    const auto blackHole = catest::findOutputByName("BlackHole");
+    if (blackHole != kAudioObjectUnknown) return blackHole;
+    const auto output = catest::defaultOutput();
+    if (output == kAudioObjectUnknown) return output;
+    auto transport = [](AudioObjectID id) {
+        const auto property = catest::addr(kAudioDevicePropertyTransportType);
+        UInt32 type = 0, size = sizeof(type);
+        if (AudioObjectGetPropertyData(id, &property, 0, nullptr, &size, &type) != noErr)
+            return UInt32{0};
+        return type;
+    };
+    if (transport(output) == kAudioDeviceTransportTypeAggregate) {
+        for (auto id : catest::allDevices())
+            if (catest::hasOutput(id) && transport(id) == kAudioDeviceTransportTypeBuiltIn)
+                return id;
+    }
+    return output;
+}
+
 int main(int argc, char **argv) {
     parseArgs(argc, argv);
     @autoreleasepool {
         catest::SystemAudioRestorer::instance(); // handlers installed first
-        AudioObjectID sub = catest::findOutputByName("BlackHole");
-        if (sub == kAudioObjectUnknown) sub = catest::defaultOutput();
+        const AudioObjectID sub = aggregateBase();
         if (sub == kAudioObjectUnknown) {
             std::printf("SKIPPED: no output device\n");
             return 0;

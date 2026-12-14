@@ -543,7 +543,8 @@ void PullBufferStreamInstance::pauseForBuffering() {
   // A pause the user asked for with a fade may still be fading
   // (DECLICK_PAUSE): it stays the user's, so data that arrives must not
   // resume the voice.
-  const bool pausing = mDeclickAction == AudioSourceInstance::DECLICK_PAUSE;
+  const bool pausing = mDeclickAction == AudioSourceInstance::DECLICK_PAUSE ||
+      mDeclickAction == AudioSourceInstance::DECLICK_GROUP_PAUSE; // fork: user group pause
   // As BufferStreamInstance::getAudio() does, with the audio mutex the mixer
   // holds. The buffering check of a delivery resumes the voice
   // (PullBufferStream::checkBuffering()); it reads the pause under the mutex,

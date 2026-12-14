@@ -295,7 +295,9 @@ namespace SoLoud
 			// its position at the end of the source's audio, reading nothing
 			// more, then fades and is paused, as with DECLICK_PAUSE. See
 			// Soloud::pauseStarvedVoice_internal().
-			DECLICK_STARVED = 4
+			DECLICK_STARVED = 4,
+			// fork: A silent ticking member follows its audible group peer.
+			DECLICK_GROUP_PAUSE = 5
 		};
 		// Seconds a voice waits in silence after a DECLICK_HOLD ramp, and
 		// seconds its gain then takes to go back to 1.
@@ -317,7 +319,8 @@ namespace SoLoud
 		// whoever asks.
 		bool goesToPause() const
 		{
-			return mDeclickAction == DECLICK_PAUSE || mDeclickAction == DECLICK_STARVED;
+			return mDeclickAction == DECLICK_PAUSE || mDeclickAction == DECLICK_STARVED ||
+				mDeclickAction == DECLICK_GROUP_PAUSE; // fork: group pause completion
 		}
 		// Output samples before a fade that a seek waits for is over (see
 		// Soloud::getFadeOutTimeLeft()), 0 with none. At least one while the
@@ -326,6 +329,7 @@ namespace SoLoud
 		time fadeOutSamplesLeft() const
 		{
 			if (mDeclickAction != DECLICK_HOLD && mDeclickAction != DECLICK_PAUSE &&
+				mDeclickAction != DECLICK_GROUP_PAUSE && // fork: muted group member
 				(mDeclickAction != DECLICK_STARVED || mDeclickDelaySamples != 0))
 				return 0;
 			const time samples = (time)mDeclickDelaySamples + (time)mDeclickSamplesLeft;

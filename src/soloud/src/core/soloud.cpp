@@ -2934,7 +2934,7 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 				}
 			}
 			unsigned int c, k;
-			for (c = 0; c < aVoice->mChannels; c++)
+			for (c = 0; aScratch != NULL && c < aVoice->mChannels; c++) // fork: ticking needs only the ramp clock
 			{
 				float *d = aScratch + c * aBufferSize + pos;
 				if (step != 0)
@@ -3484,6 +3484,11 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 					// Move source pointer onwards (writesamples may be zero)
 					voice->mSrcOffset += writesamples * step_fixed;
 				}
+
+				// fork: A muted group peer consumes the same ramp as its audible
+				// member, without processing samples that will never be heard.
+				if (voice->mDeclickAction == AudioSourceInstance::DECLICK_GROUP_PAUSE)
+					applyDeclick(voice, NULL, aSamplesToRead, aBufferSize, mSamplerate);
 
 				// clear voice if the sound is over
 				// ###### flutter_soloud local patch (voice tail) ######
@@ -4044,7 +4049,13 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 				if (voice == NULL || voice->mDeclickAction == AudioSourceInstance::DECLICK_NONE)
 					continue;
 				bool end = voice->mDeclickSamplesLeft == 0 ||
-					!mixed[i] || (voice->mFlags & AudioSourceInstance::INAUDIBLE);
+					// fork: Starvation can physically pause a ticking peer first.
+					(voice->mDeclickAction == AudioSourceInstance::DECLICK_GROUP_PAUSE &&
+					 (voice->mFlags & AudioSourceInstance::PAUSED)) ||
+					!mixed[i] || ((voice->mFlags & AudioSourceInstance::INAUDIBLE) &&
+						// fork: A ticking muted group peer still has a ramp clock.
+						!(voice->mDeclickAction == AudioSourceInstance::DECLICK_GROUP_PAUSE &&
+						  (voice->mFlags & AudioSourceInstance::INAUDIBLE_TICK)));
 				unsigned int bus = voice->mBusHandle;
 				unsigned int depth;
 				for (depth = 0; !end && bus != 0 && depth < VOICE_COUNT; depth++)
@@ -4076,6 +4087,7 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 					voice->mDeclickAction = AudioSourceInstance::DECLICK_NONE;
 					setVoicePause_internal(i, 1);
 					break;
+				case AudioSourceInstance::DECLICK_GROUP_PAUSE: // fork: muted group peer
 				case AudioSourceInstance::DECLICK_PAUSE:
 					// The gain stays at silence: resuming sets it.
 					voice->mDeclickGain = voice->mDeclickTarget;

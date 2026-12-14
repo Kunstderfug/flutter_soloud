@@ -3702,6 +3702,8 @@ interface class SoLoud with _SoLoudForkApi {
   /// - a sound that is not being heard is paused at once, as without
   ///   [fade]: one that has not started yet (see [playScheduled]), one at
   ///   volume 0, and every sound while the audio device is not running.
+  ///   A muted group member that keeps advancing follows the audible group
+  ///   fade before pausing, so repeated pauses keep their audio aligned.
   /// - resuming during the fade out turns it back from where it is, and
   ///   pausing during the fade in does the same. Without [fade] the pause or
   ///   the resume is immediate, also during a fade.

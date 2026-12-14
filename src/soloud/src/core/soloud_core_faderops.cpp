@@ -23,6 +23,7 @@ freely, subject to the following restrictions:
 */
 
 #include "soloud_internal.h"
+#include "soloud_fork_group_pause.h" // fork: ticking muted group members
 
 // Core operations related to faders (not including filters)
 
@@ -637,7 +638,15 @@ namespace SoLoud
 			setPause(aVoiceHandle, aPause);
 			return;
 		}
-		FOR_ALL_VOICES_PRE
+		// fork: Resolve the group once, under the same lock as its ramps.
+		lockAudioMutex_internal();
+		handle single[2] = { aVoiceHandle, 0 };
+		const handle* group = voiceGroupHandleToArray_internal(aVoiceHandle);
+		const ForkGroupPause pause = forkGroupPause(*this, aPause ? group : NULL, aFadeTime);
+		for (const handle* h = group != NULL ? group : single; *h; ++h)
+		{
+			const int ch = getVoiceFromHandle_internal(*h);
+			if (ch < 0) continue;
 			AudioSourceInstance *voice = mVoice[ch];
 			const bool paused = (voice->mFlags & AudioSourceInstance::PAUSED) != 0;
 			if (voice->mDeclickAction == AudioSourceInstance::DECLICK_STOP)
@@ -646,7 +655,11 @@ namespace SoLoud
 			}
 			else if (aPause && !paused)
 			{
-				const time samples = isVoiceHeard_internal(ch) ? declickSamples_internal(ch, 0.0f, aFadeTime) : 0;
+				const bool heard = isVoiceHeard_internal(ch);
+				// fork: Keep ticking peers on the group ramp if they become muted.
+				const bool followsGroup = pause.ticking[ch] && pause.samples >= 1;
+				const time samples = heard ? declickSamples_internal(ch, 0.0f, aFadeTime) :
+					(followsGroup ? pause.samples : 0);
 				if (!(samples >= 1))
 				{
 					// As setPause().
@@ -661,7 +674,8 @@ namespace SoLoud
 				{
 					// A starved voice keeps its position there.
 					declickRamp_internal(ch, 0.0f, samples, voice->goesToPause() ?
-						voice->mDeclickAction : AudioSourceInstance::DECLICK_PAUSE);
+						voice->mDeclickAction : (followsGroup ? AudioSourceInstance::DECLICK_GROUP_PAUSE :
+							AudioSourceInstance::DECLICK_PAUSE));
 				}
 			}
 			else if (!aPause && paused)
@@ -674,7 +688,8 @@ namespace SoLoud
 			{
 				declickRamp_internal(ch, 1.0f, declickSamples_internal(ch, 1.0f, aFadeTime), AudioSourceInstance::DECLICK_NONE);
 			}
-		FOR_ALL_VOICES_POST
+		}
+		unlockAudioMutex_internal();
 	}
 
 	// ###### flutter_soloud local patch (declick) ######

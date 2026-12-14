@@ -1,6 +1,6 @@
 ---
 name: flutter-soloud-playback
-version: 14
+version: 15
 description: Teaches everyday playback control in the flutter_soloud package — play()/playSource, pause/stop/seek, looping regions, play speed, per-play pitch/volume variation, voice limit and protection, and voice groups. Use when the user asks to play a sound or sound effect, play the same sound many times (gunshots, footsteps, hits, UI clicks), loop music or an engine hum, pause/resume/stop playback or build a pause menu, seek or show position, loop a region of a track, change playback speed, or manage concurrent voices with flutter_soloud. For repeated sounds on a regular cadence, the lowest latency on a tap, or sample-accurate timing (playClocked, playScheduled), see flutter-soloud-scheduling.
 ---
 
@@ -94,7 +94,7 @@ SoLoud.instance.pauseSwitch(handle, fade: fade);
 
 - Pausing cuts the sound where it is, and resuming starts it there at full level: both are heard as a click when the sound is loud at that point. `fade` (off by default, 10 to 20 ms are enough) fades the sound out before the pause, and in at the resume.
 - The calls return at once. `getPause` reports the state that was asked for: `true` as soon as a pause with a fade is requested, while the sound still fades. During that fade the position still moves on and filters still run.
-- A sound that is not heard (not started yet, at volume 0, or while the audio device is not running) is paused at once. Resuming during the fade out turns the fade back from where it is, so a quick pause and resume is not a gap.
+- A sound that is not heard (not started yet, at volume 0, or while the audio device is not running) is paused at once. On a voice group, muted members that keep advancing follow the audible members through the pause fade, so repeated pauses keep their audio aligned when unmuted. An entirely silent group still pauses at once. Resuming during the fade out turns the fade back from where it is, so a quick pause and resume is not a gap.
 - A resume without `fade` puts the sound back at full level at once, also during a fade out.
 - The fade is not the volume of the handle: `getVolume` and `setVolume` are not affected. It works on a voice group and on the handle of a mixing bus too.
 

@@ -10,6 +10,7 @@
 - feat: `seekPrecise(handle, seconds)` seeks to a time given in seconds as a double, so a seek can land on an exact source frame (a `Duration` is only microsecond-precise). On the web it falls back to `seek`, which has float precision.
 
 ###### Behaviour changes
+- A faded voice-group pause keeps muted members that are still advancing aligned with the audible members. Repeated pauses no longer leave their audio behind when unmuted; a single silent voice and an entirely silent group still pause immediately.
 - Repeating voices report an inexact playback anchor because their overlapping passes have no single source cursor. Seeking them preserves the target source-frame counter.
 - A looping in-memory sound whose loop start is not a whole frame now restarts on the exact loop-start frame. It could start one frame off.
 - After a seek, the position of an in-memory sound follows the frame the source really reads next.

@@ -275,6 +275,8 @@ conflict. Each has a test that fails, named in brackets.
   and the compiled initializer with node, and calls through dart2wasm
   trampolines in JavaScriptCore with and without the guard]
 
+- **Group pause alignment.** `soloud_fork_group_pause.h` keeps advancing muted members with the audible peer's pause ramp. `DECLICK_GROUP_PAUSE` must count down in the ticking mix path and participate in `goesToPause`, fade completion, checkpoint journaling and stream user-pause ownership. Inaudibility alone must not complete this ramp; a virtual/held/starved/stopping voice keeps its earlier semantics. Single muted voices and all-silent groups pause immediately. [`test/fork/run_group_pause_alignment_test.sh` checks ten pause/resume cycles at 44.1/48 kHz, independent source consumption, real RELEASED PCM streams and actual channel audio after unmute; `test/common/declick_test.sh` retains upstream single-voice and control coverage]
+
 ## GPhil compatibility
 
 - **Mocks.** GPhil mocks `SoLoud` with mocktail

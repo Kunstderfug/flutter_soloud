@@ -326,7 +326,8 @@ unsigned int BufferStreamInstance::getAudio(float *aBuffer,
       // (DECLICK_PAUSE): it stays the user's, and data that arrives must not
       // resume the voice.
       const bool pausing =
-          mDeclickAction == SoLoud::AudioSourceInstance::DECLICK_PAUSE;
+          mDeclickAction == SoLoud::AudioSourceInstance::DECLICK_PAUSE ||
+          mDeclickAction == SoLoud::AudioSourceInstance::DECLICK_GROUP_PAUSE; // fork: user group pause
       // False when the voice is paused already, or fades out to be stopped.
       bool startsToWait = false;
       if (mParent->mThePlayer != nullptr) {

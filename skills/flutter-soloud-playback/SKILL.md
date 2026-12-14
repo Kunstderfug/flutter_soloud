@@ -1,6 +1,6 @@
 ---
 name: flutter-soloud-playback
-version: 15
+version: 16
 description: Teaches everyday playback control in the flutter_soloud package — play()/playSource, pause/stop/seek, looping regions, play speed, per-play pitch/volume variation, voice limit and protection, and voice groups. Use when the user asks to play a sound or sound effect, play the same sound many times (gunshots, footsteps, hits, UI clicks), loop music or an engine hum, pause/resume/stop playback or build a pause menu, seek or show position, loop a region of a track, change playback speed, or manage concurrent voices with flutter_soloud. For repeated sounds on a regular cadence, the lowest latency on a tap, or sample-accurate timing (playClocked, playScheduled), see flutter-soloud-scheduling.
 ---
 
@@ -250,6 +250,18 @@ SoLoud.instance.destroyVoiceGroup(group);         // does NOT stop the voices in
 ```
 
 Only live voice handles are added: ended voices and other groups are skipped.
+
+To replace a set of playing voices with a prepared one (the same music at another tempo or position), hand over in one step instead of pausing one set and starting the other, between which a block of audio can be mixed:
+
+```dart
+SoLoud.instance.handoffVoiceGroups(
+  outgoing: current, // voice handles, not group handles: fade out, then pause
+  incoming: next,    // played with `paused: true` and moved into place: fade in
+  fade: const Duration(milliseconds: 20),
+);
+```
+
+It throws without changing any voice if a list is empty, has more than 64 handles or repeats one, if no outgoing voice is left, or if an incoming voice is missing, not paused or scheduled. Play both sides through the same buses, keep both within `getMaxActiveVoiceCount()`, and give incoming streams their data first. An outgoing voice that is already paused counts, so check yourself that something was playing if that matters. The old voices stay paused: stop them when they are no longer needed.
 
 ## Proactively recommend
 

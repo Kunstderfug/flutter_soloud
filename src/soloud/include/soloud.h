@@ -132,6 +132,25 @@ namespace SoLoud
 		VOICE_GROUP_START_DEADLINE_REACHED = 8
 	};
 
+	// fork: result of handoffVoiceGroups
+	// (soloud_core_voicegroup_handoff.cpp).
+	enum VoiceGroupHandoffResult
+	{
+		VOICE_GROUP_HANDOFF_SUCCESS = 0,
+		VOICE_GROUP_HANDOFF_BACKEND_NOT_INITIALIZED = 1,
+		// A list is missing, empty or too long, the fade is negative or not
+		// finite, or a handle is malformed, a group, or listed twice.
+		VOICE_GROUP_HANDOFF_INVALID_INPUT = 2,
+		// No outgoing voice is left, other than ones fading to a stop.
+		VOICE_GROUP_HANDOFF_OUTGOING_ENDED = 3,
+		VOICE_GROUP_HANDOFF_INCOMING_NOT_FOUND = 4,
+		// An incoming voice is not paused, is stopping, or has a start, a
+		// pause or a stop scheduled.
+		VOICE_GROUP_HANDOFF_INCOMING_NOT_READY = 5
+	};
+	// fork: the most voices each side of handoffVoiceGroups takes.
+	static const unsigned int VOICE_GROUP_HANDOFF_MAX_HANDLES = 64;
+
 	// fork: per-voice result of getPlaybackAnchors
 	// (soloud_core_playback_anchor.cpp). Same order as PlaybackAnchorState in
 	// src/enums.h and lib/src/fork/playback_anchor.dart.
@@ -846,6 +865,16 @@ namespace SoLoud
 		// prepared member of a voice group. Failures leave all voices and the
 		// group unchanged.
 		VoiceGroupStartResult scheduleVoiceGroupStartAt(handle aVoiceGroupHandle, handle aRequiredMainHandle, int aExpectedMemberCount, time aEngineDeadline);
+		// fork: under one lock hold, pause the outgoing voices at the end of a
+		// fade to silence and release the paused incoming ones with a fade in
+		// of the same length. Both start with the same mixed block; they line
+		// up in the output when both sides play through the same active buses.
+		// An outgoing voice that is already paused counts and stays paused.
+		// With audio rendered ahead both sides change at the write head, also
+		// with a fade of 0. Anything but success leaves every voice as it was.
+		// aFadeOut false pauses the outgoing voices at once, for a device that
+		// mixes nothing (soloud_core_voicegroup_handoff.cpp).
+		VoiceGroupHandoffResult handoffVoiceGroups(const handle *aOutgoing, unsigned int aOutgoingCount, const handle *aIncoming, unsigned int aIncomingCount, time aFadeTime, bool aFadeOut = true);
 		// fork: under one lock hold, where each voice's next unread source
 		// frame is heard on the engine timeline. aValues gets
 		// PLAYBACK_ANCHOR_VALUES doubles per handle, aStates one
@@ -1164,6 +1193,11 @@ namespace SoLoud
 		// Start a ramp of the declick gain of the voice, followed by
 		// aAction (AudioSourceInstance::DECLICK_ACTION).
 		void declickRamp_internal(unsigned int aVoice, float aTarget, time aSamples, int aAction);
+		// fork: setPauseWithFade() for one voice. aGroupSamples is the group's
+		// ramp when the voice must tick along with it, or 0. aRetroactive
+		// lets a pause at once reach back to the playhead when audio is
+		// rendered ahead; without it the pause lands at the write head.
+		void setVoicePauseWithFade_internal(unsigned int aVoice, bool aPause, time aFadeTime, time aGroupSamples, bool aRetroactive);
 		// stopWithFade() for one voice. aFadeTime is greater than 0.
 		void stopVoiceWithFade_internal(unsigned int aVoice, time aFadeTime);
 		// The voice is silent and waits there: arm its way back.

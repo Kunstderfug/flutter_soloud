@@ -671,6 +671,16 @@ external int wasmScheduleVoiceGroupStartAt(
   double engineDeadline,
 );
 
+// fork: atomic voice-group handoff.
+@JS('Module_soloud._handoffVoiceGroups')
+external int wasmHandoffVoiceGroups(
+  int outgoingPtr,
+  int outgoingCount,
+  int incomingPtr,
+  int incomingCount,
+  double fadeSeconds,
+);
+
 // fork: loaded-source loudness.
 @JS('Module_soloud._getLoadedSourcePcmInfo')
 external int wasmGetLoadedSourcePcmInfo(

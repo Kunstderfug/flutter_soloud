@@ -7266,6 +7266,65 @@ interface class SoLoud with _SoLoudForkApi {
     engineDeadline,
   );
 
+  /// Hands playback over from the [outgoing] voices to the [incoming] ones in
+  /// one step: the outgoing voices fade to silence over [fade] and pause, and
+  /// the incoming voices, prepared and paused, start with a fade in of the
+  /// same length.
+  ///
+  /// Both changes are made under one engine lock hold, so no audio is ever
+  /// mixed between them. With separate [setPause] calls a block can be mixed
+  /// after the first, in which both sides play at full level or neither does.
+  ///
+  /// ```dart
+  /// // `next` holds voices played with `paused: true` and moved into place.
+  /// SoLoud.instance.handoffVoiceGroups(
+  ///   outgoing: current,
+  ///   incoming: next,
+  ///   fade: const Duration(milliseconds: 20),
+  /// );
+  /// ```
+  ///
+  /// Each list holds 1 to 64 voices, not voice groups, and no voice is listed
+  /// twice. Every incoming voice must be paused, with its fade out over, and
+  /// have no start, pause or stop scheduled. Outgoing voices that have ended
+  /// are ignored as long as one is left; a voice fading to a stop counts as
+  /// ended.
+  ///
+  /// When this method returns, the handoff is made. When it throws, no voice
+  /// has changed.
+  ///
+  /// What the caller has to ensure:
+  /// - **The same buses.** The two sides are sure to change at the same mixed
+  ///   block, which is not always the same audible moment: a bus mixes ahead
+  ///   in blocks of its own. They line up when both sides play through the
+  ///   same buses, and those buses are playing.
+  /// - **Enough voices.** During the fade both sides play, so both have to
+  ///   fit in [getMaxActiveVoiceCount].
+  /// - **Enough data.** An incoming stream needs its audio at hand; one that
+  ///   runs out of data is silent, and the handoff does not wait for it.
+  /// - **The intent.** An outgoing voice that is already paused counts, and
+  ///   stays paused, so this method also starts the incoming voices when
+  ///   nothing was playing. Check first if that is not wanted.
+  ///
+  /// The voices keep their volume, position, loop and group membership. Muted
+  /// outgoing voices that keep advancing pause together with the audible
+  /// ones, as in a faded pause of a voice group.
+  ///
+  /// With [Duration.zero] the voices switch at once, without a fade. When
+  /// audio is rendered ahead, the change, with or without a fade, is heard
+  /// after the audio already rendered.
+  ///
+  /// Throws [SoLoudNotInitializedException] if the engine is not initialized,
+  /// [ArgumentError] for a list that is empty, too long or names a voice
+  /// twice and for a negative [fade], and a [SoLoudCppException] if no
+  /// outgoing voice is left or an incoming one is missing, playing, stopping,
+  /// scheduled or a voice group.
+  void handoffVoiceGroups({
+    required List<SoundHandle> outgoing,
+    required List<SoundHandle> incoming,
+    required Duration fade,
+  }) => _forkHandoffVoiceGroups(outgoing, incoming, fade);
+
   /// Reads, under one engine lock hold, where each voice in [handles] hears
   /// its next unread source frame on the engine timeline.
   ///

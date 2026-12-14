@@ -7113,4 +7113,15 @@ namespace soloud_fork
     const PlayerPin pin(PlayerPinKind::operation, PlayerPin::WaitForTeardown{});
     barrier(pin.get());
   }
+
+  PlayerErrors withPlayerOperation(PlayerErrors (*operation)(Player &, void *),
+                                   void *context) noexcept
+  {
+    return noThrow([&]
+                   {
+      const PlayerPin pin(PlayerPinKind::operation);
+      if (pin.get() == nullptr || !pin.get()->isInited())
+        return backendNotInited;
+      return operation(*pin.get(), context); });
+  }
 } // namespace soloud_fork

@@ -81,6 +81,16 @@
       int expectedMemberCount,
       double engineDeadline);
 
+  /// @brief Pause the [outgoing] voices at the end of a fade to silence and
+  /// release the paused [incoming] ones with a fade in of the same length, in
+  /// one audio-mutex hold. Any error leaves every voice unchanged, and after
+  /// the voices have changed the result is always noError.
+  PlayerErrors handoffVoiceGroups(const SoLoud::handle *outgoing,
+                                  unsigned int outgoingCount,
+                                  const SoLoud::handle *incoming,
+                                  unsigned int incomingCount,
+                                  double fadeTime);
+
   // Playback anchors.
 
   /// @brief Under one audio-mutex hold, where each voice's next unread source

@@ -68,6 +68,7 @@ void main() {
       soloud.cancelCapture,
       soloud.captureClockSnapshot,
       soloud.captureLevelSnapshot,
+      soloud.handoffVoiceGroups,
       soloud.getPlaybackAnchors,
       soloud.seekPrecise,
       soloud.setLoopGap,

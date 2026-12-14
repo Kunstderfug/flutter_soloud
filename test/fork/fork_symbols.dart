@@ -43,8 +43,9 @@ const forkFfiSymbols = {
   'stopCapture',
   // Device idle stop.
   'requestAudioDeviceIdleStop',
-  // Atomic voice-group start (bound on the web).
+  // Atomic voice-group start and handoff (bound on the web).
   'scheduleVoiceGroupStartAt',
+  'handoffVoiceGroups',
   // Playback anchors.
   'getPlaybackAnchors',
   'seekPrecise',

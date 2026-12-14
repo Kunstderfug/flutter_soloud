@@ -1,6 +1,6 @@
 // fork: GPhil's additions to the abstract bindings: native capture, the
-// domain idle stop, atomic voice-group start, playback anchors and the
-// loaded-source loudness measurement. FlutterSoLoudFfi gets them from
+// domain idle stop, atomic voice-group start and handoff, playback anchors
+// and the loaded-source loudness measurement. FlutterSoLoudFfi gets them from
 // fork/bindings_ffi_fork.dart and FlutterSoLoudWeb from
 // fork/bindings_player_web_fork.dart. See FORK_MAINTENANCE.md.
 part of '../bindings/bindings_player.dart';
@@ -22,6 +22,16 @@ mixin _FlutterSoLoudForkApi {
     SoundHandle requiredMain,
     int expectedMemberCount,
     Duration engineDeadline,
+  );
+
+  /// Under one engine lock hold, fade every live voice of [outgoing] to a
+  /// pause and release every paused voice of [incoming], both over [fade].
+  /// Any error but [PlayerErrors.noError] means that nothing changed.
+  @mustBeOverridden
+  PlayerErrors handoffVoiceGroups(
+    List<SoundHandle> outgoing,
+    List<SoundHandle> incoming,
+    Duration fade,
   );
 
   /// Under one engine lock hold, where each voice in [handles] (1 to 64 of

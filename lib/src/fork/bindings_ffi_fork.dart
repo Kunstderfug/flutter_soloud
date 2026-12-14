@@ -421,6 +421,32 @@ mixin _FlutterSoLoudFfiFork on FlutterSoLoud {
   }
 
   @override
+  PlayerErrors handoffVoiceGroups(
+    List<SoundHandle> outgoing,
+    List<SoundHandle> incoming,
+    Duration fade,
+  ) {
+    return using((arena) {
+      ffi.Pointer<ffi.UnsignedInt> idsOf(List<SoundHandle> handles) {
+        final ids = arena<ffi.UnsignedInt>(handles.length);
+        for (var i = 0; i < handles.length; i++) {
+          ids[i] = handles[i].id;
+        }
+        return ids;
+      }
+
+      final error = native.handoffVoiceGroups(
+        idsOf(outgoing),
+        outgoing.length,
+        idsOf(incoming),
+        incoming.length,
+        fade.toDouble(),
+      );
+      return PlayerErrors.values[error.value];
+    });
+  }
+
+  @override
   ({PlayerErrors error, PlaybackAnchors? result}) getPlaybackAnchors(
     List<SoundHandle> handles,
   ) {

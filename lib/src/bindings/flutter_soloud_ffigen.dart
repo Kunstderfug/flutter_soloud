@@ -1307,6 +1307,58 @@ external int getVoiceCount();
 @ffi.Native<ffi.Double Function(ffi.UnsignedInt)>()
 external double getVolume(int handle);
 
+/// Pause the outgoing voices at the end of a fade to silence and release the
+/// paused incoming voices with a fade in of the same length, in one
+/// audio-mutex hold, so the mixer never sees one without the other. The
+/// lists hold 1..64 voice handles each, with no voice groups and no handle
+/// twice. fadeSeconds 0 switches at once; with audio rendered ahead that is
+/// at the write head, as any other fade.
+///
+/// The two sides line up in the output only when they play through the same
+/// active buses, within the active voice limit, with their data ready. An
+/// outgoing voice that is already paused counts and stays paused.
+///
+/// noError: both sides have changed. Any other result: neither has.
+/// backendNotInited: the engine is not initialized. nullPointer: a list is
+/// null. invalidParameter: a bad count, fade or handle, or an incoming voice
+/// that is not paused, is stopping or is scheduled. soundHandleNotFound: an
+/// incoming voice is gone, or no outgoing voice is left; outgoing voices
+/// that ended are ignored while another is there.
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Int,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Int,
+    ffi.Double,
+  )
+>(symbol: 'handoffVoiceGroups')
+external int _handoffVoiceGroups(
+  ffi.Pointer<ffi.UnsignedInt> outgoing,
+  int outgoingCount,
+  ffi.Pointer<ffi.UnsignedInt> incoming,
+  int incomingCount,
+  double fadeSeconds,
+);
+
+PlayerErrors handoffVoiceGroups(
+  ffi.Pointer<ffi.UnsignedInt> outgoing,
+  int outgoingCount,
+  ffi.Pointer<ffi.UnsignedInt> incoming,
+  int incomingCount,
+  double fadeSeconds,
+) {
+  return PlayerErrors.fromValue(
+    _handoffVoiceGroups(
+      outgoing,
+      outgoingCount,
+      incoming,
+      incomingCount,
+      fadeSeconds,
+    ),
+  );
+}
+
 /// Initialize the player. Must be called before any other player functions.
 ///
 /// [sampleRate] the sample rate. Usually is 22050, 44100 (CD quality) or

@@ -12,6 +12,8 @@
 #ifndef FORK_BINDINGS_INTERNAL_H
 #define FORK_BINDINGS_INTERNAL_H
 
+#include "../enums.h"
+
 #include <mutex>
 
 class Player;
@@ -46,6 +48,13 @@ namespace soloud_fork
   /// (possibly null). The callback must not wait for teardown or shut plugins
   /// down: both can need this pin to be released.
   void withPlayerLifetimePin(void (*barrier)(Player *));
+
+  /// Runs [operation] on the initialized Player under a counted operation
+  /// PlayerPin, as the upstream exports do, so a teardown waits for it. Returns
+  /// backendNotInited without calling it when there is no such Player or a
+  /// teardown has begun. No C++ exception leaves it.
+  PlayerErrors withPlayerOperation(PlayerErrors (*operation)(Player &, void *),
+                                   void *context) noexcept;
 
   /// Called by dispose while it excludes Player pins, after
   /// Player::dispose() and before the Player is destroyed.

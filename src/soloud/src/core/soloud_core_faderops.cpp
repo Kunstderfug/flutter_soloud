@@ -647,49 +647,58 @@ namespace SoLoud
 		{
 			const int ch = getVoiceFromHandle_internal(*h);
 			if (ch < 0) continue;
-			AudioSourceInstance *voice = mVoice[ch];
-			const bool paused = (voice->mFlags & AudioSourceInstance::PAUSED) != 0;
-			if (voice->mDeclickAction == AudioSourceInstance::DECLICK_STOP)
-			{
-				// Ending.
-			}
-			else if (aPause && !paused)
-			{
-				const bool heard = isVoiceHeard_internal(ch);
-				// fork: Keep ticking peers on the group ramp if they become muted.
-				const bool followsGroup = pause.ticking[ch] && pause.samples >= 1;
-				const time samples = heard ? declickSamples_internal(ch, 0.0f, aFadeTime) :
-					(followsGroup ? pause.samples : 0);
-				if (!(samples >= 1))
-				{
-					// As setPause().
-					if (!retroactiveParam_internal(ch, RetroJournalEntry::PARAM_PAUSE, 1.0f, 0, playheadTimeLocked_internal()))
-					{
-						setVoicePause_internal(ch, 1);
-						journalParam_internal(ch, mVoice[ch]->mPlayIndex, RetroJournalEntry::PARAM_PAUSE, 1.0f, mStreamTime, 0);
-					}
-				}
-				else if (!voice->goesToPause() ||
-					(time)voice->mDeclickDelaySamples + (time)voice->mDeclickSamplesLeft > samples)
-				{
-					// A starved voice keeps its position there.
-					declickRamp_internal(ch, 0.0f, samples, voice->goesToPause() ?
-						voice->mDeclickAction : (followsGroup ? AudioSourceInstance::DECLICK_GROUP_PAUSE :
-							AudioSourceInstance::DECLICK_PAUSE));
-				}
-			}
-			else if (!aPause && paused)
-			{
-				setVoicePause_internal(ch, 0);
-				voice->mDeclickGain = 0.0f;
-				declickRamp_internal(ch, 1.0f, declickSamples_internal(ch, 1.0f, aFadeTime), AudioSourceInstance::DECLICK_NONE);
-			}
-			else if (!aPause && voice->goesToPause())
-			{
-				declickRamp_internal(ch, 1.0f, declickSamples_internal(ch, 1.0f, aFadeTime), AudioSourceInstance::DECLICK_NONE);
-			}
+			setVoicePauseWithFade_internal(ch, aPause, aFadeTime, pause.ticking[ch] ? pause.samples : 0, true);
 		}
 		unlockAudioMutex_internal();
+	}
+
+	// fork: the part of setPauseWithFade() for one voice, shared with
+	// handoffVoiceGroups().
+	void Soloud::setVoicePauseWithFade_internal(unsigned int aVoice, bool aPause, time aFadeTime, time aGroupSamples, bool aRetroactive)
+	{
+		SOLOUD_ASSERT(mInsideAudioThreadMutex);
+		AudioSourceInstance *voice = mVoice[aVoice];
+		const bool paused = (voice->mFlags & AudioSourceInstance::PAUSED) != 0;
+		if (voice->mDeclickAction == AudioSourceInstance::DECLICK_STOP)
+		{
+			// Ending.
+		}
+		else if (aPause && !paused)
+		{
+			const bool heard = isVoiceHeard_internal(aVoice);
+			// fork: Keep ticking peers on the group ramp if they become muted.
+			const bool followsGroup = aGroupSamples >= 1;
+			const time samples = heard ? declickSamples_internal(aVoice, 0.0f, aFadeTime) :
+				(followsGroup ? aGroupSamples : 0);
+			if (!(samples >= 1))
+			{
+				// As setPause().
+				if (!aRetroactive ||
+					!retroactiveParam_internal(aVoice, RetroJournalEntry::PARAM_PAUSE, 1.0f, 0, playheadTimeLocked_internal()))
+				{
+					setVoicePause_internal(aVoice, 1);
+					journalParam_internal(aVoice, mVoice[aVoice]->mPlayIndex, RetroJournalEntry::PARAM_PAUSE, 1.0f, mStreamTime, 0);
+				}
+			}
+			else if (!voice->goesToPause() ||
+				(time)voice->mDeclickDelaySamples + (time)voice->mDeclickSamplesLeft > samples)
+			{
+				// A starved voice keeps its position there.
+				declickRamp_internal(aVoice, 0.0f, samples, voice->goesToPause() ?
+					voice->mDeclickAction : (followsGroup ? AudioSourceInstance::DECLICK_GROUP_PAUSE :
+						AudioSourceInstance::DECLICK_PAUSE));
+			}
+		}
+		else if (!aPause && paused)
+		{
+			setVoicePause_internal(aVoice, 0);
+			voice->mDeclickGain = 0.0f;
+			declickRamp_internal(aVoice, 1.0f, declickSamples_internal(aVoice, 1.0f, aFadeTime), AudioSourceInstance::DECLICK_NONE);
+		}
+		else if (!aPause && voice->goesToPause())
+		{
+			declickRamp_internal(aVoice, 1.0f, declickSamples_internal(aVoice, 1.0f, aFadeTime), AudioSourceInstance::DECLICK_NONE);
+		}
 	}
 
 	// ###### flutter_soloud local patch (declick) ######

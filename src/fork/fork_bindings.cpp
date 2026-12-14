@@ -343,6 +343,26 @@ extern "C"
         engineDeadline);
   }
 
+  FFI_PLUGIN_EXPORT enum PlayerErrors handoffVoiceGroups(
+      const unsigned int *outgoing, int outgoingCount,
+      const unsigned int *incoming, int incomingCount, double fadeSeconds)
+  {
+    if (outgoing == nullptr || incoming == nullptr)
+      return nullPointer;
+    if (outgoingCount <= 0 || incomingCount <= 0)
+      return invalidParameter;
+    auto handoff = [&](Player &pinned)
+    {
+      return pinned.handoffVoiceGroups(
+          outgoing, static_cast<unsigned int>(outgoingCount), incoming,
+          static_cast<unsigned int>(incomingCount), fadeSeconds);
+    };
+    return soloud_fork::withPlayerOperation(
+        [](Player &pinned, void *context)
+        { return (*static_cast<decltype(handoff) *>(context))(pinned); },
+        &handoff);
+  }
+
   /////////////////////////////////////////
   /// Playback anchors
   /////////////////////////////////////////

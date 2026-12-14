@@ -88,14 +88,16 @@ void samePosition(Engine& e, SoLoud::handle a, SoLoud::handle b,
 
 // Including controls: both audible, zero fade, and single-voice semantics
 // are not changed to make the mixed-visibility group pass.
-void repeated(unsigned rate, float quietGain, double fade) {
+void repeated(unsigned rate, float quietGain, double fade, bool mustTick) {
   Engine e(rate);
   CountSource a(rate), b(rate);
   a.feed.outputChannel = 0; b.feed.outputChannel = 1;
   const auto ah = e.s.play(a, quietGain, 0, true);
   const auto bh = e.s.play(b, 0.5f, 0, true);
-  e.s.setInaudibleBehavior(ah, true, false);
-  e.s.setInaudibleBehavior(bh, true, false);
+  if (mustTick) {
+    e.s.setInaudibleBehavior(ah, true, false);
+    e.s.setInaudibleBehavior(bh, true, false);
+  }
   const auto g = group(e, ah, bh);
   e.s.setPause(g, false);
   for (unsigned cycle = 0; cycle < 10; ++cycle) {
@@ -170,9 +172,9 @@ void immediateAndExcluded(unsigned rate) {
     e.s.stopAll(); e.s.destroyVoiceGroup(g);
   }
   // Delayed/scheduled members and children of a held bus do not start just
-  // because an audible group peer is fading. A virtual or non-ticking voice
-  // likewise must not be kept waiting for a ramp it cannot mix.
-  for (unsigned kind = 0; kind < 5; ++kind) {
+  // because an audible group peer is fading. A virtual voice cannot mix.
+  // A normal 2D voice at gain zero is still read, as checked in repeated().
+  for (unsigned kind = 0; kind < 4; ++kind) {
     Engine e(rate);
     CountSource audible(rate), other(rate);
     SoLoud::Bus bus;
@@ -185,9 +187,9 @@ void immediateAndExcluded(unsigned rate) {
     } else if (kind == 2) {
       busHandle = e.s.play(bus, 1, 0, true); bh = bus.play(other, 0);
     } else {
-      bh = e.s.play(other, kind == 3 ? 0.25f : 0.0f);
+      bh = e.s.play(other, 0.25f);
     }
-    e.s.setInaudibleBehavior(bh, kind != 3 && kind != 4, false);
+    e.s.setInaudibleBehavior(bh, kind != 3, false);
     if (kind == 3) e.s.setMaxActiveVoiceCount(1);
     e.mix(); e.mix();
     const auto g = group(e, ah, bh);
@@ -331,8 +333,9 @@ int main(int argc, char** argv) {
   ctest::parseArgs(argc, argv);
   for (unsigned rate : {44100u, 48000u}) {
     if (ctest::selected("repeated")) {
-      for (float gain : {0.0f, 0.5f})
-        for (double fade : {0.0, kFade}) repeated(rate, gain, fade);
+      for (bool mustTick : {false, true})
+        for (float gain : {0.0f, 0.5f})
+          for (double fade : {0.0, kFade}) repeated(rate, gain, fade, mustTick);
     }
     if (ctest::selected("semantics")) immediateAndExcluded(rate);
     if (ctest::selected("released")) {

@@ -39,8 +39,12 @@ inline ForkGroupPause forkGroupPause(Soloud& engine, const handle* group,
             bus = engine.mVoice[parent]->mBusHandle;
         }
         if (bus != 0) continue;
+        // A zero-volume 2D voice is still read. Only a voice marked
+        // INAUDIBLE needs INAUDIBLE_TICK to keep consuming its source.
         result.ticking[slot] =
-            (voice->mFlags & AudioSourceInstance::INAUDIBLE_TICK) != 0;
+            (voice->mFlags & (AudioSourceInstance::INAUDIBLE |
+                              AudioSourceInstance::INAUDIBLE_TICK)) !=
+            AudioSourceInstance::INAUDIBLE;
         if (!engine.isVoiceHeard_internal(slot)) continue;
         time samples = engine.declickSamples_internal(slot, 0.0f, fadeTime);
         const time left = (time)voice->mDeclickDelaySamples +

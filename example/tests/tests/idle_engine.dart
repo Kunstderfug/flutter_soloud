@@ -18,7 +18,7 @@ Future<OutputBuffer> testIdleEngineAfterMixingBusDispose() async {
     await delay(100);
     assert(bus.isActive, 'Mixing bus should be active before disposal');
 
-    bus.dispose();
+    await bus.dispose();
 
     // Native idle pausing is deliberately deferred by 500 ms to coalesce
     // rapid stop/start bursts. Sample after that window, then verify the

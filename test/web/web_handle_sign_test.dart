@@ -16,6 +16,8 @@ import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
 import 'dart:typed_data';
 
+import 'package:flutter_soloud/src/bindings/bindings_player.dart'
+    show VoiceEndedEvent;
 import 'package:flutter_soloud/src/bindings/bindings_player_web.dart';
 import 'package:flutter_soloud/src/enums.dart';
 import 'package:flutter_soloud/src/sound_handle.dart';
@@ -126,20 +128,27 @@ void main() {
   test('a voice-ended event carries the same unsigned handle', () async {
     final bindings = FlutterSoLoudWeb();
     await bindings.setDartEventCallbacks();
-    final ended = <int>[];
+    final ended = <VoiceEndedEvent>[];
     final sub = bindings.voiceEndedEventController.stream.listen(ended.add);
-    // What bindings.cpp posts for the ended voice: the handle as an int.
+    // What bindings.cpp posts for the ended voice: the handle as an int and
+    // the position in seconds.
     worker.callMethod<JSAny?>(
       'onmessage'.toJS,
       web.MessageEvent(
         'message',
         web.MessageEventInit(
-          data: {'message': 'voiceEndedCallback', 'value': _signed}.jsify(),
+          data: {
+            'message': 'voiceEndedCallback',
+            'value': _signed,
+            'position': 1.5,
+          }.jsify(),
         ),
       ),
     );
     await Future<void>.delayed(const Duration(milliseconds: 20));
-    expect(ended, [_handle]);
+    expect(ended, [
+      (handle: _handle, position: const Duration(milliseconds: 1500)),
+    ]);
     await sub.cancel();
   });
 
@@ -154,7 +163,7 @@ void main() {
     );
   }
 
-  test('a buffer stream buffering event carries the unsigned handle', () {
+  test('a buffer stream buffering event carries the unsigned handle', () async {
     final handles = <int>[];
     final r = FlutterSoLoudWeb().setBufferStream(
       1 << 20,
@@ -168,10 +177,12 @@ void main() {
     );
     expect(r.error, PlayerErrors.noError);
     deliverBuffering();
+    // The binding runs the callback once the call that raised it is done.
+    await Future<void>.delayed(Duration.zero);
     expect(handles, [_handle]);
   });
 
-  test('a pull stream buffering event carries the unsigned handle', () {
+  test('a pull stream buffering event carries the unsigned handle', () async {
     final handles = <int>[];
     final r = FlutterSoLoudWeb().setPullBufferStream(
       1 << 20,
@@ -187,6 +198,8 @@ void main() {
     );
     expect(r.error, PlayerErrors.noError);
     deliverBuffering();
+    // The binding runs the callback once the call that raised it is done.
+    await Future<void>.delayed(Duration.zero);
     expect(handles, [_handle]);
   });
 }

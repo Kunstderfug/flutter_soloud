@@ -89,13 +89,25 @@ public:
 
   // fork: the fork's public methods (bodies in src/fork/ and src/capture/).
 #include "fork/player_fork_methods.inc"
+  /// @brief The sample rate a playback device works at now.
+  ///
+  /// Static for the reason listPlaybackDevices() is: it is meant to be called
+  /// before the engine exists, to choose the rate to initialize it with.
+  ///
+  /// @param deviceID an ID from listPlaybackDevices(), or -1 for the OS
+  /// default output device.
+  /// @return the rate in Hz, or 0 when the device is not found or the audio
+  /// backend does not report a single rate for it.
+  static unsigned int getPlaybackDeviceSampleRate(int deviceID);
 
   /// @brief Set a function callback triggered when a voice is stopped/ended.
-  void setVoiceEndedCallback(void (*voiceEndedCallback)(unsigned int *));
+  void setVoiceEndedCallback(void (*voiceEndedCallback)(unsigned int *, double));
 
   /// @brief Set a function callback triggered after a voice stops or becomes
-  /// paused and the SoLoud audio mutex has been released.
-  void setVoiceInactiveCallback(void (*voiceInactiveCallback)());
+  /// paused and the SoLoud audio mutex has been released. It runs on the
+  /// mixing thread and returns false when it could not act without waiting;
+  /// the mixer then calls it again after its next mix.
+  void setVoiceInactiveCallback(bool (*voiceInactiveCallback)());
 
   /// @brief Set a function callback triggered when the state of the player
   /// changes.
@@ -110,6 +122,12 @@ public:
 
   /// @brief Return the active sounds.
   int getSoundsCount();
+
+#if defined(SOLOUD_LIFECYCLE_TEST_HOOKS)
+  /// Test-only: how many voices the handle index (mSoundByHandle) maps to a
+  /// sound.
+  int getSoundByHandleCount();
+#endif
 
   /// @brief Returns human readable string of an error.
   /// @param errorCode the error code.
@@ -409,12 +427,17 @@ public:
   /// @param isUserAction true if this pause/unpause comes from the user
   /// (Dart setPause/pauseSwitch). Automatic buffering pauses pass false so
   /// they do not flip the user-paused flag.
+  /// @param fadeTime if greater than 0, a voice that is being heard fades to
+  /// silence over that many seconds before it is paused, and a paused one
+  /// fades in from silence when it resumes (see
+  /// SoLoud::Soloud::setPauseWithFade). Without a running audio device a
+  /// fade out could not advance: the pause is immediate.
   /// @return [noError] if success, [backendNotInited] if the engine is not
   /// initialized, [soundHandleNotFound] if [handle] is not valid. Unpausing
   /// posts an asynchronous device start, so this never reports
   /// [audioDeviceFailedToStart].
   PlayerErrors setPause(unsigned int handle, bool pause,
-                        bool isUserAction = true);
+                        bool isUserAction = true, double fadeTime = 0);
 
   /// @brief Schedule a deferred pause of the audio device. If no voices
   /// remain active after a short delay, the engine is paused. Requests are
@@ -427,6 +450,13 @@ public:
   /// inactive. The lifecycle scheduler performs the authoritative active voice
   /// count check before stopping the device.
   void evaluateAudioDeviceIdle();
+
+  /// @brief evaluateAudioDeviceIdle() for the mixer, after a mix in which a
+  /// voice stopped or paused, without waiting for mInterruptionMutex.
+  /// Returns false, having done nothing, when another thread holds it: an OS
+  /// interruption's handler, or another lifecycle request. The mixer then
+  /// asks again after its next mix.
+  bool requestAudioDeviceIdleFromMixer();
 
   /// @brief Ensure the audio device is started, off the UI thread. Posts an
   /// immediate resume request to the background scheduler so the blocking
@@ -502,6 +532,13 @@ public:
   /// @return true if paused.
   bool getPause(unsigned int handle);
 
+  /// @brief Gets the pause state under SoLoud's audio mutex, once the mix
+  /// block under way has ended (Soloud::getPauseLocked()). getPause() returns
+  /// the state from before that block without waiting, and misses a pause
+  /// the mixer makes in it: for the buffering checks, which must see the
+  /// pause of a stream that ran out of data. Never from the audio thread.
+  bool getPauseLocked(unsigned int handle);
+
   /// @brief Set a sound's relative play speed.
   /// Setting the value to 0 will cause undefined behavior, likely a crash.
   /// Change the relative play speed of a sample. This changes the effective
@@ -546,7 +583,10 @@ public:
 
   /// @brief Record the new voice [handle] of [sound]. If an allocation fails
   /// the voice is stopped and the exception rethrown.
-  void registerVoice(ActiveSound &sound, SoLoud::handle handle,
+  /// @return false, with the voice stopped, if [sound] was disposed after
+  /// the caller looked it up (the caller pins it, see SoundUse): the
+  /// disposal did not see the voice to stop it.
+  bool registerVoice(ActiveSound &sound, SoLoud::handle handle,
                      bool userPaused);
 
   /// @brief Play already loaded sound identified by [soundHash].
@@ -566,7 +606,8 @@ public:
                     float volume = 1.0f, float pan = 0.0f, bool paused = false,
                     bool looping = false, double loopingStartAt = 0.0,
                     double loopingEndAt = 0.0, long long loopingStartOffsetAt = -1,
-                    long long loopingEndOffsetAt = -1, float scale = 1.0f);
+                    long long loopingEndOffsetAt = -1, float scale = 1.0f,
+                    double fadeIn = 0.0);
 
   /// @brief Whether [sound] can repeat every [repeatEvery] seconds when
   /// played at speed [scale]: the check behind the `repeatEvery` argument of
@@ -693,7 +734,7 @@ public:
                              double loopingEndAt = 0.0,
                              long long loopingStartOffsetAt = -1,
                              long long loopingEndOffsetAt = -1,
-                             double repeatEvery = 0.0);
+                             double repeatEvery = 0.0, double fadeIn = 0.0);
 
   /// @brief Make a repeating voice (see the `repeatEvery` argument of
   /// [playClocked]) start no further pass: the passes that sound play to
@@ -708,7 +749,10 @@ public:
   /// @param handle handle of the sound.
   /// @param atTime the absolute engine time, in seconds, at which the sound
   /// should stop.
-  void stopScheduled(unsigned int handle, double atTime);
+  /// @param fadeTime if greater than 0, the sound fades to silence over
+  /// that many seconds before the stop: the fade ends at [atTime], and takes
+  /// the time there is when [atTime] is nearer.
+  void stopScheduled(unsigned int handle, double atTime, double fadeTime = 0);
 
   /// @brief Fade the volume of a sound starting at an absolute engine time
   /// (see [getEngineTime]).
@@ -727,21 +771,31 @@ public:
 
   /// @brief Stop already loaded sound identified by [handle] and clear it.
   /// @param handle handle of the sound.
+  /// @param fadeTime if greater than 0, the voices that are being heard fade
+  /// to silence over that many seconds and stop at the end of the fade,
+  /// instead of being cut (see SoLoud::Soloud::stopWithFade). Without a
+  /// running audio device the fade could not advance: the stop is immediate.
   /// @return [noError] if success, [backendNotInited] if the engine is not
   /// initialized, [soundHandleNotFound] if [handle] is not valid.
-  PlayerErrors stop(unsigned int handle);
+  PlayerErrors stop(unsigned int handle, double fadeTime = 0);
 
   /// @brief Stop all playing voices without disposing the loaded sounds.
   /// Each stopped voice triggers the voice-ended callback, which removes
   /// the handle from the internal sounds list and notifies Dart.
-  void stopAll();
+  /// @param fadeTime if greater than 0, the voices that are being heard fade
+  /// to silence over that many seconds and stop at the end of the fade (see
+  /// [stop]). Without a running audio device the stop is immediate.
+  void stopAll(double fadeTime = 0);
 
   /// @brief Stop all voices playing the sound identified by [soundHash]
   /// without disposing the sound. Each stopped voice triggers the
   /// voice-ended callback, which removes the handle from the internal
   /// sounds list and notifies Dart.
   /// @param soundHash hash of the sound.
-  void stopAudioSource(unsigned int soundHash);
+  /// @param fadeTime if greater than 0, the voices that are being heard fade
+  /// to silence over that many seconds and stop at the end of the fade (see
+  /// [stop]). Without a running audio device the stop is immediate.
+  void stopAudioSource(unsigned int soundHash, double fadeTime = 0);
 
   /// @brief Remove the unique [handle] form the list of internal sounds.
   /// @param handle handle of the sound.
@@ -749,10 +803,17 @@ public:
 
   /// @brief Stop all handles of the already loaded sound identified by
   /// [soundHash] and clear it.
+  ///
+  /// Never operates the device and never takes mDeviceLifecycleOperationMutex
+  /// or the backend's device lock, so it does not wait for a device operation
+  /// in flight; the idle policy stops the device later, on the scheduler.
   /// @param soundHash hash of the sound.
   void disposeSound(unsigned int soundHash);
 
   /// @brief Dispose all sounds already loaded.
+  ///
+  /// Like disposeSound(), it never operates the device or waits for a device
+  /// operation: Dart calls both synchronously on the UI thread.
   void disposeAllSound();
 
   /// @brief Clear every native->Dart callback pointer held by the player.
@@ -786,6 +847,17 @@ public:
   /// @param handle handle of the sound.
   /// @param time in seconds, or zero to use the natural stream end.
   void setLoopEndPoint(unsigned int handle, double time);
+
+  /// @brief Get how long the sound fades at the wrap of its loop region.
+  /// @param handle handle of the sound.
+  /// @return the time in seconds, zero for a sample-exact wrap.
+  double getLoopFadeTime(unsigned int handle);
+
+  /// @brief Set how long the sound fades out before the end of its loop
+  /// region and in after it wraps to the loop point.
+  /// @param handle handle of the sound.
+  /// @param time in seconds, zero for a sample-exact wrap.
+  void setLoopFadeTime(unsigned int handle, double time);
 
   /// @brief Speech the given text.
   /// @param textToSpeech the text to be spoken.
@@ -826,9 +898,46 @@ public:
   /// in souloud_wavstream.cpp in `WavStreamInstance::seek` function.
   PlayerErrors seek(SoLoud::handle handle, float time);
 
+  /// @brief Whether [handle] can be seeked, without seeking it: the checks
+  /// seek() makes before it moves the voice.
+  /// @return [noError] if it can, else the error seek() would return.
+  PlayerErrors canSeek(SoLoud::handle handle);
+
+  /// @brief The first half of a seek with a fade: fade the voices of
+  /// [handle] that are being heard to silence and keep them there (see
+  /// SoLoud::Soloud::fadeOutAndHold). The caller waits for
+  /// getFadeOutTimeLeft() to be 0, seeks and calls seekFadeIn().
+  /// @param handle the sound handle.
+  /// @param fadeTime the fade in seconds. With 0, or while the audio device
+  /// is not running, nothing fades.
+  /// @return the error seek() would return for [handle], [noError] if it
+  /// can be seeked.
+  PlayerErrors seekFadeOut(SoLoud::handle handle, double fadeTime);
+
+  /// @brief Seconds of mixed audio until the voices of [handle] that are
+  /// fading to a hold (seekFadeOut) or to a pause are silent. 0 when none
+  /// is.
+  double getFadeOutTimeLeft(SoLoud::handle handle);
+
+  /// @brief The second half of a seek with a fade: bring the voices of
+  /// [handle] back to full gain (see SoLoud::Soloud::fadeIn).
+  /// @param handle the sound handle.
+  /// @param fadeTime the fade in seconds.
+  /// @return [noError] if success, [backendNotInited] if the engine is not
+  /// initialized.
+  PlayerErrors seekFadeIn(SoLoud::handle handle, double fadeTime);
+
   /// @brief Get current sound position in seconds.
   /// @return time in seconds.
   double getPosition(SoLoud::handle handle);
+
+  /// @brief Gets the position under SoLoud's audio mutex, once the mix block
+  /// under way has ended (Soloud::getStreamPositionLocked()). getPosition()
+  /// returns the position from before that block without waiting: for the
+  /// buffering check of buffer streams, which reads the pause under the
+  /// mutex too (getPauseLocked()), and must read both of the same voice.
+  /// Never from the audio thread.
+  double getPositionLocked(SoLoud::handle handle);
 
   /// @brief Get current global volume.
   /// @return the volume.
@@ -926,6 +1035,59 @@ public:
   /// serious changes in any case.
   void setMaxActiveVoiceCount(unsigned int maxVoiceCount);
 
+  /// A sound looked up and pinned (ActiveSound::pin()) under sounds_mutex,
+  /// for a call that goes on using it once that mutex is released: a
+  /// disposal on another thread waits for the pin to go before it destroys
+  /// the sound. It converts to the sound, nullptr when none was found.
+  ///
+  /// A pin holder must not wait for a disposal, and must not hold the pin
+  /// across a call that may dispose sounds.
+  class SoundUse
+  {
+  public:
+    SoundUse() = default;
+    explicit SoundUse(ActiveSound *sound) : mSound(sound)
+    {
+      if (mSound != nullptr)
+        mSound->pin();
+    }
+    SoundUse(SoundUse &&other) noexcept : mSound(other.mSound)
+    {
+      other.mSound = nullptr;
+    }
+    SoundUse &operator=(SoundUse &&other) noexcept
+    {
+      if (this != &other)
+      {
+        release();
+        mSound = other.mSound;
+        other.mSound = nullptr;
+      }
+      return *this;
+    }
+    SoundUse(const SoundUse &) = delete;
+    SoundUse &operator=(const SoundUse &) = delete;
+    ~SoundUse() { release(); }
+
+    operator ActiveSound *() const { return mSound; }
+    ActiveSound *operator->() const { return mSound; }
+
+  private:
+    void release()
+    {
+      if (mSound != nullptr)
+        mSound->unpin();
+      mSound = nullptr;
+    }
+
+    ActiveSound *mSound = nullptr;
+  };
+
+  /// @brief findByHash() and findByHandle(), with the sound pinned for as
+  /// long as the result lives (see SoundUse).
+  SoundUse useSoundByHash(unsigned int hash);
+  SoundUse useSoundByHandle(SoLoud::handle handle);
+
   /// @brief Find a sound by its handle.
   /// @param handle the handle to search.
   /// @return If not found, return nullptr.
@@ -1011,10 +1173,14 @@ public:
   /// @param time the time in seconds to pause.
   void schedulePause(SoLoud::handle handle, float time);
 
-  /// @brief After specified time, pause the channel.
+  /// @brief After specified time, stop the channel.
   /// @param handle the sound handle.
-  /// @param time the time in seconds to pause.
-  void scheduleStop(SoLoud::handle handle, float time);
+  /// @param time the time in seconds to stop.
+  /// @param fadeTime if greater than 0, the sound fades to silence over
+  /// that many seconds before the stop: the fade ends when [time] has
+  /// passed, on that sample, and takes the time there is when [time] is
+  /// shorter.
+  void scheduleStop(SoLoud::handle handle, double time, double fadeTime = 0);
 
   /// @brief Set fader to oscillate the volume at specified frequency.
   /// @param handle the sound handle.
@@ -1080,7 +1246,8 @@ public:
                       float volume = 1.0f, bool paused = 0,
                       bool looping = false, double loopingStartAt = 0.0,
                       double loopingEndAt = 0.0, long long loopingStartOffsetAt = -1,
-                      long long loopingEndOffsetAt = -1, float scale = 1.0f);
+                      long long loopingEndOffsetAt = -1, float scale = 1.0f,
+                      double fadeIn = 0.0);
 
   /// @brief play3dClocked() is the 3d version of the playClocked() call.
   ///
@@ -1152,7 +1319,7 @@ public:
                                double loopingEndAt = 0.0,
                                long long loopingStartOffsetAt = -1,
                                long long loopingEndOffsetAt = -1,
-                               double repeatEvery = 0.0);
+                               double repeatEvery = 0.0, double fadeIn = 0.0);
 
   /// You can set and get the current value of the speed of
   /// sound width the get3dSoundSpeed() and set3dSoundSpeed() functions.
@@ -1244,6 +1411,14 @@ public:
                                           int windowSize,
                                           VisualizationKind kind, int channel);
   bool busIsVisualizationEnabled(unsigned int busId);
+
+  /// Give the visualization of this bus an FFT smoothing of its own, kept
+  /// while the bus exists, enabled or not. Does nothing for an unknown bus.
+  void busSetFftSmoothing(unsigned int busId, float decay, float attack);
+
+  /// Make the visualization of this bus follow the shared FFT smoothing
+  /// again.
+  void busResetFftSmoothing(unsigned int busId);
   /// @brief The peak of [channel] over the latest window analyzed by the bus
   /// visualization, or zero if it is disabled or [busId] is unknown.
   float busGetApproximateVolume(unsigned int busId, unsigned int channel);
@@ -1294,8 +1469,9 @@ private:
   /// PullBufferStream::pin()) into [stream]; the caller unpins it.
   PlayerErrors pinPullBufferStream(unsigned int hash,
                                    SoLoud::PullBufferStream *&stream);
-  /// Waits, without sounds_mutex, until no call pins [sound]'s pull stream:
-  /// a disposal, which has removed the sound, calls it before destroying it.
+  /// Waits, without sounds_mutex, until no call pins [sound] (SoundUse) or
+  /// its pull stream: a disposal, which has removed the sound, calls it
+  /// before destroying it.
   void waitForPinnedCalls(ActiveSound *sound);
 
   std::mutex remove_handle_mutex;
@@ -1321,7 +1497,10 @@ private:
   std::thread mPauseThread;
   std::mutex mPauseMutex;
   // Serializes the actual blocking device operations performed by both the
-  // scheduler and the explicit lifecycle APIs.
+  // scheduler and the explicit lifecycle APIs, and teardown's own. It is held
+  // across backend device calls, so the dispose calls (disposeSound(),
+  // disposeAllSound()) must never take it. Lock order: see the changeDevice()
+  // export in bindings.cpp.
   std::mutex mDeviceLifecycleOperationMutex;
   std::condition_variable mPauseCv;
   enum class DeviceLifecycleRequest : uint8_t {
@@ -1377,7 +1556,8 @@ private:
   /// Apply a pause/unpause to [handle] and post the matching device
   /// lifecycle request. [isUserAction] is false for automatic buffering
   /// pauses, which must not flip the user-paused flag.
-  void applyPauseState(unsigned int handle, bool pause, bool isUserAction);
+  void applyPauseState(unsigned int handle, bool pause, bool isUserAction,
+                       double fadeTime = 0);
   PlayerErrors performAudioDeviceStart();
   PlayerErrors performAudioDeviceStop(bool explicitRequest);
 
@@ -1419,7 +1599,14 @@ private:
   bool requestDeviceLifecycle(DeviceLifecycleRequest request);
   void startPauseEngineScheduler();
   void stopPauseEngineScheduler();
+  /// Teardown only: stops every voice, pauses the device, destroys the sounds.
   void stopDeviceAndDestroyAllSounds();
+  /// Destroy every loaded sound and clear the global filters. Every voice must
+  /// already have been stopped; the device is not touched.
+  void destroyAllSounds();
+  /// The body of evaluateAudioDeviceIdle(), for a caller that holds
+  /// mInterruptionMutex.
+  void evaluateAudioDeviceIdleLocked();
   void handleAudioInterruption(bool began);
   static void audioInterruptionCallback(void *context, bool began);
 };

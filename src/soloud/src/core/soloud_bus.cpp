@@ -33,6 +33,8 @@ namespace SoLoud
 	{
 		mParent = aParent;
 		mFlags |= PROTECTED | INAUDIBLE_TICK;		
+		// ###### flutter_soloud local patch (per-bus visualization) ######
+		mIsBus = true;
 		for (int i = 0; i < MAX_CHANNELS; i++)
 			mVisualizationChannelVolume[i] = 0;
 		for (int i = 0; i < 256; i++)
@@ -48,16 +50,12 @@ namespace SoLoud
 		{
 			// Avoid reuse of scratch data if this bus hasn't played anything yet
 			memset(aBuffer, 0, sizeof(float) * (size_t)aBufferSize * mChannels);
-			// ###### flutter_soloud local patch (per-bus visualization) ######
-			tapAudio_internal(aBuffer, aSamplesToRead, aBufferSize);
 			return aSamplesToRead;
 		}
 		
 		Soloud *s = mParent->mSoloud;
 		
 		s->mixBus_internal(aBuffer, aSamplesToRead, aBufferSize, mScratch.mData, handle, mSamplerate, mChannels, mParent->mResampler);
-		// ###### flutter_soloud local patch (per-bus visualization) ######
-		tapAudio_internal(aBuffer, aSamplesToRead, aBufferSize);
 
 		int i;
 		if (mParent->mFlags & AudioSource::VISUALIZATION_DATA)
@@ -101,12 +99,13 @@ namespace SoLoud
 	}
 
 	// ###### flutter_soloud local patch (per-bus visualization) ######
-	void BusInstance::tapAudio_internal(float *aBuffer, unsigned int aSamples, unsigned int aBufferSize)
+	void BusInstance::tapAudio_internal(const float *aBuffer, unsigned int aSamples, unsigned int aBufferSize, long long aFrame, float aGain)
 	{
-		// The bus is being mixed, so this is what plays into it, silence
-		// included. A re-mixed quantum replays audio the tap already had.
-		if (mParent->mAudioTap && !mParent->mSoloud->mRemixing)
-			mParent->mAudioTap->onBusAudio(aBuffer, aSamples, aBufferSize, mChannels);
+		// The bus voice is being mixed, so this is what leaves the bus,
+		// silence included. A re-mix hands its frames again, as they now
+		// sound.
+		if (mParent->mAudioTap)
+			mParent->mAudioTap->onBusAudio(aBuffer, aSamples, aBufferSize, mChannels, aFrame, aGain);
 	}
 
 	bool BusInstance::hasEnded()
@@ -285,7 +284,7 @@ namespace SoLoud
 		return mSoloud->playClocked(aSoundTime, aSound, aVolume, aPan, bus, aScale, aLooping, aLoopPoint, aLoopEndPoint, aLoopStartOffset, aLoopEndOffset, aRepeatEvery);
 	}	
 
-	handle Bus::playScheduled(time aEngineTime, AudioSource &aSound, float aVolume, float aPan, float aScale, bool aLooping, time aLoopPoint, time aLoopEndPoint, long long aLoopStartOffset, long long aLoopEndOffset, time aRepeatEvery)
+	handle Bus::playScheduled(time aEngineTime, AudioSource &aSound, float aVolume, float aPan, float aScale, bool aLooping, time aLoopPoint, time aLoopEndPoint, long long aLoopStartOffset, long long aLoopEndOffset, time aRepeatEvery, time aFadeIn)
 	{
 		// ###### flutter_soloud local patch (per-bus visualization) ######
 		handle bus = getPlayHandle_internal();
@@ -293,7 +292,7 @@ namespace SoLoud
 		{
 			return 0;
 		}
-		return mSoloud->playScheduled(aEngineTime, aSound, aVolume, aPan, bus, aScale, aLooping, aLoopPoint, aLoopEndPoint, aLoopStartOffset, aLoopEndOffset, aRepeatEvery);
+		return mSoloud->playScheduled(aEngineTime, aSound, aVolume, aPan, bus, aScale, aLooping, aLoopPoint, aLoopEndPoint, aLoopStartOffset, aLoopEndOffset, aRepeatEvery, aFadeIn);
 	}	
 
 	handle Bus::play3d(AudioSource &aSound, float aPosX, float aPosY, float aPosZ, float aVelX, float aVelY, float aVelZ, float aVolume, bool aPaused, float aScale, bool aLooping, time aLoopPoint, time aLoopEndPoint, long long aLoopStartOffset, long long aLoopEndOffset)
@@ -318,7 +317,7 @@ namespace SoLoud
 		return mSoloud->play3dClocked(aSoundTime, aSound, aPosX, aPosY, aPosZ, aVelX, aVelY, aVelZ, aVolume, bus, aScale, aLooping, aLoopPoint, aLoopEndPoint, aLoopStartOffset, aLoopEndOffset, aRepeatEvery);
 	}
 
-	handle Bus::play3dScheduled(time aEngineTime, AudioSource &aSound, float aPosX, float aPosY, float aPosZ, float aVelX, float aVelY, float aVelZ, float aVolume, float aScale, bool aLooping, time aLoopPoint, time aLoopEndPoint, long long aLoopStartOffset, long long aLoopEndOffset, time aRepeatEvery)
+	handle Bus::play3dScheduled(time aEngineTime, AudioSource &aSound, float aPosX, float aPosY, float aPosZ, float aVelX, float aVelY, float aVelZ, float aVolume, float aScale, bool aLooping, time aLoopPoint, time aLoopEndPoint, long long aLoopStartOffset, long long aLoopEndOffset, time aRepeatEvery, time aFadeIn)
 	{
 		// ###### flutter_soloud local patch (per-bus visualization) ######
 		handle bus = getPlayHandle_internal();
@@ -326,7 +325,7 @@ namespace SoLoud
 		{
 			return 0;
 		}
-		return mSoloud->play3dScheduled(aEngineTime, aSound, aPosX, aPosY, aPosZ, aVelX, aVelY, aVelZ, aVolume, bus, aScale, aLooping, aLoopPoint, aLoopEndPoint, aLoopStartOffset, aLoopEndOffset, aRepeatEvery);
+		return mSoloud->play3dScheduled(aEngineTime, aSound, aPosX, aPosY, aPosZ, aVelX, aVelY, aVelZ, aVolume, bus, aScale, aLooping, aLoopPoint, aLoopEndPoint, aLoopStartOffset, aLoopEndOffset, aRepeatEvery, aFadeIn);
 	}
 
 	void Bus::annexSound(handle aVoiceHandle)
@@ -362,27 +361,59 @@ namespace SoLoud
 		}
 	}
 
+	// ###### flutter_soloud local patch (live filter allocation) ######
+	// Called with the audio mutex held, before changing either chain.
+	static FilterInstance *prepareBusFilter(Soloud *aSoloud, BusInstance *aBus, Filter *aFilter)
+	{
+		try
+		{
+			return aBus && aFilter ? aFilter->createInstance() : NULL;
+		}
+		catch (...)
+		{
+			aSoloud->unlockAudioMutex_internal();
+			throw;
+		}
+	}
+
 	void Bus::setFilter(unsigned int aFilterId, Filter *aFilter)
+	{
+		setFilter(aFilterId, aFilter, 0);
+	}
+
+	// ###### flutter_soloud local patch (filter fade) ######
+	void Bus::setFilter(unsigned int aFilterId, Filter *aFilter, time aFadeTime)
 	{
 		if (aFilterId >= FILTERS_PER_STREAM)
 			return;
 
-		mFilter[aFilterId] = aFilter;
-
+		// ###### flutter_soloud local patch (live filter allocation) ######
+		if (!mSoloud)
+		{
+			mFilter[aFilterId] = aFilter;
+			return;
+		}
 		// ###### flutter_soloud local patch (per-bus visualization) ######
 		// mInstance is cleared under the audio mutex when the engine deletes
 		// the bus voice, so only check it while holding the lock.
-		if (mSoloud)
 		{
 			mSoloud->lockAudioMutex_internal();
+			// ###### flutter_soloud local patch (live filter allocation) ######
+			FilterInstance *instance = prepareBusFilter(mSoloud, mInstance, aFilter);
+			mFilter[aFilterId] = aFilter;
 			if (mInstance)
 			{
 				delete mInstance->mFilter[aFilterId];
-				mInstance->mFilter[aFilterId] = 0;
+				mInstance->mFilter[aFilterId] = instance;
 
 				if (aFilter)
 				{
-					mInstance->mFilter[aFilterId] = mFilter[aFilterId]->createInstance();
+					// ###### flutter_soloud local patch (filter fade) ######
+					if (aFadeTime > 0 && mInstance->mFilter[aFilterId])
+					{
+						mInstance->mFilter[aFilterId]->mFadeGain = 0.0f;
+						mInstance->mFilter[aFilterId]->fade(true, aFadeTime);
+					}
 				}
 				retireBusVoiceCheckpoints(mSoloud, mInstance);
 			}
@@ -412,6 +443,65 @@ namespace SoLoud
 			}
 			mSoloud->unlockAudioMutex_internal();
 		}
+	}
+
+	// ###### flutter_soloud local patch (filter order) ######
+	void Bus::insertFilter(unsigned int aSlot, Filter *aFilter, time aFadeTime)
+	{
+		const unsigned int last = FILTERS_PER_STREAM - 1;
+		if (aSlot > last || aFilter == NULL || mFilter[last] != NULL)
+			return;
+
+		if (!mSoloud)
+		{
+			mFilter[last] = aFilter;
+			rotateSlots_internal(mFilter, last, aSlot);
+			return;
+		}
+
+		// The filter pointers change under the lock too, so a bus voice
+		// created meanwhile takes them all in the new order.
+		mSoloud->lockAudioMutex_internal();
+		// ###### flutter_soloud local patch (live filter allocation) ######
+		FilterInstance *instance = prepareBusFilter(mSoloud, mInstance, aFilter);
+		mFilter[last] = aFilter;
+		rotateSlots_internal(mFilter, last, aSlot);
+		if (mInstance)
+		{
+			delete mInstance->mFilter[last];
+			// ###### flutter_soloud local patch (live filter allocation) ######
+			mInstance->mFilter[last] = instance;
+			// ###### flutter_soloud local patch (filter fade) ######
+			if (aFadeTime > 0 && mInstance->mFilter[last])
+			{
+				mInstance->mFilter[last]->mFadeGain = 0.0f;
+				mInstance->mFilter[last]->fade(true, aFadeTime);
+			}
+			rotateSlots_internal(mInstance->mFilter, last, aSlot);
+			retireBusVoiceCheckpoints(mSoloud, mInstance);
+		}
+		mSoloud->unlockAudioMutex_internal();
+	}
+
+	void Bus::reorderFilter(unsigned int aFromSlot, unsigned int aToSlot)
+	{
+		if (aFromSlot >= FILTERS_PER_STREAM || aToSlot >= FILTERS_PER_STREAM || aFromSlot == aToSlot)
+			return;
+
+		if (!mSoloud)
+		{
+			rotateSlots_internal(mFilter, aFromSlot, aToSlot);
+			return;
+		}
+
+		mSoloud->lockAudioMutex_internal();
+		rotateSlots_internal(mFilter, aFromSlot, aToSlot);
+		if (mInstance)
+		{
+			rotateSlots_internal(mInstance->mFilter, aFromSlot, aToSlot);
+			retireBusVoiceCheckpoints(mSoloud, mInstance);
+		}
+		mSoloud->unlockAudioMutex_internal();
 	}
 
 	result Bus::setChannels(unsigned int aChannels)

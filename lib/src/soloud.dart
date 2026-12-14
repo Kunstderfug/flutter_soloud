@@ -19,6 +19,7 @@ import 'package:flutter_soloud/src/fork/loaded_source_loudness.dart'; // fork:
 import 'package:flutter_soloud/src/helpers/argument_checks.dart';
 import 'package:flutter_soloud/src/helpers/capture_device.dart'; // fork:
 import 'package:flutter_soloud/src/helpers/looping_region.dart';
+import 'package:flutter_soloud/src/helpers/native_library_load_error.dart';
 import 'package:flutter_soloud/src/helpers/playback_device.dart';
 import 'package:flutter_soloud/src/metadata.dart';
 import 'package:flutter_soloud/src/mixer_output_stream_manager.dart';
@@ -64,6 +65,36 @@ void _loadFile(Map<String, dynamic> args) {
   );
 }
 
+/// Whether [buffer] is an ISO BMFF container (M4A / MP4).
+bool _isM4aOrMp4(Uint8List buffer) =>
+    buffer.length >= 8 &&
+    buffer[4] == 0x66 && // 'f'
+    buffer[5] == 0x74 && // 't'
+    buffer[6] == 0x79 && // 'y'
+    buffer[7] == 0x70; // 'p'
+
+/// Whether [buffer] is a raw AAC stream (ADTS or ADIF).
+bool _isAac(Uint8List buffer) =>
+    buffer.length >= 4 &&
+    ((buffer[0] == 0xFF && (buffer[1] & 0xF6) == 0xF0) || // ADTS (layer 00)
+        (buffer[0] == 0x41 &&
+            buffer[1] == 0x44 &&
+            buffer[2] == 0x49 &&
+            buffer[3] == 0x46)); // ADIF
+
+/// Whether [buffer] is a raw AC-3 or E-AC-3 stream.
+bool _isAc3OrEac3(Uint8List buffer) =>
+    buffer.length >= 2 &&
+    ((buffer[0] == 0x0B && buffer[1] == 0x77) ||
+        (buffer[0] == 0x77 && buffer[1] == 0x0B));
+
+/// Whether [buffer] is in a format the engine has no decoder for on the Web:
+/// M4A / MP4 and AAC, which [_loadMemWeb] hands to the browser's decoder, and
+/// AC-3 / E-AC-3, which it refuses. The engine cannot stream these, so they
+/// go through [_loadMemWeb] also with [LoadMode.disk].
+bool _needsWebLoader(Uint8List buffer) =>
+    _isM4aOrMp4(buffer) || _isAac(buffer) || _isAc3OrEac3(buffer);
+
 /// Web-specific loader that uses `setBufferStream` with chunked
 /// `addAudioDataStream` calls to avoid blocking the UI thread.
 ///
@@ -72,7 +103,6 @@ void _loadFile(Map<String, dynamic> args) {
 Future<({PlayerErrors error, SoundHash soundHash})> _loadMemWeb({
   required String path,
   required Uint8List buffer,
-  required LoadMode mode,
   required int sampleRate,
   required Channels channels,
 }) async {
@@ -86,25 +116,10 @@ Future<({PlayerErrors error, SoundHash soundHash})> _loadMemWeb({
   // AAC / AC-3 / E-AC-3.
   // Using decodeAudioDataWeb decodes standard formats via the browser's native
   // audio decoder without requiring chunk-by-chunk streaming latency.
-  final isM4aOrMp4 =
-      buffer.length >= 8 &&
-      buffer[4] == 0x66 && // 'f'
-      buffer[5] == 0x74 && // 't'
-      buffer[6] == 0x79 && // 'y'
-      buffer[7] == 0x70; // 'p'
-  final isAac =
-      buffer.length >= 4 &&
-      ((buffer[0] == 0xFF && (buffer[1] & 0xF6) == 0xF0) || // ADTS (layer 00)
-          (buffer[0] == 0x41 &&
-              buffer[1] == 0x44 &&
-              buffer[2] == 0x49 &&
-              buffer[3] == 0x46)); // ADIF
-  final isAc3OrEac3 =
-      buffer.length >= 2 &&
-      ((buffer[0] == 0x0B && buffer[1] == 0x77) ||
-          (buffer[0] == 0x77 && buffer[1] == 0x0B));
+  final isM4aOrMp4 = _isM4aOrMp4(buffer);
+  final isAac = _isAac(buffer);
 
-  if (isAc3OrEac3) {
+  if (_isAc3OrEac3(buffer)) {
     SoLoud._log.severe(
       'AC-3 and E-AC-3 audio formats are not supported on Web '
       '(Chrome/Firefox lack Dolby licensing; Safari WebCodecs fails on '
@@ -461,6 +476,21 @@ interface class SoLoud with _SoLoudForkApi {
   @internal
   final Map<SoundHandle, Completer<void>> voiceEndedCompleters = {};
 
+  /// The sounds that fade out before [disposeSource] disposes them: they
+  /// cannot be played meanwhile.
+  final Set<SoundHash> _fadingToDispose = {};
+
+  /// How many [disposeAllSources] are fading the sounds out: no sound can be
+  /// played meanwhile.
+  int _fadingToDisposeAll = 0;
+
+  /// Counts the times all the sounds have been disposed, by
+  /// [disposeAllSources] or with the engine. What waits for a fade out
+  /// compares it with the value it started with, to know that its sounds and
+  /// its voices are gone: their hashes and their handles may by then belong
+  /// to other sounds and voices.
+  int _soundsEpoch = 0;
+
   /// The sample rate the engine was initialized with.
   int _sampleRate = 44100;
 
@@ -504,6 +534,9 @@ interface class SoLoud with _SoLoudForkApi {
   /// second. Typical sample rates are 8000Hz, 22050Hz, 44100Hz and 48000Hz.
   /// Higher the sample rates mean clearer sound, but also bigger files, more
   /// memory and higher processing power requirements.
+  /// When the output device works at another rate, the output is converted to
+  /// it: [getPlaybackDeviceSampleRate] gives the rate of the device, also
+  /// before the engine is initialized.
   ///
   /// [bufferSize] Audio latency generally means the time it takes from
   /// triggering a sound to the sound actually coming out of the speakers.
@@ -679,7 +712,7 @@ interface class SoLoud with _SoLoudForkApi {
     try {
       nativeIsInitialized = _controller.soLoudFFI.isInited();
     } catch (e) {
-      _checkAndLogMissingSystemLibsError(e);
+      _logNativeLibraryLoadError(e);
       rethrow;
     }
 
@@ -958,85 +991,13 @@ interface class SoLoud with _SoLoudForkApi {
     }
   }
 
-  void _checkAndLogMissingSystemLibsError(Object e) {
+  /// Logs why the native library could not be loaded, when [e] says so.
+  void _logNativeLibraryLoadError(Object e) {
     if (kIsWeb) return;
-    final msg = e.toString().toLowerCase();
-    final isLibMissing =
-        msg.contains('failed to load dynamic library') ||
-        msg.contains('cannot open shared object') ||
-        msg.contains('image not found') ||
-        msg.contains('specified module could not be found') ||
-        msg.contains('libogg') ||
-        msg.contains('libvorbis') ||
-        msg.contains('libopus') ||
-        msg.contains('libflac') ||
-        msg.contains('ogg.dll') ||
-        msg.contains('vorbis.dll') ||
-        msg.contains('opus.dll') ||
-        msg.contains('flac.dll');
-
-    if (!isLibMissing) return;
-
-    final platformName = switch (defaultTargetPlatform) {
-      TargetPlatform.android => 'Android',
-      TargetPlatform.iOS => 'iOS',
-      TargetPlatform.linux => 'Linux',
-      TargetPlatform.macOS => 'macOS',
-      TargetPlatform.windows => 'Windows',
-      TargetPlatform.fuchsia => 'Fuchsia',
-    };
-
-    final buffer = StringBuffer()
-      ..writeln(
-        '\n[flutter_soloud] ERROR: Failed to load flutter_soloud native '
-        'library while running on $platformName.\n'
-        'This typically occurs when `<platform>_use_system_libs: true` is '
-        'configured in `pubspec.yaml`\n'
-        'but the required system Xiph audio libraries (Ogg, Vorbis, Opus, '
-        'FLAC) are not installed on this system.\n',
-      );
-
-    switch (defaultTargetPlatform) {
-      case TargetPlatform.linux:
-        buffer.writeln(
-          'To install the required libraries on Linux:\n'
-          '  - Debian / Ubuntu / Raspberry Pi OS:\n'
-          '      sudo apt update && sudo apt install libogg0 libvorbis0a '
-          'libvorbisfile3 libvorbisenc2 libopus0 libflac12\n'
-          '  - Arch Linux / Manjaro:\n'
-          '      sudo pacman -S libogg libvorbis opus flac\n'
-          '  - Fedora / RHEL:\n'
-          '      sudo dnf install libogg libvorbis opus flac\n',
-        );
-      case TargetPlatform.macOS:
-        buffer.writeln(
-          'To install the required libraries on macOS (Homebrew):\n'
-          '  brew install libogg libvorbis opus flac\n',
-        );
-      case TargetPlatform.windows:
-        buffer.writeln(
-          'To install the required libraries on Windows:\n'
-          '  - via vcpkg (use :x64-windows or :arm64-windows):\n'
-          '      vcpkg install libogg:x64-windows libvorbis:x64-windows '
-          'opus:x64-windows flac:x64-windows\n'
-          '  - or download prebuilt binaries and place them in PATH:\n'
-          '      https://docs.page/alnitak/flutter_soloud_docs/get_started/xiph_libs\n',
-        );
-      case TargetPlatform.android:
-      case TargetPlatform.fuchsia:
-      case TargetPlatform.iOS:
-        break;
-    }
-
-    buffer.writeln(
-      'Alternatively, remove `<platform>_use_system_libs: true` from your '
-      '`pubspec.yaml`\n'
-      'to automatically bundle the prebuilt Xiph libraries without any system '
-      'dependencies.\n',
-    );
-
-    debugPrint(buffer.toString());
-    _log.severe(buffer.toString());
+    final message = nativeLibraryLoadErrorMessage(e, defaultTargetPlatform);
+    if (message == null) return;
+    debugPrint(message);
+    _log.severe(message);
   }
 
   /// Gets the current state of the audio output device.
@@ -1061,7 +1022,57 @@ interface class SoLoud with _SoLoudForkApi {
     try {
       return _controller.soLoudFFI.listPlaybackDevices();
     } catch (e) {
-      _checkAndLogMissingSystemLibsError(e);
+      _logNativeLibraryLoadError(e);
+      rethrow;
+    }
+  }
+
+  /// The sample rate, in Hz, an output device works at now, or `null` when
+  /// the system does not tell.
+  ///
+  /// [device] is one of [listPlaybackDevices]. When omitted, it is the system
+  /// default output device.
+  ///
+  /// The engine mixes at the `sampleRate` given to [init]. When the device
+  /// works at another rate, everything the engine plays is converted to it,
+  /// which costs some CPU and a little of the sound's quality. Initializing
+  /// the engine at the rate of the device avoids the conversion, and this
+  /// method can be called before [init] for that purpose:
+  ///
+  /// ```dart
+  /// final deviceRate = await SoLoud.instance.getPlaybackDeviceSampleRate();
+  /// await SoLoud.instance.init(
+  ///   sampleRate: deviceRate == 48000 ? 48000 : 44100,
+  /// );
+  /// ```
+  ///
+  /// Choose among the rates the app is made for, as above, rather than
+  /// passing on whatever the device reports:
+  /// - a device can work at 96000 or 192000 Hz. An engine at that rate mixes
+  ///   two or four times the samples, and the same `bufferSize` lasts half or
+  ///   a quarter of the time.
+  /// - a sound whose rate is not the engine's is resampled while it plays,
+  ///   one voice at a time. With sounds made at 44100 Hz, an engine at 48000
+  ///   Hz moves the conversion from the output to every voice.
+  /// - the rate of the device can change later, when the output moves to
+  ///   another device or the user changes it in the system settings. The
+  ///   engine keeps the rate it was initialized with and converts again.
+  ///
+  /// It is `null` when the device is not found and where the system opens
+  /// the device at whatever rate is asked for: on Linux with ALSA, and on
+  /// Android 10 and older.
+  ///
+  /// On Android and on the web the rate is read by opening an output for a
+  /// moment, so call this once, not repeatedly. On Android that takes more
+  /// than 100 milliseconds, which is why the call runs off the UI thread on
+  /// the native platforms and returns a future.
+  Future<int?> getPlaybackDeviceSampleRate({PlaybackDevice? device}) async {
+    try {
+      final sampleRate = await _controller.soLoudFFI
+          .getPlaybackDeviceSampleRate(device?.id ?? -1);
+      return sampleRate > 0 ? sampleRate : null;
+    } catch (e) {
+      _logNativeLibraryLoadError(e);
       rethrow;
     }
   }
@@ -1144,6 +1155,17 @@ interface class SoLoud with _SoLoudForkApi {
     // invoke a callback while its owning NativeCallable is being closed.
     _controller.soLoudFFI.disposeNativeCallables();
     _activeSounds.clear();
+    _soundsEpoch++;
+    _fadingToDispose.clear();
+    // The voices ended with the engine, and their voice-ended events will
+    // not come: the stops that wait for them are done.
+    final pendingStops = voiceEndedCompleters.values.toList();
+    voiceEndedCompleters.clear();
+    for (final completer in pendingStops) {
+      if (!completer.isCompleted) completer.complete();
+    }
+    // Their sounds are gone: each one completes when its wait ends.
+    _pendingSeeks.clear();
     // The native buses died with the engine.
     Buses().invalidateAll();
 
@@ -1224,7 +1246,8 @@ interface class SoLoud with _SoLoudForkApi {
 
     // Listen when a handle becomes invalid because has been stopped/ended.
     if (!_controller.soLoudFFI.voiceEndedEventController.hasListener) {
-      _controller.soLoudFFI.voiceEndedEvents.listen((handle) {
+      _controller.soLoudFFI.voiceEndedEvents.listen((ended) {
+        final (:handle, :position) = ended;
         _log.finest('Voice ended event received. Handle: $handle');
         // Removing this UNIQUE [handle] from the `AudioSource` that owns it.
 
@@ -1235,6 +1258,7 @@ interface class SoLoud with _SoLoudForkApi {
             event: SoundEventType.handleIsNoMoreValid,
             sound: soundHandleFound,
             handle: SoundHandle(handle),
+            position: position,
           ));
 
           /// Remove this handle from the list
@@ -1257,6 +1281,14 @@ interface class SoLoud with _SoLoudForkApi {
           if (soundHandleFound.autoDispose &&
               soundHandleFound.handlesInternal.isEmpty) {
             disposeSource(soundHandleFound);
+          }
+        } else {
+          // A voice that no sound owns, such as the one of a mixing bus
+          // (`Bus.playOnEngine`): there is nothing to clear, but a [stop]
+          // may be waiting for it.
+          final voiceEndedCompleter = voiceEndedCompleters[SoundHandle(handle)];
+          if (voiceEndedCompleter != null && !voiceEndedCompleter.isCompleted) {
+            voiceEndedCompleter.complete();
           }
         }
       });
@@ -1326,6 +1358,22 @@ interface class SoLoud with _SoLoudForkApi {
     if (!_controller.soLoudFFI.stateChangedController.hasListener) {
       _controller.soLoudFFI.stateChangedEvents.listen((newState) {
         _log.fine(() => 'Audio engine state changed: $newState');
+        if (_audioDeviceNotificationsController.hasListener) {
+          _audioDeviceNotificationsController.add(switch (newState) {
+            PlayerStateNotification.started => AudioDeviceNotification.started,
+            PlayerStateNotification.stopped => AudioDeviceNotification.stopped,
+            PlayerStateNotification.rerouted =>
+              AudioDeviceNotification.rerouted,
+            PlayerStateNotification.interruptionBegan =>
+              AudioDeviceNotification.interruptionBegan,
+            PlayerStateNotification.interruptionEnded =>
+              AudioDeviceNotification.interruptionEnded,
+            PlayerStateNotification.unlocked =>
+              AudioDeviceNotification.unlocked,
+            PlayerStateNotification.audioDeviceStartFailed =>
+              AudioDeviceNotification.startFailed,
+          });
+        }
         if (newState == PlayerStateNotification.audioDeviceStartFailed) {
           _log.severe(
             'The audio output device could not be started. Playback state is '
@@ -1377,6 +1425,34 @@ interface class SoLoud with _SoLoudForkApi {
   /// not emit here.
   Stream<AudioDeviceStartFailure> get audioDeviceStartFailures =>
       _audioDeviceStartFailuresController.stream;
+
+  final StreamController<AudioDeviceNotification>
+  _audioDeviceNotificationsController = StreamController.broadcast();
+
+  /// Every notification the backend sends about the output device, as it
+  /// arrives: starts and stops (an idle stop, an automatic start from a play
+  /// or unpause, one the OS made), reroutes, interruptions and start
+  /// failures. For diagnostics: most come from the OS, and on Android only
+  /// [AudioDeviceNotification.started] and [AudioDeviceNotification.stopped]
+  /// are reliable (see `ma_device_notification_proc` in miniaudio.h).
+  ///
+  /// It covers the device between [init] and [deinit] (or [deinitAsync]).
+  /// [init] starts the device before it hooks up the notifications, so a
+  /// listener may miss the [AudioDeviceNotification.started] of that start,
+  /// or may get it: on a backend whose device runs on a thread of its own
+  /// (ALSA on Linux, for one), that thread can send it after the hook-up.
+  /// Rely on neither: ask [getAudioDeviceState] for the state after [init].
+  /// The first notification may also be the
+  /// [AudioDeviceNotification.stopped] of an idle stop. [deinit] unhooks the
+  /// notifications before it stops the device, so the last one comes before
+  /// that stop. Listening before [init] doesn't change any of this. The
+  /// stream stays open across [deinit] and the next [init].
+  ///
+  /// Listening asks nothing of the engine: the notifications arrive whether
+  /// or not anything listens, and are dropped while nothing does. Never
+  /// emitted on the web.
+  Stream<AudioDeviceNotification> get audioDeviceNotifications =>
+      _audioDeviceNotificationsController.stream;
 
   /// Registers a freshly loaded sound, or throws if [error] says it did not
   /// load.
@@ -1507,10 +1583,8 @@ interface class SoLoud with _SoLoudForkApi {
   }
 
   /// Load a new sound to be played once or multiple times later, from
-  /// a buffer. While [loadFile] decompresses the audio file and loads it
-  /// into memory, [loadMem] loads the audio data directly from the
-  /// compressed file. The compressed data could be read from memory
-  /// [LoadMode.memory] or from disk [LoadMode.disk].
+  /// a buffer, as [loadFile] loads one from a file. Its [mode] decides
+  /// whether it is decoded whole when loaded or as it plays.
   ///
   /// Provide a [path] of the file to be used as a reference to distinguis
   /// this [buffer].
@@ -1519,18 +1593,25 @@ interface class SoLoud with _SoLoudForkApi {
   /// RAW data).
   /// It could be also a simple WAV format sequence of manually generated bytes.
   ///
-  /// When [mode] is [LoadMode.memory], the whole compressed bytes of the audio
-  /// file is loaded into memory. Used to prevent gaps or lags
-  /// when seeking/starting a sound (less CPU, more memory allocated).
+  /// When [mode] is [LoadMode.memory], the audio is decoded whole into
+  /// memory as PCM. Used to prevent gaps or lags when seeking/starting a
+  /// sound (less CPU, more memory allocated).
   ///
-  /// If [LoadMode.disk] is used instead, the audio data is loaded
-  /// from the given file when needed (more CPU, less memory allocated).
+  /// If [LoadMode.disk] is used instead, a copy of the compressed [buffer]
+  /// is kept and decoded as the sound plays; the disk is never read (more
+  /// CPU, less memory allocated). A format with no decoder that streams it
+  /// (M4A/MP4, AAC, AC-3) is decoded whole, as with [LoadMode.memory].
   /// See the [seek] note problem when using [LoadMode.disk].
   /// The default is [LoadMode.memory].
   ///
-  /// NOTE: on Web the [mode] parameter is ignored. The audio data is fed
-  /// to the engine in chunks, yielding to the event loop between each
-  /// chunk to keep the UI responsive.
+  /// NOTE: on Web, [LoadMode.memory] feeds the audio data to the engine in
+  /// chunks, yielding to the event loop between each chunk to keep the UI
+  /// responsive, and keeps every decoded sample. [LoadMode.disk] keeps the
+  /// compressed data and decodes it as it plays, as on the other platforms:
+  /// the load is quick and takes little memory, and each playing voice
+  /// decodes in the audio callback, which runs on the main thread unless the
+  /// page is cross-origin isolated. M4A/MP4 and AAC are decoded by the
+  /// browser when loaded and are held decoded in memory with either [mode].
   ///
   /// This is the only choice to load a file when using this plugin on the Web
   /// because browsers cannot read directly files from the loal storage.
@@ -1570,19 +1651,24 @@ interface class SoLoud with _SoLoudForkApi {
             })
           ..ignore();
 
-    final ret = kIsWeb
-        ? await _loadMemWeb(
-            path: path,
-            buffer: buffer,
-            mode: mode,
-            sampleRate: _sampleRate,
-            channels: _channels,
-          )
-        : await compute(_loadMem, {
-            'path': path,
-            'buffer': buffer,
-            'mode': mode.index,
-          });
+    final ({PlayerErrors error, SoundHash soundHash}) ret;
+    if (!kIsWeb) {
+      ret = await compute(_loadMem, {
+        'path': path,
+        'buffer': buffer,
+        'mode': mode.index,
+      });
+    } else if (mode == LoadMode.disk && !_needsWebLoader(buffer)) {
+      // A stream keeps the compressed bytes and decodes as it plays.
+      ret = _controller.soLoudFFI.loadMem(path, buffer, mode);
+    } else {
+      ret = await _loadMemWeb(
+        path: path,
+        buffer: buffer,
+        sampleRate: _sampleRate,
+        channels: _channels,
+      );
+    }
 
     /// There is not a callback in cpp that is supposed to add the
     /// "load file event". Manually send this event to have only one
@@ -1851,6 +1937,8 @@ interface class SoLoud with _SoLoudForkApi {
           1000;
     }
 
+    // Set once the stream is, for its metadata callback.
+    AudioSource? newSound;
     final ret = SoLoudController().soLoudFFI.setBufferStream(
       bufferSize,
       bufferingType,
@@ -1865,7 +1953,14 @@ interface class SoLoud with _SoLoudForkApi {
               final data = kIsWeb
                   ? NativeAudioMetadata.fromJSPointer(metadata as int)
                   : (metadata as NativeAudioMetadata).toAudioMetadata();
-              onMetadata(data);
+              // On the web this runs inside the call into the module that
+              // raised it, and the struct lives only that long: read it now,
+              // run the app's callback after the call.
+              if (kIsWeb) {
+                _metadataAfterCall(newSound, data, onMetadata);
+              } else {
+                onMetadata(data);
+              }
             },
     );
 
@@ -1874,9 +1969,30 @@ interface class SoLoud with _SoLoudForkApi {
       throw SoLoudCppException.fromPlayerError(ret.error);
     }
 
-    final newSound = _addNewSound(ret.error, '', ret.soundHash.hash)
+    final sound = _addNewSound(ret.error, '', ret.soundHash.hash)
       ..autoDispose = autoDispose;
-    return newSound;
+    newSound = sound;
+    return sound;
+  }
+
+  /// Runs a stream's [onMetadata] with [data] once the call into the web
+  /// module that raised it has returned, as the web binding does a stream's
+  /// other callbacks: not if the engine has gone meanwhile, nor the stream
+  /// [source] (null if it was raised before the stream was set up).
+  void _metadataAfterCall(
+    AudioSource? source,
+    AudioMetadata data,
+    void Function(AudioMetadata) onMetadata,
+  ) {
+    final epoch = _soundsEpoch;
+    scheduleMicrotask(() {
+      if (!isInitialized || epoch != _soundsEpoch) return;
+      if (source != null &&
+          !identical(_activeSounds[source.soundHash], source)) {
+        return;
+      }
+      onMetadata(data);
+    });
   }
 
   /// Resets the buffer of the data stream.
@@ -2190,7 +2306,15 @@ interface class SoLoud with _SoLoudForkApi {
   /// [autoDispose] if true, this source will be automatically disposed when
   /// all its handles have finished playing.
   ///
-  /// [onBuffering] called when the engine starts buffering or stops buffering.
+  /// [onBuffering] called with `isBuffering` true when the sound runs out of
+  /// decoded audio, or nearly, before the end of the stream. The sound is then
+  /// paused, and its position holds, until enough audio is buffered again
+  /// (half a second, or less with a small buffer or at the end of the
+  /// stream); then it resumes and this is called with `isBuffering` false. A
+  /// sound played before its first data starts with such a wait. `time` is
+  /// the decoded audio buffered, in seconds. A pause by the user during the
+  /// wait holds: the sound stays paused, and the end of the wait is still
+  /// reported.
   ///
   /// [onMetadata] called when the stream format is detected and metadata is
   /// available.
@@ -2201,7 +2325,9 @@ interface class SoLoud with _SoLoudForkApi {
   /// [onMoreDataIsNeeded] called when the engine needs more encoded audio data.
   /// The parameter is the byte offset in the original encoded stream. The user
   /// decides how many bytes to fetch and must call [addPullBufferDataStream]
-  /// to feed the data back.
+  /// to feed the data back. The same offset can be asked for again: the data
+  /// is not kept once it has been played, so a seek back, a looping sound and
+  /// a [play] after the sound has ended or was stopped need it once more.
   ///
   /// Throws [SoLoudNotInitializedException] if the engine is not initialized.
   AudioSource setPullBufferStream({
@@ -2225,6 +2351,8 @@ interface class SoLoud with _SoLoudForkApi {
       throw SoLoudCppException.fromPlayerError(PlayerErrors.invalidParameter);
     }
 
+    // Set once the stream is, for its metadata callback.
+    AudioSource? newSound;
     final ret = SoLoudController().soLoudFFI.setPullBufferStream(
       bufferSizeBytes,
       bufferTriggerPosition,
@@ -2239,7 +2367,14 @@ interface class SoLoud with _SoLoudForkApi {
               final data = kIsWeb
                   ? NativeAudioMetadata.fromJSPointer(metadata as int)
                   : (metadata as NativeAudioMetadata).toAudioMetadata();
-              onMetadata(data);
+              // On the web this runs inside the call into the module that
+              // raised it, and the struct lives only that long: read it now,
+              // run the app's callback after the call.
+              if (kIsWeb) {
+                _metadataAfterCall(newSound, data, onMetadata);
+              } else {
+                onMetadata(data);
+              }
             },
       onMoreDataIsNeeded,
       onAudioDuration,
@@ -2250,9 +2385,10 @@ interface class SoLoud with _SoLoudForkApi {
       throw SoLoudCppException.fromPlayerError(ret.error);
     }
 
-    final newSound = _addNewSound(ret.error, '', ret.soundHash.hash)
+    final sound = _addNewSound(ret.error, '', ret.soundHash.hash)
       ..autoDispose = autoDispose;
-    return newSound;
+    newSound = sound;
+    return sound;
   }
 
   /// Reset the pull buffer stream.
@@ -2281,17 +2417,21 @@ interface class SoLoud with _SoLoudForkApi {
   /// [audioChunk] the encoded audio data to add. The format is determined by
   /// the format parameter passed to [setPullBufferStream].
   ///
-  /// [offset] the byte offset of this chunk in the original encoded stream,
-  /// or 0 to append the next sequential chunk. Out-of-order chunks are
-  /// supported for special cases like duration probing.
+  /// [offset] the byte offset of this chunk in the original encoded stream:
+  /// pass the one [setPullBufferStream]'s `onMoreDataIsNeeded` gave. A chunk
+  /// for an offset the stream no longer waits for, such as one asked for
+  /// before a seek that arrives after it, is dropped. 0 is an offset like any
+  /// other: the stream asks for it at the start, after a seek to the start
+  /// and when a looping sound starts again. Without [offset] the chunk is
+  /// always taken as the next one, wherever it comes from. The chunks the
+  /// engine asks for out of order, to find the duration of an Ogg stream, are
+  /// taken too.
   ///
   /// Returns [PlayerErrors.noError] if success.
   ///
-  /// On the web, when this is called synchronously from inside
-  /// `onMoreDataIsNeeded`, the data is added right after the callback returns
-  /// and an error is only logged.
-  ///
   /// Throws [SoLoudNotInitializedException] if the engine is not initialized.
+  ///
+  /// Throws [ArgumentError] if [offset] is negative.
   ///
   /// Throws [SoLoudSoundHashNotFoundDartException] if the [source] is not
   /// found.
@@ -2301,10 +2441,13 @@ interface class SoLoud with _SoLoudForkApi {
   PlayerErrors addPullBufferDataStream(
     AudioSource source,
     Uint8List audioChunk, {
-    int offset = 0,
+    int? offset,
   }) {
     if (!isInitialized) {
       throw const SoLoudNotInitializedException();
+    }
+    if (offset != null && offset < 0) {
+      throw ArgumentError.value(offset, 'offset', 'must not be negative');
     }
 
     if (audioChunk.isEmpty) {
@@ -2638,6 +2781,29 @@ interface class SoLoud with _SoLoudForkApi {
   ///
   /// [scale] relative playback speed multiplier (1.0 = normal speed).
   ///
+  /// The sound starts at its [volume] from its first sample. When it does
+  /// not start from silence (a loop region set with [loopingStartAt], a
+  /// sound moved with [seek] before it is resumed, a recording cut in the
+  /// middle of a wave) that is heard as a click. With [fadeIn] greater than
+  /// zero the sound fades in from silence over that time:
+  ///
+  /// ```dart
+  /// final handle = SoLoud.instance.play(
+  ///   sound,
+  ///   fadeIn: const Duration(milliseconds: 20),
+  /// );
+  /// ```
+  ///
+  /// Removing the click is what [fadeIn] is for: 10 to 20 milliseconds are
+  /// enough (see [stop] for how to choose the time). How long it lasts is
+  /// up to the caller: a longer one is a fade in that is heard, as for
+  /// music that rises from silence.
+  ///
+  /// The fade does not use the volume of the sound: [getVolume] gives
+  /// [volume] all along, and [fadeVolume] can run at the same time. It is
+  /// made once, when the sound starts and not when it loops. A sound started
+  /// with [paused] fades in when it is resumed.
+  ///
   /// **When to use [play] vs [playClocked | playScheduled]:** [play] starts
   /// the sound at the next output buffer boundary, so it has the lowest
   /// possible latency (0–1 buffer) and supports [paused] and [looping].
@@ -2671,7 +2837,8 @@ interface class SoLoud with _SoLoudForkApi {
   ///
   /// Throws [SoLoudNotInitializedException] if the engine is not initialized.
   ///
-  /// Throws [ArgumentError] if [volume], [pan] or [scale] is NaN or infinite.
+  /// Throws [ArgumentError] if [volume], [pan] or [scale] is NaN or infinite,
+  /// or if [fadeIn] is negative.
   ///
   /// Throws [SoLoudBufferStreamCanBePlayedOnlyOnceCppException] if we try to
   /// play a BufferStream using `release` buffer type more than once.
@@ -2696,6 +2863,7 @@ interface class SoLoud with _SoLoudForkApi {
     int? loopingStartOffsetAt,
     int? loopingEndOffsetAt,
     double scale = 1,
+    Duration fadeIn = Duration.zero,
   }) {
     if (!isInitialized) {
       throw const SoLoudNotInitializedException();
@@ -2703,12 +2871,16 @@ interface class SoLoud with _SoLoudForkApi {
     checkFinite(volume, 'volume');
     checkFinite(pan, 'pan');
     checkFinite(scale, 'scale');
+    if (fadeIn.isNegative) {
+      throw ArgumentError.value(fadeIn, 'fadeIn', 'must not be negative');
+    }
     validateLoopRegion(
       start: loopingStartAt,
       end: loopingEndAt,
       startOffset: loopingStartOffsetAt,
       endOffset: loopingEndOffsetAt,
     );
+    _checkNotFadingToDispose(sound, from: 'play()');
     final ret = _controller.soLoudFFI.play(
       sound.soundHash,
       busId: busId,
@@ -2721,6 +2893,7 @@ interface class SoLoud with _SoLoudForkApi {
       loopingStartOffsetAt: loopingStartOffsetAt,
       loopingEndOffsetAt: loopingEndOffsetAt,
       scale: scale,
+      fadeIn: fadeIn,
     );
     if (!_checkPlaybackResult(ret, from: 'play()')) {
       // Non-blocking failure: nothing is playing, so don't register
@@ -2883,6 +3056,7 @@ interface class SoLoud with _SoLoudForkApi {
       endOffset: loopingEndOffsetAt,
     );
     checkRepeatEvery(repeatEvery, looping: looping);
+    _checkNotFadingToDispose(sound, from: 'playClocked()');
     final ret = _controller.soLoudFFI.playClocked(
       sound.soundHash,
       soundTime,
@@ -3099,6 +3273,13 @@ interface class SoLoud with _SoLoudForkApi {
   /// cutoff is sample-accurate, so durations shorter than one output
   /// buffer are honored.
   ///
+  /// [fadeOut] if greater than zero, the sound fades to silence over the
+  /// last [fadeOut] of its [duration] instead of being cut there, so the
+  /// stop does not click: a release of 10 to 30 milliseconds is enough for
+  /// a note. The fade ends at [atTime] + [duration], it is never longer
+  /// than [duration], and it leaves the volume of the sound alone (see
+  /// [stopScheduled]). Without [duration] it does nothing.
+  ///
   /// [busId] if not 0, the sound will be played on the mixing bus with this
   /// ID instead of the main engine. See [Bus.playScheduled].
   ///
@@ -3174,6 +3355,8 @@ interface class SoLoud with _SoLoudForkApi {
   /// Throws [ArgumentError] if [repeatEvery] is zero or negative, or is given
   /// together with [looping].
   ///
+  /// Throws [ArgumentError] if [fadeOut] is negative.
+  ///
   /// Throws [SoLoudNotImplementedException] if [repeatEvery] is given for a
   /// sound that is not held decoded in memory: a [LoadMode.disk] stream, a
   /// buffer stream that is [BufferingType.released] or still receives data,
@@ -3186,6 +3369,7 @@ interface class SoLoud with _SoLoudForkApi {
     AudioSource sound,
     Duration atTime, {
     Duration? duration,
+    Duration fadeOut = Duration.zero,
     int busId = 0,
     double volume = 1,
     double pan = 0,
@@ -3210,10 +3394,16 @@ interface class SoLoud with _SoLoudForkApi {
       endOffset: loopingEndOffsetAt,
     );
     checkRepeatEvery(repeatEvery, looping: looping);
+    if (fadeOut.isNegative) {
+      throw ArgumentError.value(fadeOut, 'fadeOut', 'must not be negative');
+    }
+    _checkNotFadingToDispose(sound, from: 'playScheduled()');
+    // The stop of a duration with a fade is scheduled below.
+    final fadedStop = _fadedStopOf(duration, fadeOut);
     final ret = _controller.soLoudFFI.playScheduled(
       sound.soundHash,
       atTime,
-      duration: duration ?? Duration.zero,
+      duration: fadedStop != null ? Duration.zero : duration ?? Duration.zero,
       busId: busId,
       volume: volume,
       pan: pan,
@@ -3235,8 +3425,27 @@ interface class SoLoud with _SoLoudForkApi {
     }
 
     _registerHandle(sound, ret.newHandle, from: 'playScheduled()');
+    if (fadedStop != null) {
+      _controller.soLoudFFI.stopScheduled(
+        ret.newHandle,
+        atTime + duration!,
+        fadeOut: fadedStop,
+      );
+    }
 
     return ret.newHandle;
+  }
+
+  /// The fade before the stop that [duration] schedules for a sound played
+  /// with [fadeOut], or `null` when that stop has no fade. The fade is not
+  /// longer than the sound: it would start before it.
+  static Duration? _fadedStopOf(Duration? duration, Duration fadeOut) {
+    if (duration == null ||
+        duration <= Duration.zero ||
+        fadeOut <= Duration.zero) {
+      return null;
+    }
+    return fadeOut < duration ? fadeOut : duration;
   }
 
   /// Makes a repeating voice, one started with the `repeatEvery` argument of
@@ -3277,12 +3486,46 @@ interface class SoLoud with _SoLoudForkApi {
   /// in the past stops the sound immediately. The stop is sample-accurate:
   /// it is not quantized to output buffer boundaries.
   ///
+  /// [fadeOut] if greater than zero, the sound fades to silence before the
+  /// stop instead of being cut, so the stop does not click. The fade _ends_
+  /// at [atTime]: it starts [fadeOut] earlier and the sound is silent on
+  /// time.
+  ///
+  /// ```dart
+  /// // A note off with a release of 20 milliseconds.
+  /// SoLoud.instance.stopScheduled(
+  ///   handle,
+  ///   noteOff,
+  ///   fadeOut: const Duration(milliseconds: 20),
+  /// );
+  /// ```
+  ///
+  /// - When [atTime] is nearer than [fadeOut], the fade starts now and
+  ///   takes the time there is. An [atTime] in the past leaves none: the
+  ///   sound is cut. To stop a sound now without a click use [stop] with
+  ///   its `fadeOut`.
+  /// - The fade is not in the volume of the sound: [getVolume] does not
+  ///   change, and [setVolume] and the volume faders can still be used.
+  /// - Another [stopScheduled], or a [scheduleStop] with a `fadeOut`,
+  ///   replaces this stop and its fade. A [scheduleStop] without `fadeOut`
+  ///   does not: the earlier of the two stops the sound.
+  /// - Like the stop, the fade waits while the sound is paused.
+  ///
   /// Throws [SoLoudNotInitializedException] if the engine is not initialized.
-  void stopScheduled(SoundHandle handle, Duration atTime) {
+  ///
+  /// Throws [ArgumentError] if [fadeOut] is negative.
+  void stopScheduled(
+    SoundHandle handle,
+    Duration atTime, {
+    Duration fadeOut = Duration.zero,
+  }) {
     if (!isInitialized) {
       throw const SoLoudNotInitializedException();
     }
-    _controller.soLoudFFI.stopScheduled(handle, atTime);
+    if (fadeOut.isNegative) {
+      throw ArgumentError.value(fadeOut, 'fadeOut', 'must not be negative');
+    }
+    _controller.soLoudFFI.stopScheduled(handle, atTime, fadeOut: fadeOut);
   }
 
   /// Fade the volume of [handle] starting at an absolute engine time
@@ -3398,11 +3641,23 @@ interface class SoLoud with _SoLoudForkApi {
   /// Unpausing requests output-device startup off the UI thread, so this does
   /// not report output-device failures. Use [startAudioDevice] when you need to
   /// observe them.
-  void pauseSwitch(SoundHandle handle) {
+  ///
+  /// [fade] fades the sound out before it is paused and in when it resumes,
+  /// so that neither is heard as a click: 10 to 20 milliseconds are enough.
+  /// See [setPause] for how the fade behaves.
+  ///
+  /// Throws [ArgumentError] if [fade] is negative.
+  void pauseSwitch(SoundHandle handle, {Duration fade = Duration.zero}) {
     if (!isInitialized) {
       throw const SoLoudNotInitializedException();
     }
-    final error = _controller.soLoudFFI.pauseSwitch(handle);
+    if (fade.isNegative) {
+      throw ArgumentError.value(fade, 'fade', 'must not be negative');
+    }
+    final ffi = _controller.soLoudFFI;
+    final error = fade == Duration.zero
+        ? ffi.pauseSwitch(handle)
+        : ffi.setPause(handle, ffi.getPause(handle) ? 0 : 1, fade: fade);
     if (error != PlayerErrors.noError) {
       _logPlayerError(error, from: 'pauseSwitch()');
       throw SoLoudCppException.fromPlayerError(error);
@@ -3422,11 +3677,58 @@ interface class SoLoud with _SoLoudForkApi {
   /// Unpausing requests output-device startup off the UI thread, so this does
   /// not report output-device failures. Use [startAudioDevice] when you need to
   /// observe them.
-  void setPause(SoundHandle handle, bool pause) {
+  ///
+  /// A sound paused while it is playing is cut where it is, and it starts
+  /// again from there at full level: both are often heard as a click. With
+  /// [fade] greater than zero the sound fades to silence over that time
+  /// before it is paused, and fades in from silence when it is resumed:
+  /// 10 to 20 milliseconds are enough to remove the click.
+  ///
+  /// ```dart
+  /// const fade = Duration(milliseconds: 20);
+  /// SoLoud.instance.setPause(handle, true, fade: fade);
+  /// // ...
+  /// SoLoud.instance.setPause(handle, false, fade: fade);
+  /// ```
+  ///
+  /// Removing the click is what [fade] is for, and how long it lasts is up
+  /// to the caller (see [stop] for how to choose the time). A longer one is
+  /// a fade out to the pause and a fade in from it that are heard.
+  ///
+  /// With [fade]:
+  /// - [getPause] is true as soon as the pause is asked for, while the
+  ///   sound is still fading out. [getPosition] moves on until the sound is
+  ///   paused, at the end of the fade.
+  /// - a sound that is not being heard is paused at once, as without
+  ///   [fade]: one that has not started yet (see [playScheduled]), one at
+  ///   volume 0, and every sound while the audio device is not running.
+  /// - resuming during the fade out turns it back from where it is, and
+  ///   pausing during the fade in does the same. Without [fade] the pause or
+  ///   the resume is immediate, also during a fade.
+  /// - a sound paused without [fade] can be resumed with it, and the other
+  ///   way round.
+  /// - the fade is not the volume of the sound: [getVolume] and [setVolume]
+  ///   are not affected.
+  /// - with the render-ahead ring (`renderAheadFrames` of [init]) the fade
+  ///   starts after the audio that is already mixed.
+  ///
+  /// Throws [ArgumentError] if [fade] is negative.
+  void setPause(
+    SoundHandle handle,
+    bool pause, {
+    Duration fade = Duration.zero,
+  }) {
     if (!isInitialized) {
       throw const SoLoudNotInitializedException();
     }
-    final error = _controller.soLoudFFI.setPause(handle, pause ? 1 : 0);
+    if (fade.isNegative) {
+      throw ArgumentError.value(fade, 'fade', 'must not be negative');
+    }
+    final error = _controller.soLoudFFI.setPause(
+      handle,
+      pause ? 1 : 0,
+      fade: fade,
+    );
     if (error != PlayerErrors.noError) {
       _logPlayerError(error, from: 'setPause()');
       throw SoLoudCppException.fromPlayerError(error);
@@ -3434,6 +3736,10 @@ interface class SoLoud with _SoLoudForkApi {
   }
 
   /// Gets the pause state of a currently playing sound identified by [handle].
+  ///
+  /// This is the state that was asked for: a sound that is still fading out
+  /// to its pause ([setPause] or [pauseSwitch] with a `fade`) is paused
+  /// already.
   ///
   /// Throws [SoLoudNotInitializedException] if the engine is not initialized.
   bool getPause(SoundHandle handle) {
@@ -3505,27 +3811,98 @@ interface class SoLoud with _SoLoudForkApi {
   /// Stopping a sound that has already ended is not an error: this method
   /// completes normally in that case.
   ///
+  /// [handle] can also be a voice group (see [createVoiceGroup]): every
+  /// voice of the group is stopped, and the returned future completes when
+  /// they have all been cleared from their sounds.
+  ///
+  /// A sound stopped while it is playing is cut where it is, and that cut is
+  /// often heard as a click. With [fadeOut] greater than zero the sound
+  /// fades to silence over that time and stops at the end of the fade:
+  /// 10 to 20 milliseconds are enough to remove the click.
+  ///
+  /// ```dart
+  /// await SoLoud.instance.stop(
+  ///   handle,
+  ///   fadeOut: const Duration(milliseconds: 20),
+  /// );
+  /// ```
+  ///
+  /// Removing the click is what [fadeOut] is for, and how long it lasts is
+  /// up to the caller:
+  /// - 10 to 20 milliseconds remove the click and are too short to be heard
+  ///   as a fade. 20 is a safe value for any sound.
+  /// - less is often enough, about 5 for a sound without much bass: the
+  ///   lower the sound, the longer the fade it needs. Use the shortest that
+  ///   does not click when the sound must end at once, as in a game.
+  /// - a longer time is a fade out that is heard, as at the end of a piece
+  ///   of music.
+  ///
+  /// With [fadeOut]:
+  /// - the returned future completes when the sound has ended, after the
+  ///   fade. Until then [getIsValidVoiceHandle] is true and the sound is
+  ///   still counted by [getActiveVoiceCount].
+  /// - a voice that is not being heard is stopped at once, as without
+  ///   [fadeOut]: a paused one (also one waiting for the data of its
+  ///   stream), one under a paused bus, one that has not started yet (see
+  ///   [playScheduled]) and one at volume 0. So is every voice while the
+  ///   audio device is not running.
+  /// - the fade is not the volume of the voice: [getVolume] still returns
+  ///   the volume that was set, and a [setVolume] or a [fadeVolume] during
+  ///   the fade changes the level of the sound, not the fade.
+  /// - calling [stop] again during the fade never makes the sound last
+  ///   longer: without [fadeOut] it stops at once, with a shorter one it
+  ///   ends sooner. The same holds for a stop already scheduled with
+  ///   [scheduleStop], [stopScheduled] or [fadeScheduled].
+  /// - with the render-ahead ring (`renderAheadFrames` of [init]) the fade
+  ///   starts after the audio that is already mixed, so the sound is heard
+  ///   to end later than [fadeOut] by the depth of the ring.
+  ///
   /// Throws [SoLoudNotInitializedException] if the engine is not initialized.
   ///
+  /// Throws [ArgumentError] if [fadeOut] is negative.
+  ///
   /// Throws a [SoLoudCppException] if the C++ side could not stop the sound.
-  Future<void> stop(SoundHandle handle) async {
+  Future<void> stop(
+    SoundHandle handle, {
+    Duration fadeOut = Duration.zero,
+  }) async {
     if (!isInitialized) {
       throw const SoLoudNotInitializedException();
     }
-    final completer = Completer<void>();
-    voiceEndedCompleters[handle] = completer;
+    if (fadeOut.isNegative) {
+      throw ArgumentError.value(fadeOut, 'fadeOut', 'must not be negative');
+    }
+    if (_controller.soLoudFFI.isVoiceGroup(handle)) {
+      return _stopVoiceGroup(handle, fadeOut);
+    }
+
+    // A stop of this handle that still waits for its voice to end: wait with
+    // it. A new completer in its place would leave that call without the
+    // voice-ended event, to complete only by its timeout.
+    final pending = voiceEndedCompleters[handle];
+    final Completer<void> completer;
+    if (pending != null && !pending.isCompleted) {
+      completer = pending;
+    } else {
+      completer = voiceEndedCompleters[handle] = Completer<void>();
+    }
 
     // In the case this handle has been ended or stopped by [scheduleStop],
     // we should check if it is still valid.
     if (!getIsValidVoiceHandle(handle)) {
-      _log.finest(
-        () =>
-            'The handle $handle has already been removed by another '
-            'event like scheduleStop or ended sound.',
-      );
-      completer.complete();
+      // With a stop already waiting, its voice-ended event is on its way.
+      if (!identical(completer, pending)) {
+        _log.finest(
+          () =>
+              'The handle $handle has already been removed by another '
+              'event like scheduleStop or ended sound.',
+        );
+        completer.complete();
+      }
     } else {
-      final error = _controller.soLoudFFI.stop(handle);
+      // Also when a stop is already waiting: its voice may be fading out,
+      // and this call may ask for a nearer end.
+      final error = _controller.soLoudFFI.stop(handle, fadeOut: fadeOut);
       if (error == PlayerErrors.soundHandleNotFound) {
         // The voice ended by itself between the validity check above and the
         // native call. Stopping an already ended voice is a no-op, not a
@@ -3533,28 +3910,131 @@ interface class SoLoud with _SoLoudForkApi {
         _log.finest(
           () => 'The handle $handle ended while it was being stopped.',
         );
-        if (!completer.isCompleted) completer.complete();
+        if (!identical(completer, pending) && !completer.isCompleted) {
+          completer.complete();
+        }
       } else if (error != PlayerErrors.noError) {
         // Don't leak the completer: nothing will ever complete it.
-        voiceEndedCompleters.remove(handle);
+        if (!identical(completer, pending)) {
+          voiceEndedCompleters.remove(handle);
+        }
         _logPlayerError(error, from: 'stop()');
         throw SoLoudCppException.fromPlayerError(error);
       }
     }
 
-    return completer.future
-        .timeout(const Duration(milliseconds: 300))
-        .onError((e, s) {
-          _log.severe(
-            'stop() takes too much time for handle $handle. '
-            'This is not expected but not blocking. Worth to file a bug with '
-            'a simple reproducible code.',
+    return _waitForVoiceEnded(handle, completer, fadeOut: fadeOut);
+  }
+
+  /// Stops every voice of the voice group [group], for [stop].
+  ///
+  /// A group has no voice-ended event of its own: this waits for the event
+  /// of each voice the stop ended. Those are, of the voices that play before
+  /// the stop, the ones the engine no longer knows after it.
+  ///
+  /// With [fadeOut] the voices that are heard end later, and the engine does
+  /// not tell which voices a group holds: the group is checked again at
+  /// every voice-ended event until it is empty.
+  Future<void> _stopVoiceGroup(SoundHandle group, Duration fadeOut) async {
+    final playing = [
+      for (final sound in _activeSounds.values)
+        for (final voice in sound.handlesInternal)
+          if (_controller.soLoudFFI.getIsValidVoiceHandle(voice)) voice,
+    ];
+    final error = _controller.soLoudFFI.stop(group, fadeOut: fadeOut);
+    if (error != PlayerErrors.noError &&
+        error != PlayerErrors.soundHandleNotFound) {
+      _logPlayerError(error, from: 'stop()');
+      throw SoLoudCppException.fromPlayerError(error);
+    }
+    if (fadeOut > Duration.zero) {
+      final limit = fadeOut + _voiceEndedTimeout;
+      final elapsed = Stopwatch()..start();
+      while (isInitialized && !_controller.soLoudFFI.isVoiceGroupEmpty(group)) {
+        final left = limit - elapsed.elapsed;
+        if (left <= Duration.zero) {
+          // See _waitForVoiceEnded.
+          _log.fine(
+            () =>
+                'stop(): the fade out of the voice group $group did not '
+                'end in time, stopping it now.',
           );
-          if (!completer.isCompleted) completer.complete();
-        })
-        .whenComplete(() {
-          voiceEndedCompleters.removeWhere((key, __) => key == handle);
-        });
+          _controller.soLoudFFI.stop(group);
+          break;
+        }
+        // An engine that is deinitialized sends no event.
+        await _controller.soLoudFFI.voiceEndedEvents.first.timeout(
+          left < _fadeOutPoll ? left : _fadeOutPoll,
+          onTimeout: () => _noVoiceEnded,
+        );
+      }
+      if (!isInitialized) return;
+    }
+    await Future.wait([
+      for (final voice in playing)
+        // A voice whose event already came is no longer in its sound.
+        if (!_controller.soLoudFFI.getIsValidVoiceHandle(voice) &&
+            findAudioSourceByHandle(voice) != null)
+          _waitForVoiceEnded(
+            voice,
+            voiceEndedCompleters.putIfAbsent(voice, Completer<void>.new),
+          ),
+    ]);
+  }
+
+  /// How long [stop] waits for the voice-ended event of a voice the engine
+  /// has stopped. The event should come at once.
+  static const _voiceEndedTimeout = Duration(milliseconds: 300);
+
+  /// Waits for [completer], the entry of [handle] in [voiceEndedCompleters],
+  /// which the voice-ended event of [handle] completes.
+  ///
+  /// Gives up [_voiceEndedTimeout] after the voice should have ended, with a
+  /// severe log.
+  ///
+  /// With [fadeOut] the voice ends at the end of its fade, and the fade is
+  /// the work of the mixer: it does not advance while the audio device is
+  /// interrupted or, on the web, while the `AudioContext` is suspended. A
+  /// voice still alive when its fade should be over is stopped at once, so
+  /// that the future of [stop] completes and the voice does not start
+  /// fading when the device comes back.
+  Future<void> _waitForVoiceEnded(
+    SoundHandle handle,
+    Completer<void> completer, {
+    Duration fadeOut = Duration.zero,
+  }) async {
+    try {
+      if (fadeOut > Duration.zero) {
+        var ended = true;
+        await completer.future.timeout(
+          fadeOut + _voiceEndedTimeout,
+          onTimeout: () => ended = false,
+        );
+        if (ended || completer.isCompleted || !isInitialized) return;
+        if (_controller.soLoudFFI.getIsValidVoiceHandle(handle)) {
+          _log.fine(
+            () =>
+                'stop(): the fade out of $handle did not end in time, '
+                'stopping it now.',
+          );
+          _controller.soLoudFFI.stop(handle);
+        }
+      }
+      await completer.future.timeout(_voiceEndedTimeout);
+    } on TimeoutException {
+      _log.severe(
+        'stop() takes too much time for handle $handle. '
+        'This is not expected but not blocking. Worth to file a bug with '
+        'a simple reproducible code.',
+      );
+    } finally {
+      if (!completer.isCompleted) completer.complete();
+      // Several calls can wait for the same completer, and a later stop
+      // of the handle may have put its own in the map meanwhile.
+      if (identical(voiceEndedCompleters[handle], completer)) {
+        voiceEndedCompleters.remove(handle);
+      }
+    }
   }
 
   /// Stops all currently playing voices.
@@ -3566,12 +4046,34 @@ interface class SoLoud with _SoLoudForkApi {
   /// Every stopped voice emits a [SoundEventType.handleIsNoMoreValid] event
   /// on its source, like calling [stop] on each playing handle.
   ///
+  /// With [fadeOut] greater than zero the voices fade to silence over that
+  /// time and stop at the end of the fade, so that they do not click (see
+  /// [stop], whose notes about the fade hold here too). This method does
+  /// not wait for them: it returns at once, and each voice emits its event
+  /// when it ends. A sound played during the fade is not stopped.
+  ///
+  /// ```dart
+  /// SoLoud.instance.stopAll(fadeOut: const Duration(milliseconds: 20));
+  /// ```
+  ///
   /// Throws [SoLoudNotInitializedException] if the engine is not initialized.
-  void stopAll() {
+  ///
+  /// Throws [ArgumentError] if [fadeOut] is negative.
+  void stopAll({Duration fadeOut = Duration.zero}) {
     if (!isInitialized) {
       throw const SoLoudNotInitializedException();
     }
-    _controller.soLoudFFI.stopAll();
+    if (fadeOut.isNegative) {
+      throw ArgumentError.value(fadeOut, 'fadeOut', 'must not be negative');
+    }
+    if (fadeOut > Duration.zero) {
+      _cutAfterFadeOut([
+        for (final sound in _activeSounds.values) ...sound.handlesInternal,
+        for (final bus in Buses().buses)
+          if (bus.isActive) bus.soundHandle!,
+      ], fadeOut);
+    }
+    _controller.soLoudFFI.stopAll(fadeOut: fadeOut);
   }
 
   /// Stops all currently playing voices of [source].
@@ -3582,12 +4084,97 @@ interface class SoLoud with _SoLoudForkApi {
   /// Every stopped voice emits a [SoundEventType.handleIsNoMoreValid] event
   /// on [source], like calling [stop] on each of its playing handles.
   ///
+  /// With [fadeOut] greater than zero the voices fade to silence over that
+  /// time and stop at the end of the fade, so that they do not click: 10 to
+  /// 20 milliseconds are enough (see [stop], whose notes about the fade
+  /// hold here too). This method does not wait for them: it returns at
+  /// once, and each voice emits its event when it ends. A voice of [source]
+  /// played during the fade is not stopped.
+  ///
   /// Throws [SoLoudNotInitializedException] if the engine is not initialized.
-  void stopAudioSource(AudioSource source) {
+  ///
+  /// Throws [ArgumentError] if [fadeOut] is negative.
+  void stopAudioSource(AudioSource source, {Duration fadeOut = Duration.zero}) {
     if (!isInitialized) {
       throw const SoLoudNotInitializedException();
     }
-    _controller.soLoudFFI.stopAudioSource(source.soundHash);
+    if (fadeOut.isNegative) {
+      throw ArgumentError.value(fadeOut, 'fadeOut', 'must not be negative');
+    }
+    if (fadeOut > Duration.zero) {
+      _cutAfterFadeOut(source.handlesInternal.toList(), fadeOut);
+    }
+    _controller.soLoudFFI.stopAudioSource(source.soundHash, fadeOut: fadeOut);
+  }
+
+  /// Stops at once the voices of [handles] that are still alive when their
+  /// fade out of [fadeOut] should be over, as [_waitForVoiceEnded] does for
+  /// [stop]: a fade does not advance while the audio device is interrupted
+  /// or, on the web, while the `AudioContext` is suspended, and these voices
+  /// must not go on fading when the device comes back.
+  void _cutAfterFadeOut(List<SoundHandle> handles, Duration fadeOut) {
+    if (handles.isEmpty) return;
+    final epoch = _soundsEpoch;
+    Timer(fadeOut + _voiceEndedTimeout, () {
+      if (!isInitialized || epoch != _soundsEpoch) return;
+      for (final handle in handles) {
+        if (_controller.soLoudFFI.getIsValidVoiceHandle(handle)) {
+          _log.fine(
+            () =>
+                'the fade out of $handle did not end in time, stopping it '
+                'now.',
+          );
+          _controller.soLoudFFI.stop(handle);
+        }
+      }
+    });
+  }
+
+  /// Waits until [ended] is true: the voices that fade out before a dispose
+  /// make it true when they end.
+  ///
+  /// Gives up [_voiceEndedTimeout] after [fadeOut] (see [_waitForVoiceEnded]
+  /// for why a fade may not end): the dispose that follows cuts what is
+  /// left. Returns also when all the sounds are disposed meanwhile, which
+  /// no voice-ended event tells: [ended] is checked again every 20 ms.
+  Future<void> _waitForFadeOut(
+    bool Function() ended,
+    Duration fadeOut, {
+    required String from,
+  }) async {
+    final limit = fadeOut + _voiceEndedTimeout;
+    final elapsed = Stopwatch()..start();
+    final epoch = _soundsEpoch;
+    while (isInitialized && epoch == _soundsEpoch && !ended()) {
+      final left = limit - elapsed.elapsed;
+      if (left <= Duration.zero) {
+        _log.fine(() => '$from: the fade out did not end in time.');
+        return;
+      }
+      await _controller.soLoudFFI.voiceEndedEvents.first.timeout(
+        left < _fadeOutPoll ? left : _fadeOutPoll,
+        onTimeout: () => _noVoiceEnded,
+      );
+    }
+  }
+
+  static const _fadeOutPoll = Duration(milliseconds: 20);
+
+  /// What a wait for a voice-ended event gives when none came in time.
+  static const VoiceEndedEvent _noVoiceEnded = (
+    handle: 0,
+    position: Duration.zero,
+  );
+
+  /// Throws, as for a sound that is no longer loaded, when [sound] is fading
+  /// out to be disposed (see [disposeSource] and [disposeAllSources]).
+  void _checkNotFadingToDispose(AudioSource sound, {required String from}) {
+    if (_fadingToDisposeAll == 0 &&
+        !_fadingToDispose.contains(sound.soundHash)) {
+      return;
+    }
+    _log.severe(() => '$from: the sound is being disposed');
+    throw SoLoudCppException.fromPlayerError(PlayerErrors.soundHashNotFound);
   }
 
   /// Stops all handles of the already loaded [source], and reclaims memory.
@@ -3595,10 +4182,59 @@ interface class SoLoud with _SoLoudForkApi {
   /// After an audio source has been disposed in this way,
   /// do not attempt to play it.
   ///
+  /// The voices of [source] that are playing are cut where they are, which
+  /// is often heard as a click. With [fadeOut] greater than zero they fade
+  /// to silence over that time first (see [stop], whose notes about the
+  /// fade hold here too), and [source] is disposed when they have ended:
+  /// the returned future completes after that.
+  ///
+  /// ```dart
+  /// await SoLoud.instance.disposeSource(
+  ///   sound,
+  ///   fadeOut: const Duration(milliseconds: 20),
+  /// );
+  /// ```
+  ///
+  /// During the fade [source] is still loaded but it can no longer be
+  /// played: `play()` and the other play methods throw as they do for a
+  /// disposed sound.
+  ///
   /// Throws [SoLoudNotInitializedException] if the engine is not initialized.
-  Future<void> disposeSource(AudioSource source) async {
+  ///
+  /// Throws [ArgumentError] if [fadeOut] is negative.
+  Future<void> disposeSource(
+    AudioSource source, {
+    Duration fadeOut = Duration.zero,
+  }) async {
     if (!isInitialized) {
       throw const SoLoudNotInitializedException();
+    }
+    if (fadeOut.isNegative) {
+      throw ArgumentError.value(fadeOut, 'fadeOut', 'must not be negative');
+    }
+    // Only a sound that is loaded has voices to fade out.
+    if (fadeOut > Duration.zero && isValidAudioSource(source)) {
+      final hash = source.soundHash;
+      _fadingToDispose.add(hash);
+      try {
+        _controller.soLoudFFI.stopAudioSource(hash, fadeOut: fadeOut);
+        // Its voices have ended, and their events have been sent: the
+        // dispose closes the events of the sound. Or another call has
+        // disposed it meanwhile.
+        await _waitForFadeOut(
+          () =>
+              !isValidAudioSource(source) ||
+              (_controller.soLoudFFI.countAudioSource(hash) == 0 &&
+                  source.handlesInternal.isEmpty),
+          fadeOut,
+          from: 'disposeSource()',
+        );
+      } finally {
+        _fadingToDispose.remove(hash);
+      }
+      // Disposed meanwhile, by another call or with the engine: its hash
+      // may already be the one of a sound loaded after it.
+      if (!isInitialized || !isValidAudioSource(source)) return;
     }
     _controller.soLoudFFI.disposeSound(source.soundHash);
 
@@ -3607,6 +4243,7 @@ interface class SoLoud with _SoLoudForkApi {
         event: SoundEventType.soundDisposed,
         sound: source,
         handle: const SoundHandle.error(),
+        position: Duration.zero,
       ));
     }
     await source.soundEventsController.close();
@@ -3623,13 +4260,48 @@ interface class SoLoud with _SoLoudForkApi {
   /// its parameter definitions but loses its callback, as after
   /// `deactivate()`, so call `setNativeCallback()` again once it is active.
   ///
+  /// The voices that are playing are cut where they are, which is often
+  /// heard as a click. With [fadeOut] greater than zero they fade to
+  /// silence over that time first (10 to 20 milliseconds are enough: see
+  /// [stop], whose notes about the fade hold here too), and the sources
+  /// are disposed when the voices have ended: the returned future completes
+  /// after that. During the fade no sound can be played: `play()` and the
+  /// other play methods throw as they do for a disposed sound. A sound
+  /// loaded during the fade is disposed with the others.
+  ///
   /// No need to call this method when shutting down the engine.
   ///
   /// Throws [SoLoudNotInitializedException] if the engine is not initialized.
-  Future<void> disposeAllSources() async {
+  ///
+  /// Throws [ArgumentError] if [fadeOut] is negative.
+  Future<void> disposeAllSources({Duration fadeOut = Duration.zero}) async {
     if (!isInitialized) {
       throw const SoLoudNotInitializedException();
     }
+    if (fadeOut.isNegative) {
+      throw ArgumentError.value(fadeOut, 'fadeOut', 'must not be negative');
+    }
+    if (fadeOut > Duration.zero) {
+      final epoch = _soundsEpoch;
+      _fadingToDisposeAll++;
+      try {
+        _controller.soLoudFFI.stopAll(fadeOut: fadeOut);
+        // As in disposeSource().
+        await _waitForFadeOut(
+          () =>
+              _controller.soLoudFFI.getVoiceCount() == 0 &&
+              _activeSounds.values.every((s) => s.handlesInternal.isEmpty),
+          fadeOut,
+          from: 'disposeAllSources()',
+        );
+      } finally {
+        _fadingToDisposeAll--;
+      }
+      // Everything was disposed meanwhile, by another call or with the
+      // engine: the sounds loaded since then are not the ones of this call.
+      if (!isInitialized || epoch != _soundsEpoch) return;
+    }
+    _soundsEpoch++;
     _controller.soLoudFFI.disposeAllSound();
 
     for (final sound in _activeSounds.values) {
@@ -3637,6 +4309,7 @@ interface class SoLoud with _SoLoudForkApi {
         event: SoundEventType.soundDisposed,
         sound: sound,
         handle: const SoundHandle.error(),
+        position: Duration.zero,
       ));
       await sound.soundEventsController.close();
     }
@@ -3744,6 +4417,49 @@ interface class SoLoud with _SoLoudForkApi {
     _controller.soLoudFFI.setLoopEndPoint(handle, time);
   }
 
+  /// Get how long the voice of [handle] fades at the wrap of its loop region,
+  /// see [setLoopFadeTime].
+  ///
+  /// Throws [SoLoudNotInitializedException] if the engine is not initialized.
+  Duration getLoopFadeTime(SoundHandle handle) {
+    if (!isInitialized) {
+      throw const SoLoudNotInitializedException();
+    }
+    return _controller.soLoudFFI.getLoopFadeTime(handle);
+  }
+
+  /// Fade the voice of [handle] out for [time] before the end of its loop
+  /// region and in for as long after it wraps to the loop point.
+  ///
+  /// A region cut at any point, such as a passage of a song that the user
+  /// marks to practise, wraps between two unrelated samples, which clicks.
+  /// A few milliseconds of fade join two quiet points instead. Each fade
+  /// takes at most a quarter of the region.
+  ///
+  /// It applies only with a loop end point ([setLoopEndPoint], or
+  /// `loopingEndAt` of [play]), not to a sound that loops at its end, and
+  /// not when playback reaches the region from before its start. The
+  /// default, [Duration.zero], keeps the wrap sample-exact, as sample
+  /// instruments and music with prepared loop points need.
+  ///
+  /// A fade out that began runs to its end, also when looping is turned
+  /// off or the region or [time] change meanwhile. If the voice then plays
+  /// on past the loop end instead of wrapping, it fades back in from there.
+  /// [time] is measured on the sound: at a relative play speed of `2` the
+  /// fades last half as long.
+  ///
+  /// Throws [SoLoudNotInitializedException] if the engine is not initialized.
+  /// Throws [ArgumentError] if [time] is negative.
+  void setLoopFadeTime(SoundHandle handle, Duration time) {
+    if (!isInitialized) {
+      throw const SoLoudNotInitializedException();
+    }
+    if (time.isNegative) {
+      throw ArgumentError.value(time, 'time', 'must not be negative');
+    }
+    _controller.soLoudFFI.setLoopFadeTime(handle, time);
+  }
+
   /// Enable or disable audio visualization of the engine output.
   ///
   /// When enabled, audio data packets (wave and/or FFT) will be emitted on the
@@ -3826,7 +4542,62 @@ interface class SoLoud with _SoLoudForkApi {
   ///
   /// If [time] is negative, it will be set to [Duration.zero].
   ///
+  /// A seek moves the sound at once, cutting what is playing, and that cut
+  /// is often heard as a click. With [fade] greater than zero the sound
+  /// fades to silence over that time, is moved, and fades back in over the
+  /// same time: 10 to 20 milliseconds are enough to remove the click.
+  ///
+  /// ```dart
+  /// await SoLoud.instance.seek(
+  ///   handle,
+  ///   const Duration(seconds: 30),
+  ///   fade: const Duration(milliseconds: 20),
+  /// );
+  /// ```
+  ///
+  /// Removing the click is what [fade] is for, and how long it lasts is up
+  /// to the caller (see [stop] for how to choose the time). A longer one is
+  /// heard: the sound sinks to silence before the seek and rises again
+  /// after it.
+  ///
+  /// The returned future completes when the sound has been moved. Without
+  /// [fade] that is before this method returns, as it was when it returned
+  /// nothing: there is no need to await it.
+  ///
+  /// A pull stream ([setPullBufferStream]) can be moved to a part it has no
+  /// data for yet, also right after [play]. [getPosition] returns the new
+  /// position all the same, and the sound waits there, silent, until its data
+  /// arrives; `onBuffering` reports the wait.
+  ///
+  /// The filters of the sound drop the audio from before the seek they still
+  /// hold: a pitch shift plays it about 120 ms late, for example. The tail of
+  /// an echo or a reverb goes on. A custom filter is not told of the seek, and
+  /// the filters of a bus and the global ones are not touched.
+  ///
+  /// With [fade]:
+  /// - the sound is moved after its fade out: until the future completes,
+  ///   [getPosition] returns the position before the seek, still moving on.
+  /// - seeking again before the sound has been moved, as a slider does while
+  ///   it is dragged, only replaces the position: the sound is moved once,
+  ///   to the last one, and every future returned meanwhile completes then.
+  /// - a sound that is not being heard has nothing to fade out and is moved
+  ///   at once: a paused one (it fades in when it is resumed), one that has
+  ///   not started yet (see [playScheduled]), one at volume 0, and every
+  ///   sound while the audio device is not running.
+  /// - if the sound ends or is stopped during the fade out it is not moved,
+  ///   and the future completes normally.
+  /// - the fade is not the volume of the sound: [getVolume] and [setVolume]
+  ///   are not affected.
+  /// - with the render-ahead ring (`renderAheadFrames` of [init]) the fades
+  ///   start after the audio that is already mixed.
+  ///
+  /// A sound that is fading out to a pause ([setPause] with a `fade`) is
+  /// moved when it has been paused, with or without [fade] here, so the end
+  /// of its fade is not played from the new position.
+  ///
   /// Throws [SoLoudNotInitializedException] if the engine is not initialized.
+  ///
+  /// Throws [ArgumentError] if [fade] is negative.
   ///
   /// Throws [SoLoudNotImplementedException] when the audio source cannot seek
   /// backwards because it cannot rewind. No built-in source does this, but
@@ -3840,30 +4611,117 @@ interface class SoLoud with _SoLoudForkApi {
   /// [SoLoudBufferStreamWithReleasedBufferTypeCannotBeSeekedCppException]
   /// when the sound is a buffer stream using [BufferingType.released].
   ///
-  /// **Note**: when seeking an MP3 file loaded using [LoadMode.disk], the
-  /// seek operation is performed but there will be a delay. This occurs because
-  /// the MP3 codec must compute each frame length to gain a new position.
-  /// The problem is explained in `souloud_wavstream.cpp`,
-  /// in the `WavStreamInstance::seek` function.
+  /// When the sound is moved after a fade out, an error of the seek itself
+  /// (the first of the exceptions above) completes the returned future
+  /// instead of being thrown here, and the sound fades back in where it is.
   ///
-  /// Therefore, [LoadMode.disk] is useful for things like the background music,
-  /// and not for things like a music player where the user
-  /// expects being able to seek anywhere inside a playing track immediately.
-  /// If you need to seek MP3s without lags, please, use
-  /// [LoadMode.memory] instead, or use other supported audio formats.
-  void seek(SoundHandle handle, Duration time) {
+  /// An MP3 file loaded with [LoadMode.disk] gets a seek table, built from
+  /// its frame headers when it is loaded, so that a seek does not decode the
+  /// file from its start.
+  Future<void> seek(
+    SoundHandle handle,
+    Duration time, {
+    Duration fade = Duration.zero,
+  }) {
     if (!isInitialized) {
       throw const SoLoudNotInitializedException();
     }
-    var newTime = time;
-    if (time.isNegative) {
-      newTime = Duration.zero;
+    if (fade.isNegative) {
+      throw ArgumentError.value(fade, 'fade', 'must not be negative');
     }
-    final ret = _controller.soLoudFFI.seek(handle, newTime);
-    final error = PlayerErrors.values[ret];
+    final newTime = time.isNegative ? Duration.zero : time;
+    final ffi = _controller.soLoudFFI;
+
+    // The sound is still fading out for an earlier seek: it goes to this
+    // position instead.
+    final pending = _pendingSeeks[handle];
+    if (pending != null) {
+      pending.time = newTime;
+      if (fade > Duration.zero) pending.fade = fade;
+      return pending.completer.future;
+    }
+
+    // Nothing fades, now or because of a pause: the sound is moved here.
+    if (fade == Duration.zero &&
+        ffi.getFadeOutTimeLeft(handle) == Duration.zero) {
+      final error = PlayerErrors.values[ffi.seek(handle, newTime)];
+      if (error != PlayerErrors.noError) {
+        _log.severe(() => 'seek(): $error');
+        throw SoLoudCppException.fromPlayerError(error);
+      }
+      return Future<void>.value();
+    }
+
+    final error = ffi.seekFadeOut(handle, fade);
     if (error != PlayerErrors.noError) {
       _log.severe(() => 'seek(): $error');
       throw SoLoudCppException.fromPlayerError(error);
+    }
+    final seek = _PendingSeek(newTime, fade);
+    _pendingSeeks[handle] = seek;
+    // A caller that does not wait for the seek must not get an unhandled
+    // error from it: one that awaits the future still receives it.
+    seek.completer.future.ignore();
+    unawaited(_seekAfterFadeOut(handle, seek));
+    return seek.completer.future;
+  }
+
+  /// The seeks with a fade whose sound has not been moved yet, by handle.
+  final Map<SoundHandle, _PendingSeek> _pendingSeeks = {};
+
+  /// How often a fade that should be over is asked for again.
+  static const _fadePoll = Duration(milliseconds: 2);
+
+  /// The second part of a [seek] with a fade: waits for the fade out of
+  /// [handle], moves it to the position [seek] holds by then and fades it
+  /// back in.
+  Future<void> _seekAfterFadeOut(SoundHandle handle, _PendingSeek seek) async {
+    final ffi = _controller.soLoudFFI;
+    final generation = _lifecycleGeneration;
+    // False once the engine has been deinitialized: the handle may then be
+    // the one of another sound.
+    bool current() =>
+        isInitialized &&
+        generation == _lifecycleGeneration &&
+        identical(_pendingSeeks[handle], seek);
+
+    Object? failure;
+    try {
+      // The fade advances with the mixer, so the time it reports is of
+      // audio still to be mixed: wait for it and ask again. A mixer that
+      // has stopped (the audio device was stopped or interrupted) must not
+      // keep the seek waiting: past the limit the sound is moved anyway.
+      final watch = Stopwatch()..start();
+      Duration? limit;
+      while (current()) {
+        final left = ffi.getFadeOutTimeLeft(handle);
+        if (left == Duration.zero) break;
+        limit ??= left + _voiceEndedTimeout;
+        final remaining = limit - watch.elapsed;
+        if (remaining <= Duration.zero) break;
+        var wait = left < _fadePoll ? _fadePoll : left;
+        if (wait > remaining) wait = remaining;
+        await Future<void>.delayed(wait);
+      }
+      // A sound that ended or was stopped meanwhile is not moved.
+      if (current() && ffi.getIsValidVoiceHandle(handle)) {
+        final error = PlayerErrors.values[ffi.seek(handle, seek.time)];
+        if (error != PlayerErrors.noError) {
+          _log.severe(() => 'seek(): $error');
+          failure = SoLoudCppException.fromPlayerError(error);
+        }
+      }
+    } finally {
+      if (current()) {
+        _pendingSeeks.remove(handle);
+        // Also when the seek failed: the sound must not stay silent.
+        ffi.seekFadeIn(handle, seek.fade);
+      }
+      if (failure == null) {
+        seek.completer.complete();
+      } else {
+        seek.completer.completeError(failure);
+      }
     }
   }
 
@@ -4292,26 +5150,72 @@ interface class SoLoud with _SoLoudForkApi {
     _controller.soLoudFFI.setAudioDeviceIdleTimeout(timeout);
   }
 
-  /// Smooth FFT data.
-  /// When new data is read and the values are decreasing, the new value
-  /// will be decreased with an amplitude between the old and the new value.
-  /// This will resul on a less shaky visualization.
+  /// Smooths the FFT data over time, for a less shaky visualization.
   ///
-  /// [smooth] must be in the 0.0 ~ 1.0 range.
-  /// 0 = no smooth
-  /// 1 = full smooth
-  /// the new value is calculated with:
-  /// newFreq = smooth * oldFreq + (1 - smooth) * newFreq
+  /// With each analyzed window, the magnitude of a bin becomes
+  /// `factor * old + (1 - factor) * new`. The factor is [smooth] for a bin
+  /// that falls (the decay) and [attack] for a bin that rises. Both are in
+  /// the 0.0 ~ 1.0 range, and a value outside it is clamped:
+  /// - 0 = no smoothing: the bin follows the new magnitude at once
+  /// - 1 = full smoothing: the bin does not move
   ///
-  /// Applies to the engine output's visualization and to every bus's.
+  /// Before any call the bins fall with a factor of 0.8 and rise at once,
+  /// so a beat shows as soon as it sounds and sinks back. Every call sets
+  /// both factors: leaving [attack] out sets it to 0.
+  ///
+  /// ```dart
+  /// SoLoud.instance.setFftSmoothing(0.9);              // slower fall
+  /// SoLoud.instance.setFftSmoothing(0.8, attack: 0.5); // softer rise too
+  /// SoLoud.instance.setFftSmoothing(0);                // raw data
+  /// ```
+  ///
+  /// With [attack] equal to [smooth] this is the smoothing of the Web Audio
+  /// API `AnalyserNode` (`smoothingTimeConstant`). The magnitudes are
+  /// smoothed before they are converted to decibels.
+  ///
+  /// Applies to the engine output's visualization and to every bus's,
+  /// except a bus that has a smoothing of its own ([Bus.setFftSmoothing]).
+  /// [fftSmoothing] and [fftAttack] read the factors back.
+  ///
+  /// A call with a NaN or infinite value changes nothing.
   ///
   /// Throws [SoLoudNotInitializedException] if the engine is not initialized.
-  void setFftSmoothing(double smooth) {
+  void setFftSmoothing(double smooth, {double attack = 0.0}) {
     if (!isInitialized) {
       throw const SoLoudNotInitializedException();
     }
-    _controller.soLoudFFI.setFftSmoothing(smooth);
+    _controller.soLoudFFI.setFftSmoothing(smooth, attack);
+    // What the engine does with them: it ignores the call if either is not
+    // finite, and clamps both.
+    if (smooth.isFinite && attack.isFinite) {
+      _fftSmoothing = smooth.clamp(0.0, 1.0);
+      _fftAttack = attack.clamp(0.0, 1.0);
+    }
   }
+
+  double _fftSmoothing = 0.8;
+  double _fftAttack = 0;
+
+  /// The FFT smoothing factor for a bin that falls (the decay), from 0.0 to
+  /// 1.0: the `smooth` last given to [setFftSmoothing], clamped, or 0.8
+  /// before any call.
+  ///
+  /// With [fftAttack] it lets code that changes the smoothing for a while
+  /// put it back as it was:
+  ///
+  /// ```dart
+  /// final smooth = SoLoud.instance.fftSmoothing;
+  /// final attack = SoLoud.instance.fftAttack;
+  /// SoLoud.instance.setFftSmoothing(0);
+  /// // ...
+  /// SoLoud.instance.setFftSmoothing(smooth, attack: attack);
+  /// ```
+  double get fftSmoothing => _fftSmoothing;
+
+  /// The FFT smoothing factor for a bin that rises, from 0.0 to 1.0: the
+  /// `attack` of the last call to [setFftSmoothing], clamped, or 0.0 before
+  /// any call.
+  double get fftAttack => _fftAttack;
 
   double _minDecibels = -100;
   double _maxDecibels = -30;
@@ -4482,12 +5386,45 @@ interface class SoLoud with _SoLoudForkApi {
   /// Does nothing if [handle] is not a playing voice (for example a voice
   /// that has just ended).
   ///
+  /// If [thenStop] is true the sound is stopped when the fade ends,
+  /// whatever [to] is, as with [fadeScheduled]: a fade to 0 that also ends
+  /// the sound, without a second call to [scheduleStop]. With a [time] of
+  /// zero the sound is stopped at once. On a paused sound the fade and its
+  /// stop wait until the sound is resumed. To stop a sound without a click,
+  /// [stop] with its `fadeOut` is simpler, and it returns a future.
+  ///
+  /// ```dart
+  /// SoLoud.instance.fadeVolume(
+  ///   handle,
+  ///   0,
+  ///   const Duration(seconds: 2),
+  ///   thenStop: true,
+  /// );
+  /// ```
+  ///
   /// Throws [ArgumentError] if [to] is NaN or infinite.
-  void fadeVolume(SoundHandle handle, double to, Duration time) {
+  void fadeVolume(
+    SoundHandle handle,
+    double to,
+    Duration time, {
+    bool thenStop = false,
+  }) {
     if (!isInitialized) {
       throw const SoLoudNotInitializedException();
     }
     checkFinite(to, 'to');
+    if (thenStop) {
+      // A fade scheduled in the past starts now, and one call sets the fade
+      // and its stop on the same clock.
+      _controller.soLoudFFI.fadeScheduled(
+        handle,
+        Duration.zero,
+        to,
+        time,
+        thenStop: true,
+      );
+      return;
+    }
     final error = _controller.soLoudFFI.fadeVolume(handle, to, time);
     _checkVoiceCommand('fadeVolume', error);
   }
@@ -4552,15 +5489,47 @@ interface class SoLoud with _SoLoudForkApi {
   ///
   /// The sound instance is provided via its [handle].
   ///
+  /// [fadeOut] if greater than zero, the sound fades to silence before the
+  /// stop instead of being cut, so the stop does not click. The fade _ends_
+  /// when [time] has passed: it starts [fadeOut] earlier, or now when
+  /// [time] is shorter than that, and then it takes the time there is. See
+  /// [stopScheduled], whose notes about the fade hold here too.
+  ///
+  /// ```dart
+  /// // Stop in two seconds, fading out over the last half second.
+  /// SoLoud.instance.scheduleStop(
+  ///   handle,
+  ///   const Duration(seconds: 2),
+  ///   fadeOut: const Duration(milliseconds: 500),
+  /// );
+  /// ```
+  ///
+  /// With a [fadeOut] the stop is on its exact sample, as with
+  /// [stopScheduled]. Without one it is as precise as the audio buffer: the
+  /// sound ends in the buffer after the one in which [time] falls.
+  ///
   /// Throws [SoLoudNotInitializedException] if the engine is not initialized.
+  ///
+  /// Throws [ArgumentError] if [fadeOut] is negative.
   ///
   /// Does nothing if [handle] is not a playing voice (for example a voice
   /// that has just ended).
-  void scheduleStop(SoundHandle handle, Duration time) {
+  void scheduleStop(
+    SoundHandle handle,
+    Duration time, {
+    Duration fadeOut = Duration.zero,
+  }) {
     if (!isInitialized) {
       throw const SoLoudNotInitializedException();
     }
-    final error = _controller.soLoudFFI.scheduleStop(handle, time);
+    if (fadeOut.isNegative) {
+      throw ArgumentError.value(fadeOut, 'fadeOut', 'must not be negative');
+    }
+    final error = _controller.soLoudFFI.scheduleStop(
+      handle,
+      time,
+      fadeOut: fadeOut,
+    );
     _checkVoiceCommand('scheduleStop', error);
   }
 
@@ -4827,12 +5796,17 @@ interface class SoLoud with _SoLoudForkApi {
   /// Note: frame offset looping and Duration-based looping are
   /// mutually exclusive.
   ///
+  /// With [fadeIn] greater than zero the sound fades in from silence over
+  /// that time instead of starting at its [volume] from the first sample,
+  /// so that a sound which does not start from silence does not click: 10
+  /// to 20 milliseconds are enough (see [play]).
+  ///
   /// Returns the [SoundHandle] of this new sound.
   ///
   /// Throws [SoLoudNotInitializedException] if the engine is not initialized.
   ///
   /// Throws [ArgumentError] if [posX], [posY], [posZ], [velX], [velY], [velZ],
-  /// [volume] or [scale] is NaN or infinite.
+  /// [volume] or [scale] is NaN or infinite, or if [fadeIn] is negative.
   ///
   /// Throws [SoLoudBufferStreamCanBePlayedOnlyOnceCppException] if we try to
   /// play a BufferStream using `release` buffer type more than once.
@@ -4859,6 +5833,7 @@ interface class SoLoud with _SoLoudForkApi {
     int? loopingStartOffsetAt,
     int? loopingEndOffsetAt,
     double scale = 1,
+    Duration fadeIn = Duration.zero,
   }) {
     if (!isInitialized) {
       throw const SoLoudNotInitializedException();
@@ -4871,6 +5846,9 @@ interface class SoLoud with _SoLoudForkApi {
     checkFinite(velZ, 'velZ');
     checkFinite(volume, 'volume');
     checkFinite(scale, 'scale');
+    if (fadeIn.isNegative) {
+      throw ArgumentError.value(fadeIn, 'fadeIn', 'must not be negative');
+    }
     validateLoopRegion(
       start: loopingStartAt,
       end: loopingEndAt,
@@ -4878,6 +5856,7 @@ interface class SoLoud with _SoLoudForkApi {
       endOffset: loopingEndOffsetAt,
     );
 
+    _checkNotFadingToDispose(sound, from: 'play3d()');
     final ret = _controller.soLoudFFI.play3d(
       sound.soundHash,
       posX,
@@ -4895,6 +5874,7 @@ interface class SoLoud with _SoLoudForkApi {
       loopingStartOffsetAt: loopingStartOffsetAt,
       loopingEndOffsetAt: loopingEndOffsetAt,
       scale: scale,
+      fadeIn: fadeIn,
     );
 
     if (!_checkPlaybackResult(ret, from: 'play3d()')) {
@@ -5023,6 +6003,7 @@ interface class SoLoud with _SoLoudForkApi {
     );
     checkRepeatEvery(repeatEvery, looping: looping);
 
+    _checkNotFadingToDispose(sound, from: 'play3dClocked()');
     final ret = _controller.soLoudFFI.play3dClocked(
       sound.soundHash,
       soundTime,
@@ -5072,6 +6053,11 @@ interface class SoLoud with _SoLoudForkApi {
   /// [duration] if provided, the sound is automatically stopped at
   /// [atTime] + [duration], scheduled atomically on the native side in the
   /// same call (unlike [scheduleStop], which measures from call time).
+  ///
+  /// [fadeOut] if greater than zero, the sound fades to silence over the
+  /// last [fadeOut] of its [duration] instead of being cut there, so the
+  /// stop does not click (see [playScheduled]). Without [duration] it does
+  /// nothing. Throws [ArgumentError] if it is negative.
   ///
   /// [velX], [velY], [velZ] are the audio source velocity.
   ///
@@ -5144,6 +6130,7 @@ interface class SoLoud with _SoLoudForkApi {
     double posY,
     double posZ, {
     Duration? duration,
+    Duration fadeOut = Duration.zero,
     double velX = 0,
     double velY = 0,
     double velZ = 0,
@@ -5175,14 +6162,20 @@ interface class SoLoud with _SoLoudForkApi {
       endOffset: loopingEndOffsetAt,
     );
     checkRepeatEvery(repeatEvery, looping: looping);
+    if (fadeOut.isNegative) {
+      throw ArgumentError.value(fadeOut, 'fadeOut', 'must not be negative');
+    }
 
+    _checkNotFadingToDispose(sound, from: 'play3dScheduled()');
+    // The stop of a duration with a fade is scheduled below.
+    final fadedStop = _fadedStopOf(duration, fadeOut);
     final ret = _controller.soLoudFFI.play3dScheduled(
       sound.soundHash,
       atTime,
       posX,
       posY,
       posZ,
-      duration: duration ?? Duration.zero,
+      duration: fadedStop != null ? Duration.zero : duration ?? Duration.zero,
       velX: velX,
       velY: velY,
       velZ: velZ,
@@ -5207,6 +6200,13 @@ interface class SoLoud with _SoLoudForkApi {
     }
 
     _registerHandle(sound, ret.newHandle, from: 'play3dScheduled()');
+    if (fadedStop != null) {
+      _controller.soLoudFFI.stopScheduled(
+        ret.newHandle,
+        atTime + duration!,
+        fadeOut: fadedStop,
+      );
+    }
     return ret.newHandle;
   }
 
@@ -6376,4 +7376,17 @@ interface class SoLoud with _SoLoudForkApi {
   ) => _forkLoadedSourceLoudnessValidity(source, measurement);
 
   // fork: end
+}
+
+/// A [SoLoud.seek] with a fade whose sound is still fading out.
+class _PendingSeek {
+  _PendingSeek(this.time, this.fade);
+
+  /// Where the sound goes. A seek that arrives meanwhile replaces it.
+  Duration time;
+
+  /// The fade back in.
+  Duration fade;
+
+  final completer = Completer<void>();
 }

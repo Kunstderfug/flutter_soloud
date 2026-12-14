@@ -330,7 +330,7 @@ enum LoadMode {
   memory,
 
   /// Keep the file on disk and only load chunks as needed.
-  /// More CPU, less memory allocated, seeking lags with MP3s.
+  /// More CPU, less memory allocated.
   ///
   /// M4A/MP4 files (AAC, and AC-3/E-AC-3 where the device has a decoder)
   /// stream from disk on Android, iOS and macOS: loading decodes only the
@@ -347,6 +347,10 @@ enum LoadMode {
   /// and E-AC-3 streams, and M4A/MP4 on Windows and Linux) cannot be streamed
   /// from disk: they are fully decoded to PCM in memory when loaded, exactly
   /// like [memory].
+  ///
+  /// On the Web there is no disk to read from: the compressed bytes are kept
+  /// in memory and each playing voice decodes them as it plays. M4A/MP4 and
+  /// AAC are decoded by the browser when loaded, exactly like [memory].
   disk,
 }
 
@@ -402,6 +406,35 @@ enum AudioDeviceStartFailure {
   /// resumes if the device can later be started (for example by awaiting
   /// `SoLoud.startAudioDevice`).
   deviceUnavailable,
+}
+
+/// What the output device says of itself: each of the backend's device
+/// notifications, as it arrives.
+///
+/// Delivered by `SoLoud.audioDeviceNotifications`.
+enum AudioDeviceNotification {
+  /// The device started.
+  started,
+
+  /// The device stopped: by a call, its idle timeout, or the OS.
+  stopped,
+
+  /// The audio route changed (headphones, Bluetooth).
+  rerouted,
+
+  /// An OS audio interruption began (a call, Siri), and the device was
+  /// stopped for it.
+  interruptionBegan,
+
+  /// An OS audio interruption ended.
+  interruptionEnded,
+
+  /// The audio session is unlocked and ready for use.
+  unlocked,
+
+  /// An automatic start failed even after a rebuild, as
+  /// `SoLoud.audioDeviceStartFailures` also reports.
+  startFailed,
 }
 
 /// The state of the audio output device, as reported by

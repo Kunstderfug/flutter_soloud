@@ -36,6 +36,8 @@ freely, subject to the following restrictions:
 #include "soloud_fft.h"
 #include "../../../simd/soloud_simd.h"
 #include "../../../simd/simd_pcm.h"
+// ###### flutter_soloud local patch (render-ahead worker) ######
+#include "../../../device_lifecycle_test_hooks.h"
 
 #if !defined(__EMSCRIPTEN__)
 #include <chrono>
@@ -146,7 +148,8 @@ namespace SoLoud
 		mSamplerate = 0;
 		mBufferSize = 0;
 		mFlags = 0;
-		mGlobalVolume = 0;
+		// ###### flutter_soloud local patch (worklet global volume) ######
+		storeGlobalVolume_internal(0);
 		mPlayIndex = 0;
 		mBackendData = NULL;
 		mAudioThreadMutex = NULL;
@@ -160,10 +163,14 @@ namespace SoLoud
 		mRenderAheadFrames = 0;
 		mCheckpointWriteIndex = 0;
 		mCheckpointCounter = 0;
+		// ###### flutter_soloud local patch (held voice replay) ######
+		mCheckpointCaptures = 0;
 		mMixingToRenderRing = false;
 		mRenderWorkerWanted = false;
 		mRenderWorker.store(NULL, std::memory_order_relaxed);
 		mRenderRingTimeOrigin.store(0.0, std::memory_order_relaxed);
+		// ###### flutter_soloud local patch (per-bus visualization) ######
+		mMixBlockFrame = 0;
 		mGlobalFilterMask.store(0, std::memory_order_relaxed);
 		mRemixing = false;
 		mRemixSuppressEndedCount = 0;
@@ -205,6 +212,21 @@ namespace SoLoud
 		}
 		mVoiceGroup = 0;
 		mVoiceGroupCount = 0;
+		// ###### flutter_soloud local patch (published voice state) ######
+		for (i = 0; i < VOICE_COUNT; i++)
+		{
+			PublishedVoiceState &p = mPublishedVoice[i];
+			p.mSeq.store(0, std::memory_order_relaxed);
+			p.mHandle.store(0, std::memory_order_relaxed);
+			p.mVolume.store(0, std::memory_order_relaxed);
+			p.mPan.store(0, std::memory_order_relaxed);
+			p.mPosition.store(0, std::memory_order_relaxed);
+			p.mPaused.store(0, std::memory_order_relaxed);
+			p.mFadeOutTimeLeft.store(0, std::memory_order_relaxed);
+		}
+		mPublishedVoiceCount = 0;
+		mPublishedEngineTime.store(0, std::memory_order_relaxed);
+		mPublishedGlobalVolume.store(0, std::memory_order_relaxed);
 
 		m3dPosition[0] = 0;
 		m3dPosition[1] = 0;
@@ -220,6 +242,8 @@ namespace SoLoud
 		m3dVelocity[2] = 0;		
 		m3dSoundSpeed = 343.3f;
 		mMaxActiveVoices = 16;
+		// ###### flutter_soloud local patch (voice limit reads) ######
+		mPublishedMaxActiveVoices.store(16, std::memory_order_relaxed);
 		mHighestVoice = 0;
 		mResampleData = NULL;
 		mResampleDataOwner = NULL;
@@ -725,7 +749,10 @@ namespace SoLoud
 		// ###### flutter_soloud local patch (render-ahead worker) ######
 		// The ring is reallocated below; nothing may be mixing into it.
 		stopRenderWorker_internal();
-		mGlobalVolume = 1;
+		// ###### flutter_soloud local patch (worklet global volume) ######
+		storeGlobalVolume_internal(1);
+		// ###### flutter_soloud local patch (published voice state) ######
+		mPublishedGlobalVolume.store(1, std::memory_order_release);
 		mChannels = aChannels;
 		mSamplerate = aSamplerate;
 		mBufferSize = aBufferSize;
@@ -734,6 +761,8 @@ namespace SoLoud
 		if (mScratchSize < 4096) mScratchSize = 4096;
 		mScratch.init(mScratchSize * MAX_CHANNELS);
 		mOutputScratch.init(mScratchSize * MAX_CHANNELS);
+		// ###### flutter_soloud local patch (filter fade) ######
+		mFilterFadeScratch.init(mScratchSize * MAX_CHANNELS);
 		delete[] mResampleData;
 		delete[] mResampleDataOwner;
 		mResampleData = new float*[mMaxActiveVoices * 2];
@@ -851,6 +880,8 @@ namespace SoLoud
 			mRenderRingTimeOrigin.store(mStreamTime, std::memory_order_release);
 			mRenderRingStaging.init(aBufferSize * aChannels);
 			mPostRingScratch.init(mScratchSize * MAX_CHANNELS);
+			// ###### flutter_soloud local patch (filter fade) ######
+			mPostRingFilterFadeScratch.init(mScratchSize * MAX_CHANNELS);
 			// ###### flutter_soloud local patch (mix checkpoints) ######
 			// Circular pool of quantum-boundary snapshots covering the whole
 			// render-ahead window plus margin. All storage is pre-sized here;
@@ -946,7 +977,8 @@ namespace SoLoud
 		globalVolume[0] = mGlobalVolume;
 		if (mGlobalVolumeFader.mActive)
 		{
-			mGlobalVolume = mGlobalVolumeFader.get(mStreamTime);
+			// ###### flutter_soloud local patch (worklet global volume) ######
+			storeGlobalVolume_internal(mGlobalVolumeFader.get(mStreamTime));
 		}
 		globalVolume[1] = mGlobalVolume;
 
@@ -1011,10 +1043,7 @@ namespace SoLoud
 			const bool notifyVoiceInactive = renderRingMixQuantumLocked_internal();
 			unlockAudioMutex_internal();
 
-			auto voiceInactiveCallback =
-				_voiceInactiveCallback.load(std::memory_order_acquire);
-			if (notifyVoiceInactive && voiceInactiveCallback != nullptr)
-				voiceInactiveCallback();
+			reportVoiceInactive_internal(notifyVoiceInactive);
 		}
 	}
 
@@ -1035,11 +1064,21 @@ namespace SoLoud
 		bool deferred = false;
 		auto unlockLeavingCallbacks = [&]()
 		{
-			if (mVoiceInactiveCallbackPending || mEndedVoiceCount != 0)
+			// ###### flutter_soloud local patch (non-blocking idle request) ######
+			// A voice-inactive callback that could not act is left to the
+			// worker too, to make again: while this callback mixes the quanta
+			// and the ring stays deep enough, the worker mixes none of its
+			// own after which it would.
+			if (mVoiceInactiveCallbackPending || mEndedVoiceCount != 0 ||
+				mVoiceInactiveCallbackRetry.load(std::memory_order_acquire))
 			{
 				deferred = true;
 				mRenderRingCallbacksDeferred.store(true, std::memory_order_release);
 			}
+			// ###### flutter_soloud local patch (published voice state) ######
+			// Released without unlockAudioMutex_internal(): publish here.
+			// Seqlock stores, which never wait.
+			publishVoiceStates_internal();
 			mInsideAudioThreadMutex = false;
 			if (mAudioThreadMutex)
 			{
@@ -1068,17 +1107,36 @@ namespace SoLoud
 	void Soloud::renderRingDeliverDeferred_internal()
 	{
 		if (!mRenderRingCallbacksDeferred.exchange(false, std::memory_order_acq_rel))
+		{
+			// ###### flutter_soloud local patch (non-blocking idle request) ######
+			// Nothing left behind, but a voice-inactive callback that could
+			// not act is made again (only a load if none waits).
+			reportVoiceInactive_internal(false);
 			return;
+		}
 		lockAudioMutex_internal();
 		const bool notifyVoiceInactive = mVoiceInactiveCallbackPending;
 		mVoiceInactiveCallbackPending = false;
 		// Dispatches the ended voices.
 		unlockAudioMutex_internal();
 
+		reportVoiceInactive_internal(notifyVoiceInactive);
+	}
+
+	// ###### flutter_soloud local patch (non-blocking idle request) ######
+	void Soloud::reportVoiceInactive_internal(bool aDue)
+	{
+		// A notification the callback could not act on after an earlier mix
+		// is made again now.
+		const bool retry =
+			mVoiceInactiveCallbackRetry.load(std::memory_order_relaxed) &&
+			mVoiceInactiveCallbackRetry.exchange(false, std::memory_order_acq_rel);
+		if (!aDue && !retry)
+			return;
 		auto voiceInactiveCallback =
 			_voiceInactiveCallback.load(std::memory_order_acquire);
-		if (notifyVoiceInactive && voiceInactiveCallback != nullptr)
-			voiceInactiveCallback();
+		if (voiceInactiveCallback != nullptr && !voiceInactiveCallback())
+			mVoiceInactiveCallbackRetry.store(true, std::memory_order_release);
 	}
 
 	// ###### flutter_soloud local patch (render-ahead worker) ######
@@ -1091,6 +1149,7 @@ namespace SoLoud
 			(aSoloud->mFlags & Soloud::NO_FPU_REGISTER_CHANGE) == 0);
 		while (!aWorker->mStop.load(std::memory_order_acquire))
 		{
+			SOLOUD_TEST_BARRIER(renderWorkerPass);
 			aSoloud->renderRingTopUp_internal();
 			// ###### flutter_soloud local patch (device-thread callbacks) ######
 			aSoloud->renderRingDeliverDeferred_internal();
@@ -1341,7 +1400,9 @@ namespace SoLoud
 			{
 				if (mFilterInstance[i] != NULL)
 				{
-					mFilterInstance[i]->filter(planar, chunk, stride, mChannels, (float)mSamplerate, t);
+					// ###### flutter_soloud local patch (filter fade) ######
+					mFilterInstance[i]->filterFaded(planar, chunk, stride, mChannels, (float)mSamplerate, t,
+						mPostRingFilterFadeScratch.mData, (size_t)mPostRingFilterFadeScratch.mFloats);
 				}
 			}
 			// Final clip (global volume was applied when mixing into the
@@ -2780,6 +2841,123 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 			aVoice->mCurrentChannelVolume[k] = pand[k];
 	}
 
+	// ###### flutter_soloud local patch (declick) ######
+	// Scale aSamples output samples of a voice, in aScratch (one channel
+	// every aBufferSize floats), by its declick gain, and move the gain on:
+	// first the wait before a ramp, then the ramp, then the value it ends
+	// at. The ramp is linear and reaches its target with its last sample.
+	static void applyDeclick(AudioSourceInstance *aVoice, float *aScratch, unsigned int aSamples, unsigned int aBufferSize, unsigned int aSamplerate);
+
+	// ###### flutter_soloud local patch (filter tail) ######
+	// aRead of the aFrames that the filters of the voice process now are audio
+	// of the source, the rest is silence (AudioSourceInstance::mSilentFrames).
+	static void countSilence(AudioSourceInstance *aVoice, unsigned int aRead, unsigned int aFrames)
+	{
+		if (aRead > 0)
+			aVoice->mSilentFrames = aFrames - aRead;
+		else if (aVoice->mSilentFrames < 0x7fffffffu)
+			aVoice->mSilentFrames += aFrames;
+	}
+
+	// ###### flutter_soloud local patch (stop fade) ######
+	// Multiply the first aSamples output samples of a voice by the gain of
+	// the fade before its scheduled stop (AudioSourceInstance::
+	// mStopFadeSamples). aStopLeft is the number of samples the voice may
+	// still produce, counted from the first of these: the sample that has r
+	// more after it before the stop gets r / mStopFadeSamples, and 1 while r
+	// is not less than that. So the fade is linear, its last sample is
+	// silent and it is the last one before the stop.
+	static void applyStopFade(AudioSourceInstance *aVoice, float *aScratch, unsigned int aSamples, unsigned int aBufferSize, long long aStopLeft)
+	{
+		const long long fadeSamples = (long long)aVoice->mStopFadeSamples;
+		long long first = aStopLeft - fadeSamples;
+		if (first < 0)
+			first = 0;
+		if (first >= (long long)aSamples)
+			return;
+		const float scale = 1.0f / (float)fadeSamples;
+		unsigned int c, k;
+		for (c = 0; c < aVoice->mChannels; c++)
+		{
+			float *d = aScratch + c * aBufferSize;
+			for (k = (unsigned int)first; k < aSamples; k++)
+			{
+				const long long r = aStopLeft - 1 - (long long)k;
+				d[k] = r > 0 ? d[k] * ((float)r * scale) : 0.0f;
+			}
+		}
+	}
+
+	static void applyDeclick(AudioSourceInstance *aVoice, float *aScratch, unsigned int aSamples, unsigned int aBufferSize, unsigned int aSamplerate)
+	{
+		unsigned int pos = 0;
+		while (pos < aSamples)
+		{
+			unsigned int count = aSamples - pos;
+			float gain = aVoice->mDeclickGain;
+			float step = 0;
+			if (aVoice->mDeclickSamplesLeft > 0)
+			{
+				if (aVoice->mDeclickDelaySamples > 0)
+				{
+					if (count > aVoice->mDeclickDelaySamples)
+						count = aVoice->mDeclickDelaySamples;
+					aVoice->mDeclickDelaySamples -= count;
+				}
+				else
+				{
+					if (count > aVoice->mDeclickSamplesLeft)
+						count = aVoice->mDeclickSamplesLeft;
+					step = (aVoice->mDeclickTarget - gain) / (float)aVoice->mDeclickSamplesLeft;
+					aVoice->mDeclickSamplesLeft -= count;
+					if (aVoice->mDeclickSamplesLeft != 0)
+					{
+						aVoice->mDeclickGain = gain + step * (float)count;
+					}
+					else
+					{
+						aVoice->mDeclickGain = aVoice->mDeclickTarget;
+						if (aVoice->mDeclickAction == AudioSourceInstance::DECLICK_HOLD)
+						{
+							// Silent from here on, for the caller to seek and
+							// fade back in. If the caller never does, the
+							// voice comes back by itself (as
+							// Soloud::declickHold_internal).
+							aVoice->mDeclickAction = AudioSourceInstance::DECLICK_NONE;
+							aVoice->mDeclickTarget = 1.0f;
+							aVoice->mDeclickDelaySamples = (unsigned int)(AudioSourceInstance::DECLICK_HOLD_TIME * (double)aSamplerate);
+							aVoice->mDeclickSamplesLeft = (unsigned int)(AudioSourceInstance::DECLICK_RELEASE_TIME * (double)aSamplerate);
+							if (aVoice->mDeclickSamplesLeft == 0)
+								aVoice->mDeclickSamplesLeft = 1;
+						}
+					}
+				}
+			}
+			unsigned int c, k;
+			for (c = 0; c < aVoice->mChannels; c++)
+			{
+				float *d = aScratch + c * aBufferSize + pos;
+				if (step != 0)
+				{
+					// Not "g += step": the rounding of each sum would add up
+					// over the buffer and leave a small step at its end.
+					for (k = 0; k < count; k++)
+						d[k] *= gain + step * (float)(k + 1);
+				}
+				else if (gain == 0)
+				{
+					memset(d, 0, sizeof(float) * count);
+				}
+				else if (gain != 1)
+				{
+					for (k = 0; k < count; k++)
+						d[k] *= gain;
+				}
+			}
+			pos += count;
+		}
+	}
+
 	void Soloud::mixBus_internal(float *aBuffer, unsigned int aSamplesToRead, unsigned int aBufferSize, float *aScratch, unsigned int aBus, float aSamplerate, unsigned int aChannels, unsigned int aResampler)
 	{
 		unsigned int i, j;
@@ -2828,12 +3006,18 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 						memset(aScratch + k * aBufferSize, 0, sizeof(float) * outofs); 
 					}
 				}												
+				// ###### flutter_soloud local patch (fade in) ######
+				// The samples of this pass before the voice starts.
+				const unsigned int startOfs = outofs;
 
 				// Scheduled absolute-time stop (scheduleStopAt): limit how
 				// many samples this voice may still produce in this pass
 				// and stop it once the final partial window is panned.
 				unsigned int samplesToProduce = aSamplesToRead;
 				bool stopAfterProduce = false;
+				// ###### flutter_soloud local patch (stop fade) ######
+				// The samples before the stop, from the first of this pass.
+				const long long stopLeft = voice->mStopSamplesLeft;
 				if (voice->mStopSamplesLeft >= 0)
 				{
 					if (voice->mStopSamplesLeft <= (long long)aSamplesToRead)
@@ -2885,6 +3069,8 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 					// mResampleData lookahead, so once the source ends everything it
 					// produced is already output in this pass.
 					voice->mSourceDrained = (readcount < directSamples) || voice->hasEnded();
+					// ###### flutter_soloud local patch (filter tail) ######
+					countSilence(voice, readcount, directSamples);
 					firstEmptyRead = false;
 					if (readcount < directSamples)
 					{
@@ -2899,13 +3085,16 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 					{
 						if (voice->mFilter[j])
 						{
-							voice->mFilter[j]->filter(
+							// ###### flutter_soloud local patch (filter fade) ######
+							voice->mFilter[j]->filterFaded(
 								aScratch + outofs,
 								directSamples,
 								aBufferSize,
 								voice->mChannels,
 								voice->mSamplerate,
-								mStreamTime);
+								mStreamTime,
+								mFilterFadeScratch.mData,
+								(size_t)mFilterFadeScratch.mFloats);
 						}
 					}
 					outofs = samplesToProduce;
@@ -2928,17 +3117,42 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 						// Get a block of source data
 
 						unsigned int readcount = 0;
+						// ###### flutter_soloud local patch (per-bus visualization) ######
+						// A bus voice's block starts outofs frames into the block
+						// being mixed: its own voices count from there.
+						const long long blockFrame = mMixBlockFrame + (long long)outofs;
+						// ###### flutter_soloud local patch (channel count growth) ######
+						const unsigned int channelsBeforeRead = voice->mChannels;
 						if (!voice->hasEnded() || voice->mFlags & AudioSourceInstance::LOOPING)
 						{
+							if (voice->mIsBus)
+								mMixBlockFrame = blockFrame;
 							readcount = readSourceSamples_internal(voice,
 								voice->mResampleData[0], SAMPLE_GRANULARITY,
 								SAMPLE_GRANULARITY);
+							if (voice->mIsBus)
+								mMixBlockFrame = blockFrame - (long long)outofs;
+						}
+						// ###### flutter_soloud local patch (channel count growth) ######
+						// A stream that learns its format from its data (buffer and
+						// pull streams) can add channels in a read. The previous block,
+						// which the resampler reads for the first samples of this one,
+						// holds nothing of them: whatever the slot had there (another
+						// voice's audio, or memory never written) would start each new
+						// channel with a click.
+						if (voice->mChannels > channelsBeforeRead)
+						{
+							unsigned int k;
+							for (k = channelsBeforeRead; k < voice->mChannels && k < MAX_CHANNELS; k++)
+								memset(voice->mResampleData[1] + SAMPLE_GRANULARITY * k, 0, sizeof(float) * SAMPLE_GRANULARITY);
 						}
 						// ###### flutter_soloud local patch (voice tail) ######
 						// Nothing came back: everything read before this block has
 						// been resampled, so the voice may now be auto-stopped.
 						firstEmptyRead = readcount == 0 && !voice->mSourceDrained;
 						voice->mSourceDrained = readcount == 0;
+						// ###### flutter_soloud local patch (filter tail) ######
+						countSilence(voice, readcount, SAMPLE_GRANULARITY);
 
                         // Clear remaining of the resample data if the full scratch wasn't used
 						if (readcount < SAMPLE_GRANULARITY)
@@ -2970,15 +3184,24 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 						{
 							if (voice->mFilter[j])
 							{
-								voice->mFilter[j]->filter(
+								// ###### flutter_soloud local patch (filter fade) ######
+								voice->mFilter[j]->filterFaded(
 									voice->mResampleData[0],
 									SAMPLE_GRANULARITY,
 									SAMPLE_GRANULARITY,
 									voice->mChannels,
 									voice->mSamplerate,
-									mStreamTime);
+									mStreamTime,
+									mFilterFadeScratch.mData,
+									(size_t)mFilterFadeScratch.mFloats);
 							}
 						}
+						// ###### flutter_soloud local patch (per-bus visualization) ######
+						// What leaves a bus: its block after its own filters.
+						if (voice->mIsBus)
+							static_cast<BusInstance *>(voice)->tapAudio_internal(
+								voice->mResampleData[0], SAMPLE_GRANULARITY,
+								SAMPLE_GRANULARITY, blockFrame, voice->mOverallVolume);
 					}
 					else
 					{
@@ -3068,6 +3291,22 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 					}
 				}
 
+				// ###### flutter_soloud local patch (declick) ######
+				// After the voice's filters, before its pan and volume.
+				// ###### flutter_soloud local patch (fade in) ######
+				// From the first sample of the voice: a fade in set before
+				// the voice starts (playScheduled) is not spent on the
+				// silence it waits in.
+				if ((voice->mDeclickGain != 1.0f || voice->mDeclickSamplesLeft != 0) &&
+					startOfs < samplesToProduce)
+					applyDeclick(voice, aScratch + startOfs, samplesToProduce - startOfs, aBufferSize, mSamplerate);
+
+				// ###### flutter_soloud local patch (stop fade) ######
+				// The fade before a scheduled stop, when this pass reaches it.
+				if (voice->mStopFadeSamples != 0 && stopLeft >= 0 &&
+					stopLeft - (long long)samplesToProduce < (long long)voice->mStopFadeSamples)
+					applyStopFade(voice, aScratch, samplesToProduce, aBufferSize, stopLeft);
+
 				// Handle panning and channel expansion (and/or shrinking)
 				panAndExpand(voice, aBuffer, samplesToProduce, aBufferSize, aScratch, aChannels);
 
@@ -3077,6 +3316,10 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 				if (stopAfterProduce)
 				{
 					voice->mStopSamplesLeft = -1;
+					// ###### flutter_soloud local patch (position of an ended voice) ######
+					// It has advanced by the whole block: back to the stop.
+					voice->mStreamPosition -= (time)(aSamplesToRead - samplesToProduce) /
+						(time)aSamplerate * (time)voice->mOverallRelativePlaySpeed;
 					stopVoice_internal(mActiveVoice[i]);
 				}
 				// ###### flutter_soloud local patch (voice tail) ######
@@ -3090,11 +3333,13 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 				// of the block before the first empty one comes out at
 				// position 1 of the empty one, so wait until a position at or
 				// after that is output.
-				else if (!(voice->mFlags & (AudioSourceInstance::LOOPING | AudioSourceInstance::DISABLE_AUTOSTOP)) && voice->hasEnded() && voice->mSourceDrained &&
-					!(firstEmptyRead && aResampler == RESAMPLER_CATMULLROM &&
-					  (unsigned long long)voice->mSrcOffset < (unsigned long long)FIXPOINT_FRAC_MUL + step_fixed))
+				// ###### flutter_soloud local patch (filter tail) ######
+				// And after what the filters of the voice still hold.
+				else if (!(voice->mFlags & (AudioSourceInstance::LOOPING | AudioSourceInstance::DISABLE_AUTOSTOP)) && voice->hasEnded())
 				{
-					stopVoice_internal(mActiveVoice[i]);
+					endVoice_internal(mActiveVoice[i], voice->mSourceDrained &&
+						!(firstEmptyRead && aResampler == RESAMPLER_CATMULLROM &&
+						  (unsigned long long)voice->mSrcOffset < (unsigned long long)FIXPOINT_FRAC_MUL + step_fixed));
 				}
 			}
 			else
@@ -3133,6 +3378,10 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 				{
 					if (voice->mStopSamplesLeft <= (long long)aSamplesToRead)
 					{
+						// ###### flutter_soloud local patch (position of an ended voice) ######
+						// As in the audible branch.
+						voice->mStreamPosition -= (time)((long long)aSamplesToRead - voice->mStopSamplesLeft) /
+							(time)aSamplerate * (time)voice->mOverallRelativePlaySpeed;
 						voice->mStopSamplesLeft = -1;
 						stopVoice_internal(mActiveVoice[i]);
 						continue;
@@ -3160,12 +3409,27 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 						// Keep the read count, as the audible path does, so a
 						// ticking voice is auto-stopped in the same pass.
 						unsigned int readcount = 0;
+						// ###### flutter_soloud local patch (per-bus visualization) ######
+						// As in the audible branch: nested buses count from the
+						// block's frame.
+						const long long blockFrame = mMixBlockFrame + (long long)outofs;
 						if (!voice->hasEnded() || voice->mFlags & AudioSourceInstance::LOOPING)
 						{
+							if (voice->mIsBus)
+								mMixBlockFrame = blockFrame;
 							readcount = readSourceSamples_internal(voice,
 								voice->mResampleData[0], SAMPLE_GRANULARITY,
 								SAMPLE_GRANULARITY);
+							if (voice->mIsBus)
+								mMixBlockFrame = blockFrame - (long long)outofs;
 						}
+						// ###### flutter_soloud local patch (per-bus visualization) ######
+						// An inaudible bus voice is not mixed: what leaves it is
+						// silence.
+						if (voice->mIsBus)
+							static_cast<BusInstance *>(voice)->tapAudio_internal(
+								voice->mResampleData[0], SAMPLE_GRANULARITY,
+								SAMPLE_GRANULARITY, blockFrame, 0.0f);
 						firstEmptyRead = readcount == 0 && !voice->mSourceDrained;
 						voice->mSourceDrained = readcount == 0;
 
@@ -3234,6 +3498,44 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 		}
 	}
 
+	// ###### flutter_soloud local patch (seek drops the block) ######
+	// The mixer reads its sources a block ahead. After a seek, what is left
+	// of the block in play is audio from before it, up to SAMPLE_GRANULARITY
+	// frames: played on, it is heard after the seek, and with a fade in
+	// running the cut to the new position comes when the sound is loud
+	// again. The voice reads a new block with the next sample mixed instead.
+	//
+	// The resampler starts a block from the last frames of the one before.
+	// Those of this block were not played: they are set to the frame the
+	// voice is at, so that the new block follows the sound as it was heard,
+	// or to silence for a paused voice, which starts from it.
+	void Soloud::dropResampleBlock_internal(AudioSourceInstance *aVoice)
+	{
+		const bool inBlock = aVoice->mLeftoverSamples != 0;
+		aVoice->mLeftoverSamples = 0;
+		if (aVoice->mResampleData[0] == NULL || aVoice->mResampleData[1] == NULL)
+			return; // Out of the mix without a channel: it will get an empty one.
+		const bool paused = (aVoice->mFlags & AudioSourceInstance::PAUSED) != 0;
+		if (!inBlock && !paused)
+			return; // Its block ends with the frame it is at.
+		const unsigned int at = aVoice->mSrcOffset >> FIXPOINT_FRAC_BITS;
+		unsigned int c, k;
+		for (c = 0; c < aVoice->mChannels && c < MAX_CHANNELS; c++)
+		{
+			float *block = aVoice->mResampleData[0] + SAMPLE_GRANULARITY * c;
+			float frame = 0;
+			if (!paused)
+			{
+				frame = at == 0
+					? aVoice->mResampleData[1][SAMPLE_GRANULARITY * c + SAMPLE_GRANULARITY - 1]
+					: block[(at < SAMPLE_GRANULARITY ? at : SAMPLE_GRANULARITY) - 1];
+			}
+			// Catmull-Rom reads three frames back, linear one.
+			for (k = SAMPLE_GRANULARITY - 3; k < SAMPLE_GRANULARITY; k++)
+				block[k] = frame;
+		}
+	}
+
 	void Soloud::mapResampleBuffers_internal()
 	{
 		SOLOUD_ASSERT(mMaxActiveVoices < VOICE_COUNT);
@@ -3256,42 +3558,119 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 			}
 		}
 
+		// ###### flutter_soloud local patch (block kept out of the mix) ######
+		// A voice that is not mixed any more (paused, inaudible, beyond the
+		// active voice limit) keeps its channel, and with it the rest of the
+		// block it was playing: when it is mixed again it goes on from the
+		// very frame it stopped at. Upstream freed the channel here and gave
+		// the voice an empty one when it came back, while the voice went on
+		// from the same place of its block: the rest of the block, up to
+		// SAMPLE_GRANULARITY frames, was lost and played as silence. That
+		// is a hole with a click at its end, and a fade in that runs
+		// meanwhile is over, or half way, when the sound starts.
+		// The channel is taken only when a mixed voice needs it (below).
 		for (i = 0; i < mMaxActiveVoices; i++)
 		{
-			if (!(live[i] & 1) && mResampleDataOwner[i]) // For all dead channels with owners..
+			AudioSourceInstance *owner = mResampleDataOwner[i];
+			if ((live[i] & 1) || owner == NULL) // For all dead channels with owners..
+				continue;
+			if (owner->mResampleData[0] == NULL || owner->mResampleData[1] == NULL)
 			{
-				mResampleDataOwner[i]->mResampleData[0] = 0;
-				mResampleDataOwner[i]->mResampleData[1] = 0;
+				// It has no blocks any more (a voice taken out of the table).
+				owner->mResampleData[0] = 0;
+				owner->mResampleData[1] = 0;
 				mResampleDataOwner[i] = 0;
+				continue;
 			}
+			// ###### flutter_soloud local patch (virtual voice fade in) ######
+			// Neither paused nor inaudible: the active voice limit took
+			// its place while it played.
+			if (!(owner->mFlags &
+				(AudioSourceInstance::PAUSED | AudioSourceInstance::INAUDIBLE)))
+				owner->mLeftMix = true;
 		}
 
-		int latestfree = 0;
 		for (i = 0; i < mActiveVoiceCount; i++)
 		{
-			if (!(live[i] & 2) && mVoice[mActiveVoice[i]]) // For all live voices with no channel..
+			AudioSourceInstance *voice = mVoice[mActiveVoice[i]];
+			if (voice == NULL)
+				continue;
+			if (!(live[i] & 2)) // For all live voices with no channel..
 			{
 				int found = -1;
-				for (j = latestfree; found == -1 && j < mMaxActiveVoices; j++)
+				for (j = 0; found == -1 && j < mMaxActiveVoices; j++)
 				{
 					if (mResampleDataOwner[j] == 0)
 					{
 						found = j;
 					}
 				}
+				// ###### flutter_soloud local patch (block kept out of the mix) ######
+				// No free channel: take the one of a voice that is not
+				// mixed. First of one that loses nothing with it: it is at
+				// the end of its block, or it is not paused, and its
+				// position ran on while its audio did not. Then of a paused
+				// one, which skips the rest of its block when it resumes.
+				for (j = 0; found == -1 && j < mMaxActiveVoices; j++)
+				{
+					if (!(live[j] & 1) &&
+						(mResampleDataOwner[j]->mLeftoverSamples == 0 ||
+						 !(mResampleDataOwner[j]->mFlags & AudioSourceInstance::PAUSED)))
+					{
+						found = j;
+					}
+				}
+				for (j = 0; found == -1 && j < mMaxActiveVoices; j++)
+				{
+					if (!(live[j] & 1))
+					{
+						found = j;
+					}
+				}
 				SOLOUD_ASSERT(found != -1);
-				mResampleDataOwner[found] = mVoice[mActiveVoice[i]];
-				mResampleDataOwner[found]->mResampleData[0] = mResampleData[found * 2 + 0];
-				mResampleDataOwner[found]->mResampleData[1] = mResampleData[found * 2 + 1];
-				const unsigned int ownerCh = mResampleDataOwner[found]->mChannels;
-				memset(mResampleDataOwner[found]->mResampleData[0], 0, sizeof(float) * SAMPLE_GRANULARITY * ownerCh);
-				memset(mResampleDataOwner[found]->mResampleData[1], 0, sizeof(float) * SAMPLE_GRANULARITY * ownerCh);
-				latestfree = found + 1;
+				if (mResampleDataOwner[found] != 0)
+				{
+					mResampleDataOwner[found]->mResampleData[0] = 0;
+					mResampleDataOwner[found]->mResampleData[1] = 0;
+				}
+				mResampleDataOwner[found] = voice;
+				live[found] |= 1;
+				voice->mResampleData[0] = mResampleData[found * 2 + 0];
+				voice->mResampleData[1] = mResampleData[found * 2 + 1];
+				const unsigned int ownerCh = voice->mChannels;
+				memset(voice->mResampleData[0], 0, sizeof(float) * SAMPLE_GRANULARITY * ownerCh);
+				memset(voice->mResampleData[1], 0, sizeof(float) * SAMPLE_GRANULARITY * ownerCh);
+				// ###### flutter_soloud local patch (block kept out of the mix) ######
+				// A voice that had a channel before and lost it was in the
+				// middle of a block that is gone: it reads the next one now,
+				// in place of playing the rest of an empty one as silence.
+				voice->mLeftoverSamples = 0;
+			}
+			// ###### flutter_soloud local patch (virtual voice fade in) ######
+			// Back in the mix after the active voice limit had cut it:
+			// it fades in. A declick gain that is not at rest belongs
+			// to a fade somebody asked for, and is left to it.
+			if (voice->mLeftMix)
+			{
+				voice->mLeftMix = false;
+				if (voice->mDeclickGain == 1.0f && voice->mDeclickSamplesLeft == 0 &&
+					voice->mDeclickAction == AudioSourceInstance::DECLICK_NONE)
+				{
+					unsigned int samples = (unsigned int)(
+						AudioSourceInstance::VIRTUAL_FADE_TIME * mSamplerate);
+					if (samples < 1)
+						samples = 1;
+					voice->mDeclickGain = 0.0f;
+					voice->mDeclickTarget = 1.0f;
+					voice->mDeclickDelaySamples = 0;
+					voice->mDeclickSamplesLeft = samples;
+				}
 			}
 		}
 	}
 
-	void Soloud::calcActiveVoices_internal()
+	// ###### flutter_soloud local patch (voice limit carry) ######
+	void Soloud::calcActiveVoices_internal(bool aMapBuffers)
 	{
 		// TODO: consider whether we need to re-evaluate the active voices all the time.
 		// It is a must when new voices are started, but otherwise we could get away
@@ -3324,7 +3703,9 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 		{
 			// everything is audible, early out
 			mActiveVoiceCount = candidates;
-			mapResampleBuffers_internal();
+			// ###### flutter_soloud local patch (voice limit carry) ######
+			if (aMapBuffers)
+				mapResampleBuffers_internal();
 			return;
 		}
 
@@ -3332,10 +3713,11 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 
 		if (mustlive >= mMaxActiveVoices)
 		{
-			// Oopsie. Well, nothing to sort, since the "must live" voices already
-			// ate all our active voice slots.
-			// This is a potentially an error situation, but we have no way to report
-			// error from here. And asserting could be bad, too.
+			// ###### flutter_soloud local patch (must-tick voice buffers) ######
+			// No sorting is needed, but the selected voices still need
+			// buffers before the mixer can read them.
+			if (aMapBuffers)
+				mapResampleBuffers_internal();
 			return;
 		}
 
@@ -3406,7 +3788,9 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 			mActiveVoice[k] &= 0xffffu;
 		}
 		// TODO: should the rest of the voices be flagged INAUDIBLE?
-		mapResampleBuffers_internal();
+		// ###### flutter_soloud local patch (voice limit carry) ######
+		if (aMapBuffers)
+			mapResampleBuffers_internal();
 	}
 
 	// ###### flutter_soloud local patch (paused bus position) ######
@@ -3464,7 +3848,11 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 				}
 
 				mVoice[i]->mStreamTime += buffertime;
-				positionStep[i] = (double)buffertime * (double)mVoice[i]->mOverallRelativePlaySpeed;
+				// ###### flutter_soloud local patch (starved voice) ######
+				// The position of a starved voice is at the end of its
+				// source's audio already.
+				if (mVoice[i]->mDeclickAction != AudioSourceInstance::DECLICK_STARVED)
+					positionStep[i] = (double)buffertime * (double)mVoice[i]->mOverallRelativePlaySpeed;
 
 				// TODO: this is actually unstable, because mStreamTime depends on the relative
 				// play speed.
@@ -3536,6 +3924,9 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 								mVoice[i]->mStopSamplesLeft > (long long)aSamples)
 							{
 								mVoice[i]->mStopSamplesLeft = aSamples;
+								// ###### flutter_soloud local patch (stop fade) ######
+								// Not the stop a fade was set for.
+								mVoice[i]->mStopFadeSamples = 0;
 							}
 						}
 						else
@@ -3587,6 +3978,19 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 				// resumes.
 				if (mVoice[i] && mixed[i] && !isHeldByBus_internal(i))
 					mVoice[i]->mStreamPosition += positionStep[i];
+				// ###### flutter_soloud local patch (unmixed voice replay) ######
+				// replayJournal_internal winds the clocks back and adds delay
+				// for whole quanta before a voice was inserted. Even when a
+				// virtual voice or a paused bus prevents mixBus from running,
+				// undo that shift up to clock zero. Any requested start delay
+				// after insertion still waits until the voice can play.
+				else if (mRemixing && mVoice[i] && positionStep[i] > 0 &&
+				         mVoice[i]->mStreamTime < 0.5 / mSamplerate)
+				{
+					mVoice[i]->mStreamPosition += positionStep[i];
+					unsigned int &delay = mVoice[i]->mDelaySamples;
+					delay = delay > aSamples ? delay - aSamples : 0;
+				}
 			}
 			for (i = 0; i < (signed)mHighestVoice; i++)
 			{
@@ -3598,8 +4002,100 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 					stopVoice_internal(i);
 				}
 			}
+			// ###### flutter_soloud local patch (scheduled stop of virtual voices) ######
+			// mixBus_internal counts a scheduled stop down for the voices it
+			// reads, and the fader pass above for the inaudible ones that do
+			// not tick. A voice beyond the active voice count is in neither:
+			// its stop waited until the voice was mixed again. A voice that
+			// fades out before its stop is the quietest, so the first to go
+			// that way. It cannot be heard now: count here, and stop it when
+			// the stop is due. A paused voice keeps its stop for when it
+			// resumes, as everywhere, and so does a voice under a paused
+			// bus, like the mixed voices there, which are not read either.
+			for (i = 0; i < (signed)mHighestVoice; i++)
+			{
+				AudioSourceInstance *voice = mVoice[i];
+				if (voice && !mixed[i] && voice->mStopSamplesLeft >= 0 &&
+					!(voice->mFlags & AudioSourceInstance::PAUSED) &&
+					(voice->mFlags & (AudioSourceInstance::INAUDIBLE | AudioSourceInstance::INAUDIBLE_TICK)) != AudioSourceInstance::INAUDIBLE &&
+					!isHeldByBus_internal(i))
+				{
+					voice->mStopSamplesLeft -= aSamples;
+					if (voice->mStopSamplesLeft <= 0)
+					{
+						voice->mStopSamplesLeft = -1;
+						stopVoice_internal(i);
+					}
+				}
+			}
+			// ###### flutter_soloud local patch (declick) ######
+			// What follows a ramp of the declick gain is done here, at the
+			// first mix after the ramp reached its end: the voice is stopped
+			// (DECLICK_STOP) or paused (DECLICK_PAUSE, DECLICK_STARVED).
+			// The ramp advances
+			// only while the voice is mixed, so one that is not (paused,
+			// inaudible, beyond the active voice count, or with a bus up its
+			// chain that is not mixed) would never finish it: it cannot be
+			// heard, so it is done now. A voice that was fading to a hold
+			// (DECLICK_HOLD) is then silent already.
+			for (i = 0; i < (signed)mHighestVoice; i++)
+			{
+				AudioSourceInstance *voice = mVoice[i];
+				if (voice == NULL || voice->mDeclickAction == AudioSourceInstance::DECLICK_NONE)
+					continue;
+				bool end = voice->mDeclickSamplesLeft == 0 ||
+					!mixed[i] || (voice->mFlags & AudioSourceInstance::INAUDIBLE);
+				unsigned int bus = voice->mBusHandle;
+				unsigned int depth;
+				for (depth = 0; !end && bus != 0 && depth < VOICE_COUNT; depth++)
+				{
+					const int ch = getVoiceFromHandle_internal(bus);
+					if (ch < 0 || mVoice[ch] == NULL || !mixed[ch] ||
+						(mVoice[ch]->mFlags & (AudioSourceInstance::PAUSED | AudioSourceInstance::INAUDIBLE)))
+						end = true;
+					else
+						bus = mVoice[ch]->mBusHandle;
+				}
+				if (!end)
+					continue;
+				switch (voice->mDeclickAction)
+				{
+				case AudioSourceInstance::DECLICK_STOP:
+					stopVoice_internal(i);
+					break;
+				// ###### flutter_soloud local patch (starved voice) ######
+				case AudioSourceInstance::DECLICK_STARVED:
+					// The tail of an echo or a reverb, faded out here, goes
+					// on when the voice is resumed: arm its way back in.
+					voice->mDeclickGain = 0.0f;
+					voice->mDeclickTarget = 1.0f;
+					voice->mDeclickDelaySamples = 0;
+					voice->mDeclickSamplesLeft = (unsigned int)(AudioSourceInstance::GAP_FADE_TIME * (double)mSamplerate);
+					if (voice->mDeclickSamplesLeft == 0)
+						voice->mDeclickSamplesLeft = 1;
+					voice->mDeclickAction = AudioSourceInstance::DECLICK_NONE;
+					setVoicePause_internal(i, 1);
+					break;
+				case AudioSourceInstance::DECLICK_PAUSE:
+					// The gain stays at silence: resuming sets it.
+					voice->mDeclickGain = voice->mDeclickTarget;
+					voice->mDeclickSamplesLeft = 0;
+					voice->mDeclickDelaySamples = 0;
+					voice->mDeclickAction = AudioSourceInstance::DECLICK_NONE;
+					setVoicePause_internal(i, 1);
+					break;
+				case AudioSourceInstance::DECLICK_HOLD:
+					declickHold_internal(i);
+					break;
+				}
+			}
 		}
 
+		// ###### flutter_soloud local patch (per-bus visualization) ######
+		// mStreamTime is already the end of this quantum.
+		mMixBlockFrame = mSamplerate > 0
+			? (long long)llround(mStreamTime * (time)mSamplerate) - (long long)aSamples
+			: 0;
 		mixBus_internal(mOutputScratch.mData, aSamples, aStride, mScratch.mData, 0, (float)mSamplerate, mChannels, mResampler);
 
 		// When mixing into mRenderRing (or re-mixing a rolled-back window),
@@ -3612,7 +4108,9 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 			{
 				if (mFilterInstance[i])
 				{
-					mFilterInstance[i]->filter(mOutputScratch.mData, aSamples, aStride, mChannels, (float)mSamplerate, mStreamTime);
+					// ###### flutter_soloud local patch (filter fade) ######
+					mFilterInstance[i]->filterFaded(mOutputScratch.mData, aSamples, aStride, mChannels, (float)mSamplerate, mStreamTime,
+						mFilterFadeScratch.mData, (size_t)mFilterFadeScratch.mFloats);
 				}
 			}
 		}
@@ -3667,7 +4165,8 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 		globalVolume[0] = mGlobalVolume;
 		if (mGlobalVolumeFader.mActive)
 		{
-			mGlobalVolume = mGlobalVolumeFader.get(mStreamTime);
+			// ###### flutter_soloud local patch (worklet global volume) ######
+			storeGlobalVolume_internal(mGlobalVolumeFader.get(mStreamTime));
 		}
 		globalVolume[1] = mGlobalVolume;
 
@@ -3677,10 +4176,7 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 		mVoiceInactiveCallbackPending = false;
 		unlockAudioMutex_internal();
 
-		auto voiceInactiveCallback =
-			_voiceInactiveCallback.load(std::memory_order_acquire);
-		if (notifyVoiceInactive && voiceInactiveCallback != nullptr)
-			voiceInactiveCallback();
+		reportVoiceInactive_internal(notifyVoiceInactive);
 		
 		// Note: clipping channels*aStride, not channels*aSamples, so we're possibly clipping some unused data.
 		// The buffers should be large enough for it, we just may do a few bytes of unneccessary work.
@@ -3782,7 +4278,8 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 		globalVolume[0] = mGlobalVolume;
 		if (mGlobalVolumeFader.mActive)
 		{
-			mGlobalVolume = mGlobalVolumeFader.get(mStreamTime);
+			// ###### flutter_soloud local patch (worklet global volume) ######
+			storeGlobalVolume_internal(mGlobalVolumeFader.get(mStreamTime));
 		}
 		globalVolume[1] = mGlobalVolume;
 
@@ -4004,6 +4501,12 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 	{
 		SOLOUD_ASSERT(mInsideAudioThreadMutex);
 
+		// ###### flutter_soloud local patch (published voice state) ######
+		// Before the release, and before the voice-ended dispatch below
+		// releases it: a callback, or any thread that takes the mutex after
+		// this, reads what this hold left.
+		publishVoiceStates_internal();
+
 		if (mEndedVoiceCount != 0 && !mDispatchingEndedVoices)
 		{
 			unlockAudioMutexAndDispatchEndedVoices_internal();
@@ -4052,7 +4555,7 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 		SOLOUD_ASSERT(mInsideAudioThreadMutex);
 		SOLOUD_ASSERT(!mDispatchingEndedVoices);
 
-		unsigned int endedVoices[VOICE_COUNT];
+		EndedVoice endedVoices[VOICE_COUNT];
 		unsigned int endedVoiceCount;
 		unsigned int i;
 
@@ -4089,8 +4592,8 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 				if (voiceEndedCallback == nullptr)
 					break;
 
-				unsigned int handle = endedVoices[i];
-				voiceEndedCallback(&handle);
+				unsigned int handle = endedVoices[i].mHandle;
+				voiceEndedCallback(&handle, endedVoices[i].mPosition);
 			}
 
 			// Re-acquire to look for handles queued during the dispatch. No

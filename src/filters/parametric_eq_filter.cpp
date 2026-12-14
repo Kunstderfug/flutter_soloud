@@ -204,6 +204,19 @@ ParametricEqInstance::~ParametricEqInstance() {
   }
 }
 
+void ParametricEqInstance::dropDelayedAudio() {
+  for (int i = 0; i < MAX_CHANNELS; i++) {
+    if (mInputBuffer[i] != nullptr)
+      std::fill_n(mInputBuffer[i], mWinTwice, 0.0f);
+    if (mMixBuffer[i] != nullptr)
+      std::fill_n(mMixBuffer[i], mWinTwice, 0.0f);
+  }
+}
+
+unsigned int ParametricEqInstance::heldFrames() const {
+  return mWinSize > 0 ? static_cast<unsigned int>(mWinSize) : 0;
+}
+
 void ParametricEqInstance::setFilterParameter(unsigned int aAttributeId,
                                               float aValue) {
   if (aAttributeId >= mNumParams)
@@ -421,17 +434,7 @@ void ParametricEqInstance::filterChannel(float *aBuffer, unsigned int aSamples,
 
   auto overlapAddSpan = [](float *dst, const float *src, const float *win,
                            unsigned int count, float extraScale) {
-    unsigned int k = 0;
-#if defined(SOLOUD_SIMD_ENABLED)
-    const soloud_simd::f32x4 vScale = soloud_simd::f32x4::splat(extraScale);
-    for (; k + 4 <= count; k += 4) {
-      const soloud_simd::f32x4 s = soloud_simd::f32x4::loadu(src + k);
-      const soloud_simd::f32x4 w = soloud_simd::f32x4::loadu(win + k) * vScale;
-      const soloud_simd::f32x4 cur = soloud_simd::f32x4::loadu(dst + k);
-      soloud_simd::fma(s, w, cur).storeu(dst + k);
-    }
-#endif
-    for (; k < count; ++k) {
+    for (unsigned int k = 0; k < count; ++k) {
       dst[k] += src[k] * (win[k] * extraScale);
     }
   };

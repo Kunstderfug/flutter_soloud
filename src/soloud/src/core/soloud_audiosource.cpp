@@ -94,6 +94,12 @@ namespace SoLoud
 		mLoopGapFramesLeft = -1;
 		mLoopGapFramesRead = 0;
 		mSourceSamplePosition = 0;
+		// ###### flutter_soloud local patch (loop fade) ######
+		mLoopFadeTime = 0;
+		mLoopFadeOutEnd = 0;
+		mLoopFadeOutFrames = 0;
+		mLoopFadeInStart = 0;
+		mLoopFadeInFrames = 0;
 		for (i = 0; i < FILTERS_PER_STREAM; i++)
 		{
 			mFilter[i] = NULL;
@@ -109,12 +115,50 @@ namespace SoLoud
 		mLeftoverSamples = 0;
 		// ###### flutter_soloud local patch (voice tail) ######
 		mSourceDrained = false;
+		// ###### flutter_soloud local patch (filter tail) ######
+		mSilentFrames = 0;
+		// ###### flutter_soloud local patch (per-bus visualization) ######
+		mIsBus = false;
 		mDelaySamples = 0;
 		mStopSamplesLeft = -1;
 		// ###### flutter_soloud local patch (retired voices) ######
 		mStopEngineTime = -1;
+		// ###### flutter_soloud local patch (stop fade) ######
+		mStopFadeSamples = 0;
+		// ###### flutter_soloud local patch (declick) ######
+		mDeclickGain = 1.0f;
+		mDeclickTarget = 1.0f;
+		mDeclickSamplesLeft = 0;
+		mDeclickDelaySamples = 0;
+		mDeclickAction = DECLICK_NONE;
+		// ###### flutter_soloud local patch (virtual voice fade in) ######
+		mLeftMix = false;
+		// ###### flutter_soloud local patch (gap fade) ######
+		mFadesGaps = false;
+		mGapHadAudio = false;
+		mGapFadeInFrames = 0;
+		mGapFadeInLeft = 0;
+		mGapSilence = false;
+		// ###### flutter_soloud local patch (looping streams wait) ######
+		mWaitsForData = false;
 		mOverallVolume = 0;
 		mOverallRelativePlaySpeed = 1;
+	}
+
+	// ###### flutter_soloud local patch (filter tail) ######
+	bool AudioSourceInstance::hasFilters(time &aHeldFrames) const
+	{
+		bool found = false;
+		aHeldFrames = 0;
+		for (unsigned int i = 0; i < FILTERS_PER_STREAM; i++)
+		{
+			if (mFilter[i])
+			{
+				found = true;
+				aHeldFrames += mFilter[i]->heldFrames();
+			}
+		}
+		return found;
 	}
 
 	AudioSourceInstance::~AudioSourceInstance()

@@ -168,15 +168,67 @@ class Bus {
   /// All the sounds playing through this bus will be stopped, its
   /// visualization is disabled and [audioVisualizationEvents] is closed.
   ///
+  /// The sounds that play through the bus are cut where they are, which is
+  /// often heard as a click. With [fadeOut] greater than zero the output of
+  /// the bus fades to silence over that time first (see [SoLoud.stop],
+  /// whose notes about the fade hold here too), and the bus is destroyed at
+  /// the end of the fade:
+  ///
+  /// ```dart
+  /// await bus.dispose(fadeOut: const Duration(milliseconds: 20));
+  /// ```
+  ///
+  /// The bus counts as disposed from the call: during the fade its methods
+  /// throw [SoLoudBusDisposedDartException].
+  ///
+  /// The returned future completes when the bus has been destroyed. Without
+  /// [fadeOut] that happens before this method returns, so the future does
+  /// not need to be awaited.
+  ///
   /// Throws [SoLoudBusDisposedDartException] if the bus has already
   /// been disposed.
-  void dispose() {
+  ///
+  /// Throws [ArgumentError] if [fadeOut] is negative.
+  Future<void> dispose({Duration fadeOut = Duration.zero}) {
     if (!_isValid) {
       _log.warning('bus $busId is already disposed');
       throw const SoLoudBusDisposedDartException();
     }
-    Buses().buses.remove(this);
-    SoLoudController().soLoudFFI.destroyBus(busId);
+    if (fadeOut.isNegative) {
+      throw ArgumentError.value(fadeOut, 'fadeOut', 'must not be negative');
+    }
+    final handle = soundHandle;
+    // A bus that does not play has nothing to fade out.
+    if (fadeOut == Duration.zero || handle == null || !isActive) {
+      _destroy();
+      return Future<void>.value();
+    }
+    return _disposeAfterFadeOut(handle, fadeOut);
+  }
+
+  /// Fades out and stops the voice of this bus, then destroys the bus.
+  Future<void> _disposeAfterFadeOut(
+    SoundHandle handle,
+    Duration fadeOut,
+  ) async {
+    // Disposed for the caller from now on. The bus stays registered until
+    // it is destroyed, which is how [_destroy] knows that its engine is
+    // still there.
+    _isValid = false;
+    try {
+      await SoLoud.instance.stop(handle, fadeOut: fadeOut);
+    } finally {
+      _destroy();
+    }
+  }
+
+  /// Destroys the native bus, unless it died with its engine meanwhile: the
+  /// next engine numbers its buses from 1 again, and [busId] may by then be
+  /// the one of another bus.
+  void _destroy() {
+    if (Buses().buses.remove(this)) {
+      SoLoudController().soLoudFFI.destroyBus(busId);
+    }
     _invalidate();
   }
 
@@ -249,6 +301,7 @@ class Bus {
     int? loopingStartOffsetAt,
     int? loopingEndOffsetAt,
     double scale = 1,
+    Duration fadeIn = Duration.zero,
   }) {
     if (!_isValid) {
       _log.warning('bus $busId is already disposed');
@@ -266,6 +319,7 @@ class Bus {
       loopingStartOffsetAt: loopingStartOffsetAt,
       loopingEndOffsetAt: loopingEndOffsetAt,
       scale: scale,
+      fadeIn: fadeIn,
     );
   }
 
@@ -327,6 +381,7 @@ class Bus {
     AudioSource sound,
     Duration atTime, {
     Duration? duration,
+    Duration fadeOut = Duration.zero,
     double volume = 1,
     double pan = 0,
     double scale = 1,
@@ -345,6 +400,7 @@ class Bus {
       sound,
       atTime,
       duration: duration,
+      fadeOut: fadeOut,
       busId: busId,
       volume: volume,
       pan: pan,
@@ -383,6 +439,7 @@ class Bus {
     int? loopingStartOffsetAt,
     int? loopingEndOffsetAt,
     double scale = 1,
+    Duration fadeIn = Duration.zero,
   }) {
     if (!_isValid) {
       _log.warning('bus $busId is already disposed');
@@ -405,6 +462,7 @@ class Bus {
       loopingStartOffsetAt: loopingStartOffsetAt,
       loopingEndOffsetAt: loopingEndOffsetAt,
       scale: scale,
+      fadeIn: fadeIn,
     );
   }
 
@@ -479,6 +537,7 @@ class Bus {
     double posY,
     double posZ, {
     Duration? duration,
+    Duration fadeOut = Duration.zero,
     double velX = 0,
     double velY = 0,
     double velZ = 0,
@@ -502,6 +561,7 @@ class Bus {
       posY,
       posZ,
       duration: duration,
+      fadeOut: fadeOut,
       velX: velX,
       velY: velY,
       velZ: velZ,
@@ -539,13 +599,13 @@ class Bus {
   /// Enable or disable the visualization of this bus.
   ///
   /// While enabled, [audioVisualizationEvents] emits packets (wave and/or
-  /// FFT) of the audio mixed into this bus, like
+  /// FFT) of the audio that leaves this bus, like
   /// [SoLoud.audioVisualizationEvents] does for the engine output:
   ///
-  /// - The data is taken *before* the bus's own filters, volume and pan
-  ///   (those are applied when the bus is mixed into the engine or into an
-  ///   outer bus). To visualize a bus after its filters, play it through an
-  ///   outer bus and visualize that one instead.
+  /// - The data is what leaves the bus: after its own filters, scaled by its
+  ///   volume (fades included), before its pan. A low-pass on a music bus
+  ///   removes the treble from its data too, and a bus faded out reads
+  ///   silence.
   /// - Packets come only from newly mixed audio. Nothing is emitted while
   ///   nothing is mixed through the bus: before [playOnEngine], while the bus
   ///   or an outer bus it plays through is paused or stopped, or while the
@@ -553,15 +613,19 @@ class Bus {
   ///   silent packets, so silence and "not playing" can be told apart.
   /// - A bus mixes at the engine's sample rate ([SoLoud.sampleRate]), so FFT
   ///   bin `k` is centered at `k * sampleRate / windowSize` Hz.
-  /// - The audio is captured when SoLoud mixes it, so when the engine
-  ///   renders ahead (`renderAheadFrames` in [SoLoud.init]) the packets lead
-  ///   what is heard by up to that much.
+  /// - The packets are in time with what is heard. When the engine renders
+  ///   ahead (`renderAheadFrames` in [SoLoud.init]) the bus is mixed ahead of
+  ///   the device, and each window analyzed ends at the frame the device has
+  ///   just read: a sound started now shows up when it is heard, and a new
+  ///   window comes with every device period, as for the engine output.
   ///
   /// The visualization belongs to the bus: it survives the bus voice being
   /// stopped and played again, and stays enabled until it is disabled here,
-  /// the bus is disposed, or the engine is deinitialized. Smoothing and the
-  /// decibel range are shared with the engine output's visualization, see
-  /// [SoLoud.setFftSmoothing] and [SoLoud.setFftDecibelRange].
+  /// the bus is disposed, or the engine is deinitialized. The decibel range
+  /// is shared with the engine output's visualization
+  /// ([SoLoud.setFftDecibelRange]), and so is the smoothing
+  /// ([SoLoud.setFftSmoothing]) unless the bus has its own
+  /// ([setFftSmoothing]).
   ///
   /// Calling this while enabled restarts the visualization with the new
   /// settings.
@@ -620,15 +684,97 @@ class Bus {
     return SoLoudController().soLoudFFI.busGetVisualizationEnabled(busId);
   }
 
+  /// Smooths the FFT data of this bus with factors of its own, in place of
+  /// those of [SoLoud.setFftSmoothing], which this bus no longer follows.
+  ///
+  /// [smooth] is the factor for a bin that falls (the decay) and [attack]
+  /// the one for a bin that rises, both from 0.0 (follow the new magnitude
+  /// at once) to 1.0 (never move), as in [SoLoud.setFftSmoothing]. A value
+  /// outside that range is clamped. Every call sets both factors: leaving
+  /// [attack] out sets it to 0.
+  ///
+  /// ```dart
+  /// // The music bars sink slowly, whatever the other visualizations use.
+  /// musicBus.setFftSmoothing(0.9);
+  /// // Raw data from this bus only, for code that smooths it itself.
+  /// analyzedBus.setFftSmoothing(0);
+  /// ```
+  ///
+  /// The factors belong to the bus: they can be set before its visualization
+  /// is enabled, and they are kept while it is disabled and enabled again,
+  /// until [resetFftSmoothing] or until the bus is disposed. [fftSmoothing]
+  /// and [fftAttack] read them back.
+  ///
+  /// A call with a NaN or infinite value changes nothing.
+  ///
+  /// Throws [SoLoudBusDisposedDartException] if the bus has already
+  /// been disposed.
+  void setFftSmoothing(double smooth, {double attack = 0.0}) {
+    if (!_isValid) {
+      _log.warning('bus $busId is already disposed');
+      throw const SoLoudBusDisposedDartException();
+    }
+    SoLoudController().soLoudFFI.busSetFftSmoothing(busId, smooth, attack);
+    // What the engine does with them: it ignores the call if either is not
+    // finite, and clamps both.
+    if (smooth.isFinite && attack.isFinite) {
+      _fftSmoothing = smooth.clamp(0.0, 1.0);
+      _fftAttack = attack.clamp(0.0, 1.0);
+    }
+  }
+
+  double? _fftSmoothing;
+  double? _fftAttack;
+
+  /// The FFT smoothing factor of this bus for a bin that falls (the decay),
+  /// from 0.0 to 1.0, or null while the bus has none of its own and follows
+  /// [SoLoud.fftSmoothing].
+  ///
+  /// With [fftAttack] it lets code that takes over the smoothing of a bus
+  /// for a while put it back as it was:
+  ///
+  /// ```dart
+  /// final smooth = bus.fftSmoothing;
+  /// final attack = bus.fftAttack;
+  /// bus.setFftSmoothing(0);
+  /// // ...
+  /// if (smooth == null) {
+  ///   bus.resetFftSmoothing();
+  /// } else {
+  ///   bus.setFftSmoothing(smooth, attack: attack!);
+  /// }
+  /// ```
+  double? get fftSmoothing => _fftSmoothing;
+
+  /// The FFT smoothing factor of this bus for a bin that rises, from 0.0 to
+  /// 1.0, or null while the bus has none of its own and follows
+  /// [SoLoud.fftAttack]. It is null exactly when [fftSmoothing] is.
+  double? get fftAttack => _fftAttack;
+
+  /// Makes the FFT data of this bus follow [SoLoud.setFftSmoothing] again,
+  /// as before any call to [setFftSmoothing].
+  ///
+  /// Throws [SoLoudBusDisposedDartException] if the bus has already
+  /// been disposed.
+  void resetFftSmoothing() {
+    if (!_isValid) {
+      _log.warning('bus $busId is already disposed');
+      throw const SoLoudBusDisposedDartException();
+    }
+    SoLoudController().soLoudFFI.busResetFftSmoothing(busId);
+    _fftSmoothing = null;
+    _fftAttack = null;
+  }
+
   /// Get the approximate output volume for a specific channel of this bus.
   /// Useful for VU meters or level indicators.
   ///
   /// This is the peak (largest absolute sample) of [channel] over the latest
   /// window analyzed by the bus visualization, so it needs
   /// [setVisualizationEnabled] first and reads 0 while that is disabled.
-  /// Like the visualization it is taken before the bus's own filters, volume
-  /// and pan, and it holds its last value while nothing is mixed through the
-  /// bus.
+  /// Like the visualization it is taken after the bus's own filters and
+  /// volume, before its pan, and it holds its last value while nothing is
+  /// mixed through the bus.
   ///
   /// [channel] the output channel index (0 = left, 1 = right, etc.).
   /// Returns the approximate volume, or 0 if the bus is not found.

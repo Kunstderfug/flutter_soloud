@@ -225,18 +225,32 @@ conflict. Each has a test that fails, named in brackets.
   When the engine cannot know the frame exactly (a source without a read
   cursor, a fader, a filter on the voice, more voices than the active limit,
   a bus that does not step one frame per output, render-ahead on), the
-  anchor says `inexact` or `renderAhead` instead of guessing. The web build
+  anchor says `inexact` or `renderAhead` instead of guessing. A voice that lost
+  its resample buffers has a stale leftover count until the next buffer map;
+  anchors must predict the fresh block that map will assign. The web build
   returns `unsupported`. A repeating source mixes overlapping passes and has
   no single cursor, so its anchor is `inexact`; seeking keeps the repeat
   cursor's target frame. [`test/fork/run_playback_anchor_test.sh` renders
   every resampler, step, bus placement and state and checks each anchor
   against the samples actually mixed; `test/fork/playback_anchor_test.dart`
   checks the Dart side]
+- **Player lifetime and plugin shutdown.** Upstream 5.6.0 uses counted device
+  and operation pins instead of the old lifetime mutex. The fork plugin audio
+  barrier uses an operation `PlayerPin` with `WaitForTeardown` through
+  `withPlayerLifetimePin`; it cannot give up while the old device may mix.
+  `disposeLocked` must accept pins again after installing the new Player and
+  before shutting plugin hosts down. Otherwise a shutdown waiting for main
+  deadlocks against main waiting in the plugin barrier.
+  [`test/common/engine_lifecycle_test.sh` retains the fork's macOS shutdown
+  regression and upstream's device/operation pin tests]
 - **The loop gap lives in the source read.** `setLoopGap` makes
   `readSourceSamples_internal` hand the mixer silent source frames between
   the loop end and the wrap, so pause, play speed, render-ahead and mixing
   treat the gap like audio. Its three fields on `AudioSourceInstance` are
   part of the mix checkpoint. A gap of zero never enters that code.
+  Upstream 5.6.0 loop fades must resume after the gap, and a pull stream
+  waiting for data must not start one. Checkpoints retain both gap and fade
+  state.
   [`test/fork/run_loop_gap_test.sh` counts the silent frames;
   `test/fork/loop_gap_engine_test.dart` checks the Dart side]
 - **Safari call guard.** dart2wasm's strict-mode trampolines tail-call

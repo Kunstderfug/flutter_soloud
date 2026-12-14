@@ -45,6 +45,10 @@ set(SOLOUD_TEST_SANITIZE "" CACHE STRING "address, thread or empty")
 if(SOLOUD_TEST_SANITIZE STREQUAL "address")
   if(MSVC)
     add_compile_options(/fsanitize=address)
+    # The 8 MB main-thread stack of Linux and macOS: with ASan's redzones a
+    # test that keeps a SoLoud::Soloud (about 200 KB) on the stack overflows
+    # Windows' default 1 MB.
+    add_link_options(/STACK:8388608)
   else()
     add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
     add_link_options(-fsanitize=address,undefined)
@@ -83,7 +87,7 @@ elseif(WIN32)
   set(SOLOUD_OS_DECODER_SOURCE "${REPO_ROOT}/src/native_decoder/os_decoder_windows.cpp"
     "${REPO_ROOT}/src/native_stream/m4a_gapless.cpp")
   set(SOLOUD_AAC_DECODER_SOURCE "${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_windows.cpp")
-  set(SOLOUD_PLATFORM_LIBS mfplat mfreadwrite mfuuid ole32 propsys shlwapi winmm)
+  set(SOLOUD_PLATFORM_LIBS mfuuid ole32 propsys shlwapi winmm)
   set(SOLOUD_M_LIB "")
 else()
   set(SOLOUD_OS_DECODER_SOURCE "${REPO_ROOT}/src/native_decoder/os_decoder_linux.cpp")

@@ -89,6 +89,8 @@ final Map<String, _Call> _calls = {
   'setLoopPoint': (s, _, h) => s.setLoopPoint(h, Duration.zero),
   'getLoopEndPoint': (s, _, h) => s.getLoopEndPoint(h),
   'setLoopEndPoint': (s, _, h) => s.setLoopEndPoint(h, null),
+  'getLoopFadeTime': (s, _, h) => s.getLoopFadeTime(h),
+  'setLoopFadeTime': (s, _, h) => s.setLoopFadeTime(h, Duration.zero),
   'setVisualizationEnabled': (s, _, _) => s.setVisualizationEnabled(true),
   'getVisualizationEnabled': (s, _, _) => s.getVisualizationEnabled(),
   'getLength': (s, a, _) => s.getLength(a),
@@ -181,10 +183,13 @@ const _exempt = {
   'get isInitialized': 'the state itself',
   'get activeSounds': 'Dart-side list, empty before init',
   'get sampleRate': 'the last init value',
+  'get audioDeviceNotifications': 'a stream, readable at any time',
   'get audioDeviceStartFailures': 'a stream, readable at any time',
   'get isMixerOutputStreamRunning': 'false before init',
   'get minDecibels': 'the last set value',
   'get maxDecibels': 'the last set value',
+  'get fftSmoothing': 'the last set value',
+  'get fftAttack': 'the last set value',
   'get isRenderAheadEnabled': 'false before init',
   // Lifecycle.
   'init': 'starts the engine',
@@ -195,6 +200,7 @@ const _exempt = {
   'setAudioDeviceIdleTimeout': 'documented: callable before init',
   'getAudioDeviceState': 'documented: safe before init (uninitialized)',
   'listPlaybackDevices': 'documented: safe before init',
+  'getPlaybackDeviceSampleRate': 'documented: callable before init',
   // Dart-side lookups and no-ops.
   'findAudioSourceByHandle': 'Dart-side lookup, null before init',
   'isValidAudioSource': 'Dart-side lookup, false before init',
@@ -479,6 +485,7 @@ void main() {
       soloud.setAudioDeviceIdleTimeout(const Duration(milliseconds: 500));
       if (!kIsWeb) await soloud.setLinuxAudioBackend(LinuxAudioBackend.auto);
       expect(soloud.listPlaybackDevices, returnsNormally);
+      await soloud.getPlaybackDeviceSampleRate();
       final samples = await soloud.readSamplesFromMem(wavBytes(), 64);
       expect(samples, isNotEmpty);
     });

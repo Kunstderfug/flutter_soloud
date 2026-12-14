@@ -651,9 +651,10 @@ void testAnchors()
 
 // Rolling back to a checkpoint at the start, middle and end of a gap and
 // mixing again gives the same output, and the same state after it.
-void testCheckpoint()
+void testCheckpoint(double aFade = 0)
 {
-    std::printf("Test: checkpoints carry a running gap\n");
+    std::printf("Test: checkpoints carry a running gap%s\n",
+                aFade > 0 ? " and loop fade" : "");
     const unsigned int quantum = 512;
     for (unsigned int back = 1; back <= 5; back++)
         for (unsigned int at = 8; at <= 24; at++)
@@ -661,6 +662,7 @@ void testCheckpoint()
             World w(1, true);
             EXPECT(w.s.isRenderAheadEnabled(), "no render-ahead");
             const handle h = w.play(w.wav(2000), 100, 700, seconds(3100));
+            w.s.setLoopFadeTime(h, aFade);
             w.s.setPause(h, false);
             std::vector<std::vector<float>> first;
             std::vector<double> times;
@@ -671,6 +673,10 @@ void testCheckpoint()
             }
             const long long left = w.voice(h)->mLoopGapFramesLeft;
             const long long read = w.voice(h)->mLoopGapFramesRead;
+            const auto fadeOutEnd = w.voice(h)->mLoopFadeOutEnd;
+            const auto fadeOutFrames = w.voice(h)->mLoopFadeOutFrames;
+            const auto fadeInStart = w.voice(h)->mLoopFadeInStart;
+            const auto fadeInFrames = w.voice(h)->mLoopFadeInFrames;
             const double position = w.s.getStreamPosition(h);
             const int pool =
                 w.s.findCheckpointAtOrBefore_internal(times[at - back]);
@@ -684,6 +690,10 @@ void testCheckpoint()
                        back, at);
             EXPECT(w.voice(h)->mLoopGapFramesLeft == left &&
                        w.voice(h)->mLoopGapFramesRead == read &&
+                       w.voice(h)->mLoopFadeOutEnd == fadeOutEnd &&
+                       w.voice(h)->mLoopFadeOutFrames == fadeOutFrames &&
+                       w.voice(h)->mLoopFadeInStart == fadeInStart &&
+                       w.voice(h)->mLoopFadeInFrames == fadeInFrames &&
                        w.s.getStreamPosition(h) == position,
                    "state differs after a rollback by %u at %u", back, at);
         }
@@ -744,6 +754,79 @@ void testEmptySource()
     }
 }
 
+// A region fade must finish into the gap and resume from silence after it,
+// rather than losing the fade-in state while the gap wraps the source.
+void testGapWithLoopFade()
+{
+    std::printf("Test: loop fades surround an exact silent gap\n");
+    World w;
+    constexpr long long start = 100, end = 300, gap = 37, fade = 32;
+    const handle h = w.play(w.wav(1000), start, end, seconds(gap));
+    w.s.setLoopFadeTime(h, seconds(fade));
+    constexpr unsigned int count = 1200;
+    std::vector<float> out(count, -1.0f);
+    EXPECT(w.s.readSourceSamples_internal(w.voice(h), out.data(), count, count)
+               == count, "the loop reader should fill the block");
+    const auto frames = loopPattern(count, 0, start, end, gap);
+    int reported = 0;
+    for (unsigned int i = 0; i < count; ++i)
+    {
+        const long long frame = frames[i];
+        float want = frame == kSilence ? 0.0f : rampValue(frame);
+        if (frame >= end - fade)
+            want *= (float)(end - frame) / (float)(fade + 1);
+        if (i >= end + gap && frame >= start && frame < start + fade)
+            want *= (float)(frame - start + 1) / (float)(fade + 1);
+        ++gAssertions;
+        if (out[i] != want)
+        {
+            ++gFailures;
+            if (reported++ < 4)
+                std::fprintf(stderr, "  FAIL gap+fade at %u (frame %lld): "
+                             "%.9g, expected %.9g\n", i, frame, out[i], want);
+        }
+    }
+}
+
+class WaitingInstance final : public SoLoud::AudioSourceInstance {
+public:
+    WaitingInstance() { mWaitsForData = true; }
+    unsigned int getAudio(float *, unsigned int, unsigned int) override { return 0; }
+    bool hasEnded() override { return false; }
+    SoLoud::result seek(SoLoud::time, float *, unsigned int) override
+    {
+        ++seeks;
+        return SoLoud::SO_NO_ERROR;
+    }
+    int seeks = 0;
+};
+class WaitingSource final : public SoLoud::AudioSource {
+public:
+    WaitingSource() { mBaseSamplerate = (float)kRate; mChannels = 1; }
+    SoLoud::AudioSourceInstance *createInstance() override
+    {
+        return new WaitingInstance();
+    }
+};
+
+// A looping pull stream awaiting data has not reached its end. A configured
+// gap must not turn starvation into silence followed by an unwanted seek.
+void testWaitingStreamDoesNotStartGap()
+{
+    std::printf("Test: waiting streams keep their cursor with a loop gap\n");
+    World w;
+    WaitingSource source;
+    const handle h = w.play(source, 100, 300, seconds(37));
+    auto *voice = static_cast<WaitingInstance *>(w.voice(h));
+    std::vector<float> out(512, -1.0f);
+    EXPECT(w.s.readSourceSamples_internal(voice, out.data(), 512, 512) == 0,
+           "waiting for data must not count loop-gap silence as read");
+    EXPECT(voice->seeks == 0 && voice->mLoopGapFramesLeft == -1,
+           "waiting for data started a gap or sought: %d seeks, %lld left",
+           voice->seeks, voice->mLoopGapFramesLeft);
+    w.s.stop(h);
+}
+
 } // namespace
 
 int main()
@@ -764,8 +847,11 @@ int main()
     testPositionAndCount();
     testAnchors();
     testCheckpoint();
+    testCheckpoint(seconds(24));
     testRollbackKeepsSetter();
     testEmptySource();
+    testGapWithLoopFade();
+    testWaitingStreamDoesNotStartGap();
 
     std::printf("\n%d assertions, %d failures\n", gAssertions, gFailures);
     std::printf(gFailures ? "FAIL\n" : "PASS\n");

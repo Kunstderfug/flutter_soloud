@@ -33,13 +33,23 @@ PlayerErrors addAudioDataStream(
 }
 
 @ffi.Native<
-  ffi.UnsignedInt Function(ffi.UnsignedInt, ffi.UnsignedInt, ffi.Int)
+  ffi.UnsignedInt Function(ffi.UnsignedInt, ffi.UnsignedInt, ffi.Int, ffi.Int)
 >(symbol: 'addCustomFilter')
-external int _addCustomFilter(int soundHash, int busId, int customFilterId);
+external int _addCustomFilter(
+  int soundHash,
+  int busId,
+  int customFilterId,
+  int position,
+);
 
-PlayerErrors addCustomFilter(int soundHash, int busId, int customFilterId) {
+PlayerErrors addCustomFilter(
+  int soundHash,
+  int busId,
+  int customFilterId,
+  int position,
+) {
   return PlayerErrors.fromValue(
-    _addCustomFilter(soundHash, busId, customFilterId),
+    _addCustomFilter(soundHash, busId, customFilterId, position),
   );
 }
 
@@ -51,19 +61,89 @@ PlayerErrors addCustomFilter(int soundHash, int busId, int customFilterId) {
 /// If both [soundHash] and [busId] are =0 this function searches in the
 /// global filters.
 /// [filterType] filter to add.
+/// [position] where to add it in the stack, `0` first: the filters from
+/// there move up by one. `-1` adds it last.
 /// Returns [PlayerErrors.noError] if no errors.
 @ffi.Native<
-  ffi.UnsignedInt Function(ffi.UnsignedInt, ffi.UnsignedInt, ffi.UnsignedInt)
+  ffi.UnsignedInt Function(
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.Int,
+  )
 >(symbol: 'addFilter')
-external int _addFilter(int soundHash, int busId, int filterType);
+external int _addFilter(int soundHash, int busId, int filterType, int position);
 
-PlayerErrors addFilter(int soundHash, int busId, FilterType filterType) {
-  return PlayerErrors.fromValue(_addFilter(soundHash, busId, filterType.value));
+PlayerErrors addFilter(
+  int soundHash,
+  int busId,
+  FilterType filterType,
+  int position,
+) {
+  return PlayerErrors.fromValue(
+    _addFilter(soundHash, busId, filterType.value, position),
+  );
+}
+
+/// [addFilter], or [addCustomFilter] when [filterType] is the custom
+/// filter, with a fade in.
+///
+/// [customFilterId] the slot of the custom filter, ignored for the other
+/// filter types.
+/// [fadeTime] seconds over which the filter fades in on what is playing:
+/// the unfiltered sound crossfades with the filtered one, without touching
+/// the parameters of the filter. 0 adds it at once.
+///
+/// A filter that is fading out ([fadeOutFilter]) is not added again: it
+/// stays where it is in the stack and fades back in from where its fade
+/// is. The same happens, at once, with [addFilter] and [addCustomFilter].
+///
+/// Returns [PlayerErrors.invalidParameter] when [fadeTime] is negative or
+/// not finite, else what [addFilter] returns.
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.Int,
+    ffi.Int,
+    ffi.Double,
+  )
+>(symbol: 'addFilterWithFade')
+external int _addFilterWithFade(
+  int soundHash,
+  int busId,
+  int filterType,
+  int customFilterId,
+  int position,
+  double fadeTime,
+);
+
+PlayerErrors addFilterWithFade(
+  int soundHash,
+  int busId,
+  FilterType filterType,
+  int customFilterId,
+  int position,
+  double fadeTime,
+) {
+  return PlayerErrors.fromValue(
+    _addFilterWithFade(
+      soundHash,
+      busId,
+      filterType.value,
+      customFilterId,
+      position,
+      fadeTime,
+    ),
+  );
 }
 
 /// Add a chunk of audio data to the pull buffer stream.
-/// [offset] the byte offset of this chunk in the original stream, or 0 for
-/// the next sequential chunk.
+/// [offset] the byte offset of this chunk in the original stream, 0
+/// included, or UINT64_MAX (all bits set, -1 from Dart) for the next
+/// sequential chunk wherever the feed stands. A chunk at an offset the
+/// stream does not wait for is dropped.
 @ffi.Native<
   ffi.UnsignedInt Function(
     ffi.UnsignedInt,
@@ -182,6 +262,12 @@ PlayerErrors busPlayOnEngine(
   );
 }
 
+/// Make the FFT data of this bus follow [setFftSmoothing] again.
+///
+/// [busId] the bus ID. An unknown one is ignored.
+@ffi.Native<ffi.Void Function(ffi.UnsignedInt)>()
+external void busResetFftSmoothing(int busId);
+
 /// Set the number of output channels for the bus (default is 2 = stereo).
 /// A running visualization of the bus restarts for the new count, or is
 /// disabled if the channel it was set to no longer exists.
@@ -191,11 +277,25 @@ PlayerErrors busPlayOnEngine(
 @ffi.Native<ffi.Int Function(ffi.UnsignedInt, ffi.UnsignedInt)>()
 external int busSetChannels(int busId, int channels);
 
+/// Smooth the FFT data of this bus with factors of its own, in place of
+/// the ones of [setFftSmoothing], which the bus no longer follows. They
+/// are kept while the bus exists, with its visualization enabled or not.
+///
+/// [busId] the bus ID. An unknown one is ignored.
+/// [smooth] is the factor for a bin that falls (the decay), [attack] the
+/// factor for a bin that rises. Both must be in the [0.0 ~ 1.0] range.
+/// 0 = no smooth
+/// 1 = full smooth
+@ffi.Native<ffi.Void Function(ffi.UnsignedInt, ffi.Float, ffi.Float)>()
+external void busSetFftSmoothing(int busId, double smooth, double attack);
+
 /// Enable or disable visualization for this bus. Its packets go to the
 /// visualization callback with the bus ID as source.
 ///
-/// The data is what is mixed into the bus, before the bus's own filters,
-/// volume and pan. Nothing is sent while nothing is mixed through the bus.
+/// The data is what leaves the bus: after its own filters, scaled by its
+/// volume, before its pan. With the render-ahead ring each window ends at
+/// the frame the device has just read, so it is in time with what is
+/// heard. Nothing is sent while nothing is mixed through the bus.
 ///
 /// [busId] the bus ID.
 /// [enabled] enable or disable it
@@ -463,6 +563,56 @@ PlayerErrors fadeGlobalVolume(double to, double time) {
   return PlayerErrors.fromValue(_fadeGlobalVolume(to, time));
 }
 
+/// Start the fade out of the active filter [filterType] of [soundHash],
+/// [busId] or the global filters, before it is removed: what is playing
+/// crossfades to the unfiltered sound over [fadeTime] seconds, and a sound
+/// that starts meanwhile does not have the filter. The filter stays
+/// active: remove it with [removeFilter] or [removeCustomFilter] when
+/// [getFilterFadeOutState] no longer reports that it is fading out.
+///
+/// With 0, or while the audio device is not running (the fade could not
+/// advance and nothing is heard), the filter is silenced at once.
+///
+/// [customFilterId] the slot of the custom filter, ignored for the other
+/// filter types.
+/// Returns [PlayerErrors.filterNotFound] when the filter is not active
+/// and [PlayerErrors.invalidParameter] when [fadeTime] is negative or not
+/// finite.
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.Int,
+    ffi.Double,
+  )
+>(symbol: 'fadeOutFilter')
+external int _fadeOutFilter(
+  int soundHash,
+  int busId,
+  int filterType,
+  int customFilterId,
+  double fadeTime,
+);
+
+PlayerErrors fadeOutFilter(
+  int soundHash,
+  int busId,
+  FilterType filterType,
+  int customFilterId,
+  double fadeTime,
+) {
+  return PlayerErrors.fromValue(
+    _fadeOutFilter(
+      soundHash,
+      busId,
+      filterType.value,
+      customFilterId,
+      fadeTime,
+    ),
+  );
+}
+
 /// Smoothly change a channel's pan setting over specified time.
 @ffi.Native<ffi.UnsignedInt Function(ffi.UnsignedInt, ffi.Float, ffi.Float)>(
   symbol: 'fadePan',
@@ -707,6 +857,54 @@ PlayerErrors getCustomFilterParams(
 @ffi.Native<ffi.Double Function()>()
 external double getEngineTime();
 
+/// The seconds of audio still to be mixed before the voices of [handle]
+/// that are fading to silence for a seek ([seekFadeOut]) or for a pause
+/// ([setPauseWithFade]) are silent. 0 when none is, also for a handle that
+/// is not valid.
+@ffi.Native<ffi.Double Function(ffi.UnsignedInt)>()
+external double getFadeOutTimeLeft(int handle);
+
+/// Where the fade out started by [fadeOutFilter] is. [state] receives:
+/// 0 when the filter is not fading out (it is not active, or it was added
+/// again meanwhile), 1 while the fade is being mixed, 2 when it is over:
+/// removing the filter then changes nothing in what is heard. The fade of
+/// a sound that is not being mixed (paused, not started yet) is not
+/// waited for.
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.Int,
+    ffi.Pointer<ffi.Int>,
+  )
+>(symbol: 'getFilterFadeOutState')
+external int _getFilterFadeOutState(
+  int soundHash,
+  int busId,
+  int filterType,
+  int customFilterId,
+  ffi.Pointer<ffi.Int> state,
+);
+
+PlayerErrors getFilterFadeOutState(
+  int soundHash,
+  int busId,
+  FilterType filterType,
+  int customFilterId,
+  ffi.Pointer<ffi.Int> state,
+) {
+  return PlayerErrors.fromValue(
+    _getFilterFadeOutState(
+      soundHash,
+      busId,
+      filterType.value,
+      customFilterId,
+      state,
+    ),
+  );
+}
+
 /// Get parameters names of the given filter.
 ///
 /// [filterType] filter to get param names.
@@ -897,6 +1095,13 @@ LoadedSourceLoudnessStatus getLoadedSourcePcmInfo(
 @ffi.Native<ffi.Double Function(ffi.UnsignedInt)>()
 external double getLoopEndPoint(int handle);
 
+/// Get how long the sound fades at the wrap of its loop region.
+///
+/// [handle]
+/// Returns the time in seconds, or zero for a sample-exact wrap.
+@ffi.Native<ffi.Double Function(ffi.UnsignedInt)>()
+external double getLoopFadeTime(int handle);
+
 /// Get sound loop point value.
 ///
 /// [handle]
@@ -994,6 +1199,13 @@ PlayerErrors getPlaybackAnchors(
     _getPlaybackAnchors(handles, count, outEngineTime, outValues, outStates),
   );
 }
+
+/// The sample rate, in Hz, the playback device [deviceID] works at now, or
+/// 0 when the device is not found or the audio backend does not report a
+/// single rate for it. -1 is the default OS output device. Can be called
+/// before the engine is initialized.
+@ffi.Native<ffi.UnsignedInt Function(ffi.Int)>()
+external int getPlaybackDeviceSampleRate(int deviceID);
 
 /// Engine time of the sample currently reaching the output device: the mix
 /// clock (see [getEngineTime]) minus the render-ahead ring depth. Equals
@@ -1512,6 +1724,42 @@ LoadedSourceLoudnessStatus measureLoadedSourceLoudness(
       maxPowers,
       powersWritten,
     ),
+  );
+}
+
+/// Move the active filter [filterType] (with [customFilterId] for a custom
+/// filter) of [soundHash], [busId] or the global filters to [position] in
+/// the stack, `0` first. The filters between move by one, and every
+/// filter keeps its parameter values, fades and oscillations.
+/// Returns [PlayerErrors.filterNotFound] when the filter is not active and
+/// [PlayerErrors.invalidParameter] when [position] is not the index of an
+/// active filter.
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.Int,
+    ffi.Int,
+  )
+>(symbol: 'moveFilter')
+external int _moveFilter(
+  int soundHash,
+  int busId,
+  int filterType,
+  int customFilterId,
+  int position,
+);
+
+PlayerErrors moveFilter(
+  int soundHash,
+  int busId,
+  FilterType filterType,
+  int customFilterId,
+  int position,
+) {
+  return PlayerErrors.fromValue(
+    _moveFilter(soundHash, busId, filterType.value, customFilterId, position),
   );
 }
 
@@ -2152,6 +2400,98 @@ PlayerErrors play3dScheduled(
   );
 }
 
+/// [play3dWithLoopPoints] with a fade in, see [playWithFadeIn].
+///
+/// This additive entry point preserves the ABI of [play3dWithLoopPoints].
+/// Returns [PlayerErrors.invalidParameter] when [fadeIn] is negative or
+/// not finite, else what [play3dWithLoopPoints] returns.
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.Float,
+    ffi.Float,
+    ffi.Float,
+    ffi.Float,
+    ffi.Float,
+    ffi.Float,
+    ffi.Float,
+    ffi.Bool,
+    ffi.Bool,
+    ffi.Double,
+    ffi.Double,
+    ffi.Int,
+    ffi.Int,
+    ffi.Float,
+    ffi.Double,
+    ffi.Pointer<ffi.UnsignedInt>,
+  )
+>(symbol: 'play3dWithFadeIn')
+external int _play3dWithFadeIn(
+  int soundHash,
+  int busId,
+  double posX,
+  double posY,
+  double posZ,
+  double velX,
+  double velY,
+  double velZ,
+  double volume,
+  bool paused,
+  bool looping,
+  double loopingStartAt,
+  double loopingEndAt,
+  int loopingStartOffsetAt,
+  int loopingEndOffsetAt,
+  double scale,
+  double fadeIn,
+  ffi.Pointer<ffi.UnsignedInt> handle,
+);
+
+PlayerErrors play3dWithFadeIn(
+  int soundHash,
+  int busId,
+  double posX,
+  double posY,
+  double posZ,
+  double velX,
+  double velY,
+  double velZ,
+  double volume,
+  bool paused,
+  bool looping,
+  double loopingStartAt,
+  double loopingEndAt,
+  int loopingStartOffsetAt,
+  int loopingEndOffsetAt,
+  double scale,
+  double fadeIn,
+  ffi.Pointer<ffi.UnsignedInt> handle,
+) {
+  return PlayerErrors.fromValue(
+    _play3dWithFadeIn(
+      soundHash,
+      busId,
+      posX,
+      posY,
+      posZ,
+      velX,
+      velY,
+      velZ,
+      volume,
+      paused,
+      looping,
+      loopingStartAt,
+      loopingEndAt,
+      loopingStartOffsetAt,
+      loopingEndOffsetAt,
+      scale,
+      fadeIn,
+      handle,
+    ),
+  );
+}
+
 /// Play a 3D sound with an optional bounded loop region.
 ///
 /// This additive entry point preserves the ABI of [play3d].
@@ -2509,6 +2849,83 @@ PlayerErrors playScheduled(
   );
 }
 
+/// [play] with a fade in.
+///
+/// This additive entry point preserves the ABI of [play].
+/// [fadeIn] seconds over which the sound goes from silence to its volume,
+/// counted from its first sample. The fade is not the volume of the
+/// sound: [getVolume] reads the same during it. A sound that starts
+/// [paused] fades in when it is resumed. 0 starts the sound at its volume,
+/// as [play].
+/// Returns [PlayerErrors.invalidParameter] when [fadeIn] is negative or
+/// not finite, else what [play] returns.
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.Float,
+    ffi.Float,
+    ffi.Bool,
+    ffi.Bool,
+    ffi.Double,
+    ffi.Double,
+    ffi.Int,
+    ffi.Int,
+    ffi.Float,
+    ffi.Double,
+    ffi.Pointer<ffi.UnsignedInt>,
+  )
+>(symbol: 'playWithFadeIn')
+external int _playWithFadeIn(
+  int soundHash,
+  int busId,
+  double volume,
+  double pan,
+  bool paused,
+  bool looping,
+  double loopingStartAt,
+  double loopingEndAt,
+  int loopingStartOffsetAt,
+  int loopingEndOffsetAt,
+  double scale,
+  double fadeIn,
+  ffi.Pointer<ffi.UnsignedInt> handle,
+);
+
+PlayerErrors playWithFadeIn(
+  int soundHash,
+  int busId,
+  double volume,
+  double pan,
+  bool paused,
+  bool looping,
+  double loopingStartAt,
+  double loopingEndAt,
+  int loopingStartOffsetAt,
+  int loopingEndOffsetAt,
+  double scale,
+  double fadeIn,
+  ffi.Pointer<ffi.UnsignedInt> handle,
+) {
+  return PlayerErrors.fromValue(
+    _playWithFadeIn(
+      soundHash,
+      busId,
+      volume,
+      pan,
+      paused,
+      looping,
+      loopingStartAt,
+      loopingEndAt,
+      loopingStartOffsetAt,
+      loopingEndOffsetAt,
+      scale,
+      fadeIn,
+      handle,
+    ),
+  );
+}
+
 /// Claim the native engine for a FlutterEngine ahead of initializing it.
 ///
 /// [owner_engine_id] is the FlutterEngine that will own the engine this
@@ -2787,6 +3204,24 @@ PlayerErrors scheduleStop(int handle, double time) {
   return PlayerErrors.fromValue(_scheduleStop(handle, time));
 }
 
+/// [scheduleStop] with a fade: the sound fades to silence over the
+/// [fadeTime] seconds before the stop, which comes [time] seconds from
+/// now, on that sample. When [time] is shorter than [fadeTime] the fade
+/// starts now and takes the time there is. 0 is [scheduleStop].
+///
+/// Returns [PlayerErrors.noError] if success, [PlayerErrors.backendNotInited]
+/// if the engine is not initialized, [PlayerErrors.soundHandleNotFound] if
+/// [handle] is not valid, [PlayerErrors.invalidParameter] if [time] or
+/// [fadeTime] is not finite or [fadeTime] is negative.
+@ffi.Native<ffi.UnsignedInt Function(ffi.UnsignedInt, ffi.Double, ffi.Double)>(
+  symbol: 'scheduleStopWithFade',
+)
+external int _scheduleStopWithFade(int handle, double time, double fadeTime);
+
+PlayerErrors scheduleStopWithFade(int handle, double time, double fadeTime) {
+  return PlayerErrors.fromValue(_scheduleStopWithFade(handle, time, fadeTime));
+}
+
 /// Atomically schedule all prepared members of a voice group at one
 /// absolute engine deadline. Any failure leaves every member unchanged.
 @ffi.Native<
@@ -2824,17 +3259,6 @@ VoiceGroupStartResult scheduleVoiceGroupStartAt(
 /// [time]
 /// [handle] the sound handle
 /// Returns [PlayerErrors.noError] if success
-///
-/// NOTE: when seeking an mp3 file loaded using `loadIntoMem`=false
-/// the seek operation is not performed due to lags. This occurs because the
-/// mp3 codec must compute each frame length to gain a new position.
-/// The problem is explained in souloud_wavstream.cpp
-/// in `WavStreamInstance::seek` function.
-///
-/// This mode is useful ie for background music, not for a music player
-/// where a seek slider for mp3s is a must.
-/// If you need seeking mp3, please, use `loadIntoMem`=true instead
-/// or other audio formats!
 @ffi.Native<ffi.UnsignedInt Function(ffi.UnsignedInt, ffi.Float)>(
   symbol: 'seek',
 )
@@ -2842,6 +3266,46 @@ external int _seek(int handle, double time);
 
 PlayerErrors seek(int handle, double time) {
   return PlayerErrors.fromValue(_seek(handle, time));
+}
+
+/// The second half of a seek with a fade: the voices of [handle] that
+/// [seekFadeOut] silenced go back to full gain over [fadeTime] seconds. A
+/// paused voice (also one waiting for the data of its stream) starts from
+/// silence when it resumes.
+/// Returns [PlayerErrors.noError] if success, [PlayerErrors.backendNotInited]
+/// if the engine is not initialized, [PlayerErrors.invalidParameter] if
+/// [fadeTime] is negative or not finite.
+@ffi.Native<ffi.UnsignedInt Function(ffi.UnsignedInt, ffi.Double)>(
+  symbol: 'seekFadeIn',
+)
+external int _seekFadeIn(int handle, double fadeTime);
+
+PlayerErrors seekFadeIn(int handle, double fadeTime) {
+  return PlayerErrors.fromValue(_seekFadeIn(handle, fadeTime));
+}
+
+/// The first half of a seek with a fade: the voices of [handle] that are
+/// being heard fade to silence over [fadeTime] seconds and play on there,
+/// so that the [seek] that follows cuts nothing that is heard. The caller
+/// waits until [getFadeOutTimeLeft] is 0, calls [seek] and then
+/// [seekFadeIn].
+///
+/// A voice left silent comes back by itself about a second later if
+/// [seekFadeIn] is never called.
+/// With [fadeTime] 0, or while the audio device is not running, nothing
+/// fades: the checks are made all the same.
+/// Returns what [seek] would return for [handle] before seeking it:
+/// [PlayerErrors.noError] if it can be seeked,
+/// [PlayerErrors.backendNotInited], [PlayerErrors.invalidParameter] (also
+/// for a [fadeTime] that is negative or not finite),
+/// [PlayerErrors.bufferStreamWithReleasedBufferTypeCannotBeSeeked].
+@ffi.Native<ffi.UnsignedInt Function(ffi.UnsignedInt, ffi.Double)>(
+  symbol: 'seekFadeOut',
+)
+external int _seekFadeOut(int handle, double fadeTime);
+
+PlayerErrors seekFadeOut(int handle, double fadeTime) {
+  return PlayerErrors.fromValue(_seekFadeOut(handle, fadeTime));
 }
 
 /// seek with a double time, so a far position lands on its exact source
@@ -3321,16 +3785,16 @@ external void setDelaySamples(int handle, int samples);
 external void setFftDecibelRange(double minDecibels, double maxDecibels);
 
 /// Smooth FFT data.
-/// When new data is read and the values are decreasing, the new value will
-/// be decreased with an amplitude between the old and the new value.
-/// This will result on a less shaky visualization.
+/// Smooths the FFT data over time, for a less shaky visualization: each
+/// new magnitude is `factor * old + (1 - factor) * new`.
 ///
-/// [smooth] must be in the [0.0 ~ 1.0] range.
+/// [smooth] is the factor for a bin that falls (the decay), [attack] the
+/// factor for a bin that rises. Both must be in the [0.0 ~ 1.0] range.
 /// 0 = no smooth
 /// 1 = full smooth
 /// Applies to the engine output's visualization and every bus's.
-@ffi.Native<ffi.Void Function(ffi.Float)>()
-external void setFftSmoothing(double smooth);
+@ffi.Native<ffi.Void Function(ffi.Float, ffi.Float)>()
+external void setFftSmoothing(double smooth, double attack);
 
 /// Set the effect parameter with id [attributeId]
 /// of [filterType] with [value] value.
@@ -3418,6 +3882,14 @@ PlayerErrors setLinuxAudioBackend(int backend) {
 @ffi.Native<ffi.Void Function(ffi.UnsignedInt, ffi.Double)>()
 external void setLoopEndPoint(int handle, double time);
 
+/// Set how long the sound fades out before the end of its loop region and
+/// in after it wraps to the loop point. Applies only with a loop end point.
+///
+/// [handle]
+/// [time] in seconds, or zero for a sample-exact wrap.
+@ffi.Native<ffi.Void Function(ffi.UnsignedInt, ffi.Double)>()
+external void setLoopFadeTime(int handle, double time);
+
 /// Sets the silence a looping voice, or every voice of a group, plays
 /// between its loop end and its loop start. [seconds] is clamped to 0..5; 0
 /// wraps at once. NaN or infinity is invalidParameter. A handle that is no
@@ -3499,6 +3971,32 @@ external int _setPause(int handle, bool pause);
 
 PlayerErrors setPause(int handle, bool pause) {
   return PlayerErrors.fromValue(_setPause(handle, pause));
+}
+
+/// Pause or unpause the sound identified by [handle] with a fade, so that
+/// neither the pause nor the resume cuts the waveform (a click).
+///
+/// [handle] a voice or a voice group.
+/// [pause] not 0 to pause, 0 to resume.
+/// [fadeTime] the duration of the fade, in seconds. 0 is [setPause].
+///
+/// Pausing: a voice that is being heard fades to silence and is paused at
+/// the end of the fade; [getPause] is true from the call on. A voice that
+/// is not heard, and every voice while the audio device is not running,
+/// is paused at once.
+/// Resuming: a paused voice fades in from silence, and one that is still
+/// fading to its pause turns back from where it is.
+/// Returns [PlayerErrors.noError] if success, [PlayerErrors.backendNotInited]
+/// if the engine is not initialized, [PlayerErrors.invalidParameter] if
+/// [fadeTime] is negative or not finite,
+/// [PlayerErrors.soundHandleNotFound] if [handle] is not valid.
+@ffi.Native<ffi.UnsignedInt Function(ffi.UnsignedInt, ffi.Int, ffi.Double)>(
+  symbol: 'setPauseWithFade',
+)
+external int _setPauseWithFade(int handle, int pause, double fadeTime);
+
+PlayerErrors setPauseWithFade(int handle, int pause, double fadeTime) {
+  return PlayerErrors.fromValue(_setPauseWithFade(handle, pause, fadeTime));
 }
 
 /// Set a sound's protection state.
@@ -5212,6 +5710,20 @@ PlayerErrors stop(int handle) {
 @ffi.Native<ffi.Void Function()>()
 external void stopAll();
 
+/// [stopAll] with a fade: the voices that are being heard fade to silence
+/// over [fadeTime] seconds and stop at the end of the fade, as with
+/// [stopWithFade]. 0 stops at once, as [stopAll].
+///
+/// Returns [PlayerErrors.noError] if success, [PlayerErrors.backendNotInited]
+/// if the engine is not initialized, [PlayerErrors.invalidParameter] if
+/// [fadeTime] is negative or not finite.
+@ffi.Native<ffi.UnsignedInt Function(ffi.Double)>(symbol: 'stopAllWithFade')
+external int _stopAllWithFade(double fadeTime);
+
+PlayerErrors stopAllWithFade(double fadeTime) {
+  return PlayerErrors.fromValue(_stopAllWithFade(fadeTime));
+}
+
 /// Stop the audio output device without deinitializing the engine. By
 /// default this is a successful no-op while voices are active. [force]
 /// stops the device even during active playback without mutating any voice.
@@ -5231,6 +5743,23 @@ PlayerErrors stopAudioDevice(int force) {
 /// SoLoud itself), so Dart is notified for every handle like with [stop].
 @ffi.Native<ffi.Void Function(ffi.UnsignedInt)>()
 external void stopAudioSource(int soundHash);
+
+/// [stopAudioSource] with a fade: the voices of the sound that are being
+/// heard fade to silence over [fadeTime] seconds and stop at the end of
+/// the fade, as with [stopWithFade]. 0 stops at once, as [stopAudioSource].
+/// A [soundHash] that is not loaded is ignored.
+///
+/// Returns [PlayerErrors.noError] if success, [PlayerErrors.backendNotInited]
+/// if the engine is not initialized, [PlayerErrors.invalidParameter] if
+/// [fadeTime] is negative or not finite.
+@ffi.Native<ffi.UnsignedInt Function(ffi.UnsignedInt, ffi.Double)>(
+  symbol: 'stopAudioSourceWithFade',
+)
+external int _stopAudioSourceWithFade(int soundHash, double fadeTime);
+
+PlayerErrors stopAudioSourceWithFade(int soundHash, double fadeTime) {
+  return PlayerErrors.fromValue(_stopAudioSourceWithFade(soundHash, fadeTime));
+}
 
 @ffi.Native<
   ffi.UnsignedInt Function(
@@ -5347,6 +5876,51 @@ external void stopRepeating(int handle);
 @ffi.Native<ffi.Void Function(ffi.UnsignedInt, ffi.Double)>()
 external void stopScheduled(int handle, double atTime);
 
+/// [stopScheduled] with a fade: the sound fades to silence over the
+/// [fadeTime] seconds before [atTime], where the fade ends and the sound
+/// stops. When [atTime] is nearer than [fadeTime] the fade starts now and
+/// takes the time there is; a time in the past stops the sound
+/// immediately. 0 is [stopScheduled]. A [handle] that is not valid is
+/// ignored.
+///
+/// Returns [PlayerErrors.noError] if success, [PlayerErrors.backendNotInited]
+/// if the engine is not initialized, [PlayerErrors.invalidParameter] if
+/// [atTime] or [fadeTime] is not finite or [fadeTime] is negative.
+@ffi.Native<ffi.UnsignedInt Function(ffi.UnsignedInt, ffi.Double, ffi.Double)>(
+  symbol: 'stopScheduledWithFade',
+)
+external int _stopScheduledWithFade(int handle, double atTime, double fadeTime);
+
+PlayerErrors stopScheduledWithFade(int handle, double atTime, double fadeTime) {
+  return PlayerErrors.fromValue(
+    _stopScheduledWithFade(handle, atTime, fadeTime),
+  );
+}
+
+/// Stop the sound identified by [handle] at the end of a fade to silence,
+/// instead of cutting it as [stop] does (a cut waveform is a click).
+///
+/// [handle] a voice or a voice group.
+/// [fadeTime] the duration of the fade, in seconds. 0 stops at once, as
+/// [stop].
+///
+/// A voice that is not being heard (paused, under a paused bus, not started
+/// yet, silent) is stopped at once, and so is every voice while the audio
+/// device is not running. A voice with a stop already scheduled keeps the
+/// nearest end.
+/// Returns [PlayerErrors.noError] if success, [PlayerErrors.backendNotInited]
+/// if the engine is not initialized, [PlayerErrors.invalidParameter] if
+/// [fadeTime] is negative or not finite,
+/// [PlayerErrors.soundHandleNotFound] if [handle] is not valid.
+@ffi.Native<ffi.UnsignedInt Function(ffi.UnsignedInt, ffi.Double)>(
+  symbol: 'stopWithFade',
+)
+external int _stopWithFade(int handle, double fadeTime);
+
+PlayerErrors stopWithFade(int handle, double fadeTime) {
+  return PlayerErrors.fromValue(_stopWithFade(handle, fadeTime));
+}
+
 /// Claim the capture packet a mixer output notification names by [token].
 /// Returns its bytes, which the caller frees with nativeFree(), and sets
 /// [captureId] to the capture that produced it and [length] to its size;
@@ -5382,8 +5956,11 @@ external void visualizationPacketDone(ffi.Pointer<ffi.Float> packet);
 /// It is called by void `Soloud::stopVoice_internal(unsigned int aVoice)`
 /// when a voice ends and comes from the audio thread (so on the web, from a
 /// different web worker).
-@ffi.Native<ffi.Void Function(ffi.Pointer<ffi.UnsignedInt>)>()
-external void voiceEndedCallback(ffi.Pointer<ffi.UnsignedInt> handle);
+@ffi.Native<ffi.Void Function(ffi.Pointer<ffi.UnsignedInt>, ffi.Double)>()
+external void voiceEndedCallback(
+  ffi.Pointer<ffi.UnsignedInt> handle,
+  double position,
+);
 
 /// Requests a device-idle evaluation after SoLoud stops or pauses a voice.
 /// SoLoud invokes this only after releasing its audio mutex.
@@ -6382,13 +6959,16 @@ typedef dartOnBufferingCallback_tFunction =
 typedef DartdartOnBufferingCallback_tFunction =
     void Function(bool isBuffering, int handle, double time);
 
-/// callback to tell dart the metadata
+/// callback to tell dart the metadata. [metadata] is allocated with malloc() and
+/// belongs to the receiver, which frees it with nativeFree(). A pointer, not
+/// the struct: in debug mode Dart takes seconds to make the first callback that
+/// receives a struct this large by value.
 typedef dartOnMetadataCallback_t =
     ffi.Pointer<ffi.NativeFunction<dartOnMetadataCallback_tFunction>>;
 typedef dartOnMetadataCallback_tFunction =
-    ffi.Void Function(AudioMetadataFFI metadata);
+    ffi.Void Function(ffi.Pointer<AudioMetadataFFI> metadata);
 typedef DartdartOnMetadataCallback_tFunction =
-    void Function(AudioMetadataFFI metadata);
+    void Function(ffi.Pointer<AudioMetadataFFI> metadata);
 
 /// callback to tell dart that more encoded data is needed
 typedef dartOnMoreDataIsNeededCallback_t =
@@ -6432,15 +7012,13 @@ typedef DartdartVisualizationCallback_tFunction =
       int fftSamples,
     );
 
-/// Callback typedefs owned by bindings.cpp (the mixer-output, visualization,
-/// buffering and metadata callback typedefs come from enums.h and
-/// audiobuffer/metadata_ffi.h).
+/// A voice ended: its [handle] and the [position], in seconds, it ended at.
 typedef dartVoiceEndedCallback_t =
     ffi.Pointer<ffi.NativeFunction<dartVoiceEndedCallback_tFunction>>;
 typedef dartVoiceEndedCallback_tFunction =
-    ffi.Void Function(ffi.Pointer<ffi.UnsignedInt>);
+    ffi.Void Function(ffi.UnsignedInt handle, ffi.Double position);
 typedef DartdartVoiceEndedCallback_tFunction =
-    void Function(ffi.Pointer<ffi.UnsignedInt>);
+    void Function(int handle, double position);
 
 /// Callback invoked when the user turns a knob inside the native VST3 GUI
 /// editor window (`IComponentHandler::performEdit`).

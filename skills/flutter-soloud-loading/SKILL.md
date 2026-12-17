@@ -1,6 +1,6 @@
 ---
 name: flutter-soloud-loading
-version: 5
+version: 11
 description: Teaches how to load audio into flutter_soloud via loadAsset/loadMem/loadFile/loadUrl and joinTwoSources, choose between LoadMode.memory and LoadMode.disk, and manage the AudioSource lifecycle (disposeSource, autoDispose, allInstancesFinished). Use when a user asks to load or play an audio file, asset, URL, or byte buffer, to preload game sound effects (gunshots, footsteps, UI clicks) or background music, to fix load errors, "no sound" bugs or sounds that start late because they are loaded when played, to handle web platform constraints, to measure the loudness of a sound that is already loaded, or to clean up/dispose loaded sounds.
 ---
 
@@ -34,7 +34,7 @@ Future<void> main() async {
 All loaders are on `SoLoud.instance` and require `await SoLoud.instance.init()` first (otherwise every loader throws `SoLoudNotInitializedException`).
 
 - `Future<AudioSource> loadAsset(String key, {LoadMode mode = LoadMode.memory, AssetBundle? assetBundle, bool autoDispose = false})` — `key` is an asset key like `'assets/sound.mp3'` (NOT a file path). On native, the asset is copied to a temp file and loaded from there. On Web it reads the bundle bytes and delegates to `loadMem`, so it works everywhere.
-- `Future<AudioSource> loadMem(String path, Uint8List buffer, {LoadMode mode = LoadMode.memory, bool autoDispose = false})` — `buffer` is the bytes of a *supported audio file* (any format listed below), not raw PCM. `path` is only a reference name to distinguish this buffer (e.g. `'my_sound.mp3'`), not a real filesystem path. The only loader usable on Web (and the one `loadAsset`/`loadUrl` delegate to there); on Web `mode` is ignored and data is fed to the engine in chunks, yielding to the event loop to keep the UI responsive. Bytes that cannot be decoded throw `SoLoudFileLoadFailedException` on every platform.
+- `Future<AudioSource> loadMem(String path, Uint8List buffer, {LoadMode mode = LoadMode.memory, bool autoDispose = false})` — `buffer` is the bytes of a *supported audio file* (any format listed below), not raw PCM. `path` is only a reference name to distinguish this buffer (e.g. `'my_sound.mp3'`), not a real filesystem path. The only loader usable on Web (and the one `loadAsset`/`loadUrl` delegate to there). On Web `memory` feeds the data to the engine in chunks, yielding to the event loop to keep the UI responsive. On every platform `disk` keeps a copy of the compressed bytes and decodes it while playing; it never reads a file (see `LoadMode` below). Bytes that cannot be decoded throw `SoLoudFileLoadFailedException` on every platform.
 - `Future<AudioSource> loadFile(String path, {LoadMode mode = LoadMode.memory, bool autoDispose = false})` — absolute filesystem path. NOT available on Web: it throws `UnimplementedError` there (use `loadMem` instead).
 - `Future<AudioSource> loadUrl(String url, {LoadMode mode = LoadMode.memory, http.Client? httpClient, bool autoDispose = false})` — downloads the file, then loads it (temp file on native, `loadMem` on Web). Non-`200` status throws `SoLoudNetworkStatusCodeException`. Pass your own `http.Client` when loading many URLs at startup — otherwise a new client is created per call. On Web the request is subject to normal CORS rules.
 - `Future<AudioSource> joinTwoSources(String path, Uint8List bufferLeft, Uint8List bufferRight, {bool autoDispose = false})` — builds one stereo `AudioSource` from two buffers (bytes of supported audio files). Non-mono input is converted to mono on the native side; both sides are resampled to the engine sample rate; if lengths differ, the shorter side is padded with silence to match the longer. Always loads fully into RAM (`LoadMode.memory`), no `mode` parameter.
@@ -49,9 +49,13 @@ enum LoadMode {
 }
 ```
 
-Use `memory` (the default) for sound effects and anything you seek. Use `disk` for large background music — but note that with `disk` mode, seeking lags with MP3s.
+Use `memory` (the default) for sound effects and short sounds. Use `disk` for long tracks such as background music or the songs of a music player: seeking is quick in every format that `disk` streams, MP3 included.
 
-`disk` and the OS-decoded formats: M4A/MP4 files stream from disk on Android, iOS and macOS (sample-accurate seek, gapless loops). Raw AAC, AC-3 and E-AC-3 files, and M4A/MP4 on Windows and Linux, cannot be streamed from disk: they are fully decoded into memory when loaded, exactly like `memory`. On Web `mode` is ignored.
+`disk` from a file on native platforms (`loadFile`, and `loadAsset`/`loadUrl` through their temporary file): each playing voice reads its file ahead on a thread of its own, so a slow read from storage, as on a phone while the app is in the background, does not stall the mix. Each playing voice holds about 8 s of its file (256 KB to 1 MB), and each source about 2 s of its start (64 to 512 KB), so a loop or a seek back to the start reads nothing from the file.
+
+`disk` and the OS-decoded formats: M4A/MP4 files stream from disk on Android, iOS and macOS (sample-accurate seek, gapless loops). Raw AAC, AC-3 and E-AC-3 files, and M4A/MP4 on Windows and Linux, cannot be streamed from disk: they are fully decoded into memory when loaded, exactly like `memory`.
+
+`disk` on Web: there is no disk, so the compressed bytes stay in memory and each voice decodes them while it plays. The load is quick and the memory is that of the file, not of the decoded samples (1 MB instead of about 30 MB for a 90 s stereo Ogg). The decoding runs in the audio callback, which is the main thread unless the page is cross-origin isolated, so keep it for music and long ambience. M4A/MP4 and AAC are decoded by the browser when loaded, exactly like `memory`.
 
 Supported formats:
 - **Core formats**: MP3, WAV, OGG (Vorbis/Opus/FLAC), FLAC.
@@ -66,12 +70,13 @@ Supported formats:
 
 - `await SoLoud.instance.disposeSource(source)` — stops all handles of the source and reclaims memory. Never `play()` a disposed source.
 - `await SoLoud.instance.disposeAllSources()` — disposes everything loaded (not needed at engine shutdown).
+- Both cut the voices that are playing, which can click. `fadeOut` (off by default, 10 to 20 ms are enough) fades them to silence first, and the future completes after the dispose: `await SoLoud.instance.disposeSource(source, fadeOut: const Duration(milliseconds: 20))`. During the fade the source is still loaded but `play()` already throws as for a disposed one (with `disposeAllSources`, every source).
 - `SoLoud.instance.isValidAudioSource(source)` — true while the source is loaded.
 - `source.autoDispose` (settable property or loader parameter) — when true, the source is disposed automatically once all its handles finish. Ideal for one-shot SFX; don't use for sources you replay.
 - `source.soundPath` — the parameter (file path, asset key, URL, or buffer identifier) used to load this audio source (`''` for waveforms/speech).
 - `source.tempFilePath` — the path to the temporary file created on disk when loading an asset or URL on native platforms (`''` if none was created).
 - `source.handles` — unmodifiable set of `SoundHandle`s of currently playing instances.
-- `source.soundEvents` — broadcast stream of `({SoundEventType event, AudioSource sound, SoundHandle handle})` records. `SoundEventType` has only `handleIsNoMoreValid` (a handle finished or was stopped) and `soundDisposed`.
+- `source.soundEvents` — broadcast stream of `({SoundEventType event, AudioSource sound, SoundHandle handle, Duration position})` records. `SoundEventType` has only `handleIsNoMoreValid` (a handle finished or was stopped; `position` is where, since 5.5.3) and `soundDisposed` (no valid `handle`, `position` zero).
 - `source.allInstancesFinished` — stream that fires each time the count of playing instances drops to zero; the safe-dispose signal:
 
 ```dart
@@ -108,8 +113,8 @@ try {
 } on SoLoudFileLoadFailedException {
   // unreadable, undecodable or unsupported data
 } on SoLoudAudioFormatNotSupportedCppException {
-  // no decoder on this platform: AAC/M4A/AC-3 on Linux without FFmpeg,
-  // AC-3/E-AC-3 on Web
+  // no decoder on this platform: AAC/M4A/AC-3 on Linux without FFmpeg or
+  // on a Windows N edition without the Media Feature Pack, AC-3/E-AC-3 on Web
 } on SoLoudTemporaryFolderFailedException {
   // loadAsset/loadUrl: couldn't write the temp copy
 }
@@ -138,7 +143,7 @@ rewrite working code, and do not propose it when the simpler call is enough.
 |---|---|---|
 | `loadAsset`/`loadFile`/`loadUrl` inside a tap, fire or collision callback, or a new `AudioSource` loaded for every shot | Load each sound once at startup or level load (in parallel with `.wait`), keep the `AudioSource`, and call `play()` on it every time | `play()` is synchronous and one source plays any number of overlapping voices; loading reads and decodes the file each time, and loading the same path again makes a second copy in memory (and logs a warning). Costs the memory of the preloaded sounds |
 | `playSource(asset: ...)` for a gunshot, footstep, UI click or any sound that must start on the event | Preload with `loadAsset(..., mode: LoadMode.memory)` and `play()` | `playSource` loads first, so the sound starts after the load time; it is meant for one-off playback where that lag does not matter |
-| Short sound effects loaded with `LoadMode.disk`, or long background music/ambience loaded with the default `LoadMode.memory` | `LoadMode.memory` for SFX, `LoadMode.disk` for long tracks | `memory` keeps decoded PCM in RAM: lowest CPU per voice and instant start, but minutes of music take a lot of RAM. `disk` keeps RAM low at the cost of decoding while playing, and MP3 seeks lag. Ignored on web |
+| Short sound effects loaded with `LoadMode.disk`, or long background music/ambience loaded with the default `LoadMode.memory` | `LoadMode.memory` for SFX, `LoadMode.disk` for long tracks | `memory` keeps decoded PCM in RAM: lowest CPU per voice and instant start, but minutes of music take a lot of RAM. `disk` keeps RAM low at the cost of decoding while playing. Same on web, where `disk` keeps the compressed bytes in memory |
 | `Future.delayed(length)` followed by `disposeSource`, or one-off sounds that are never disposed | `autoDispose: true` on the loader, or `source.allInstancesFinished.first.then(...)` | The source is freed when its last voice really ends (also after a `stop()`), with no timer to keep in sync. Do not use it for sounds you replay |
 | Many sequential `await loadAsset(...)` calls on a loading screen | `await [loadAsset(a), loadAsset(b), ...].wait` | The loads run in parallel; the plugin docs measure it 20 to 40% faster |
 | Two files (intro + loop) stitched with a timer or a completion callback for looping music | One file and `play(source, looping: true, loopingStartAt: introLength)` (**flutter-soloud-playback**) | The engine jumps back to the loop point by itself, so there is no gap or overlap at the seam and only one file to load |
@@ -156,7 +161,6 @@ rewrite working code, and do not propose it when the simpler call is enough.
 - **Playing a disposed source fails.** After `disposeSource`, do not `play()` that `AudioSource` again — check with `isValidAudioSource` if unsure. Same after `autoDispose` has fired.
 - **`autoDispose` + looping never fires.** A looping handle never finishes, so the source is never auto-disposed until every handle is stopped.
 - **Loading the same path again loads a second copy.** The call logs a warning and returns a new, independent `AudioSource` with its own decoded data: twice the memory, and disposing one does not stop or free the other. Load once, reuse.
-- **MP3 + `LoadMode.disk` seek lag.** Documented native-side behavior; use `LoadMode.memory` if you need responsive `seek()`.
 - **`disposeSource` closes the event streams.** After disposal, `source.soundEvents`/`allInstancesFinished` are closed — don't add listeners to a disposed source.
 
 ## More depth

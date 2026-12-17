@@ -64,12 +64,34 @@ namespace SoLoud
 			if (aPause)
 			{
 				mVoice[aVoice]->mFlags |= AudioSourceInstance::PAUSED;
+				// ###### flutter_soloud local patch (virtual voice fade in) ######
+				// What comes next is a resume, with the fade its caller
+				// asks for or none.
+				mVoice[aVoice]->mLeftMix = false;
 				if (!wasPaused)
 					mVoiceInactiveCallbackPending = true;
 			}
 			else
 			{
 				mVoice[aVoice]->mFlags &= ~AudioSourceInstance::PAUSED;
+				// ###### flutter_soloud local patch (declick) ######
+				// A pause with a fade left the declick gain at silence, or
+				// is still fading to it: this resume has no fade, so the
+				// voice is back at full gain at once. A fade in that waits
+				// for the resume (set after a seek, by setPauseWithFade(),
+				// or when the voice ran out of data) is kept, and so is the
+				// fade of a voice that is being stopped.
+				AudioSourceInstance *v = mVoice[aVoice];
+				const bool fadeInWaits = v->mDeclickSamplesLeft > 0 && v->mDeclickTarget == 1.0f;
+				if (v->goesToPause() ||
+					(wasPaused && v->mDeclickAction != AudioSourceInstance::DECLICK_STOP && !fadeInWaits))
+				{
+					v->mDeclickGain = 1.0f;
+					v->mDeclickTarget = 1.0f;
+					v->mDeclickSamplesLeft = 0;
+					v->mDeclickDelaySamples = 0;
+					v->mDeclickAction = AudioSourceInstance::DECLICK_NONE;
+				}
 				// ###### flutter_soloud local patch (retroactive re-mix) ######
 				// Unpausing is not journaled, so a rollback to state recorded
 				// while the voice was paused would pause it again for good.
@@ -127,6 +149,21 @@ namespace SoLoud
 			mVoice[aVoice]->mSetVolume = aVolume;
 			updateVoiceVolume_internal(aVoice);
 		}
+	}
+
+	// ###### flutter_soloud local patch (position of an ended voice) ######
+	time Soloud::endedPosition_internal(const AudioSourceInstance *aVoice) const
+	{
+		time position = aVoice->mStreamPosition;
+		// Nothing left to read: the end of the source is where the last read
+		// ended. Not hasEnded(), which may look at a source being destroyed.
+		if (aVoice->mSourceDrained && aVoice->mBaseSamplerate > 0)
+		{
+			const time end = (time)aVoice->mSourceSamplePosition / (time)aVoice->mBaseSamplerate;
+			if (position > end)
+				position = end;
+		}
+		return position > 0 ? position : 0;
 	}
 
 	void Soloud::stopVoice_internal(unsigned int aVoice)
@@ -209,7 +246,7 @@ namespace SoLoud
 			if (mEndedVoiceCount < VOICE_COUNT)
 			{
 				handle endedHandle = (aVoice + 1) | (playIndex << 12);
-				mEndedVoiceQueue[mEndedVoiceCount++] = endedHandle;
+				mEndedVoiceQueue[mEndedVoiceCount++] = {endedHandle, endedPosition_internal(v)};
 			}
 
 			// ###### flutter_soloud local patch (retired voices) ######

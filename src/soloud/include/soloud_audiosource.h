@@ -214,6 +214,18 @@ namespace SoLoud
 		// the output; the mixer auto-stops a voice only once this is also
 		// set, so the rest of that block is still played.
 		bool mSourceDrained;
+		// ###### flutter_soloud local patch (filter tail) ######
+		// Frames of silence the voice's filters have been given since the
+		// last audio of the source: once they are more than the filters hold,
+		// these have given all of it. See Soloud::endVoice_internal().
+		unsigned int mSilentFrames;
+		// Whether the voice has filters, and the frames they hold together
+		// (FilterInstance::heldFrames()).
+		bool hasFilters(time &aHeldFrames) const;
+		// ###### flutter_soloud local patch (per-bus visualization) ######
+		// Set by BusInstance, so the mixer can hand a bus voice's filtered
+		// blocks to the bus's audio tap without a virtual call per voice.
+		bool mIsBus;
 		// Number of samples to delay streaming
 		unsigned int mDelaySamples;
 		// Samples this voice may still produce before being stopped by a
@@ -230,6 +242,139 @@ namespace SoLoud
 		// plays it once more. Not part of a checkpoint, as the stop it
 		// describes is not.
 		time mStopEngineTime;
+		// ###### flutter_soloud local patch (stop fade) ######
+		// Output samples over which the voice fades to silence before the
+		// stop mStopSamplesLeft counts down to: the fade ends with the last
+		// sample the voice produces. 0: none, the stop cuts the sound.
+		//
+		// The gain is not stored. The mixer derives it from the samples
+		// left before the stop (see applyStopFade()), so the fade ends on
+		// the stop whatever the size of the mix buffer, it waits with the
+		// countdown while the voice is paused, and a rollback of the
+		// render-ahead ring, which puts the countdown back, mixes the same
+		// fade again. Like the declick gain it is neither the volume of the
+		// voice nor part of mOverallVolume.
+		//
+		// It belongs to the stop it was set with: whatever else sets
+		// mStopSamplesLeft clears it. Not part of a checkpoint, as that
+		// countdown is not when it is set after the capture.
+		unsigned int mStopFadeSamples;
+		// ###### flutter_soloud local patch (declick) ######
+		// A gain of its own, apart from the volume, to fade a voice out
+		// before the mixer stops or pauses it, or around a seek, and to
+		// fade it back in: the volume the user set, its faders and its
+		// oscillators are not touched, so a volume change during the fade
+		// neither cancels it nor is lost. The gain is not part of
+		// mOverallVolume either, which ranks the voices when more play than
+		// the active voice limit: a voice that fades out keeps its place in
+		// the mix until its fade is over.
+		//
+		// The mixer applies it to the voice's samples before panning, and
+		// moves it by the output samples the voice is mixed for, so a ramp
+		// lasts exactly its length whatever the size of the mix buffer, and
+		// it waits while the voice is not mixed (paused, also to buffer).
+		enum DECLICK_ACTION
+		{
+			// Nothing follows the ramp.
+			DECLICK_NONE = 0,
+			// The voice is stopped once the ramp is over, or as soon as it
+			// is no longer mixed (it cannot be heard then).
+			DECLICK_STOP = 1,
+			// The voice is paused once the ramp is over, or as soon as it
+			// is no longer mixed. Its gain stays at the end of the ramp.
+			DECLICK_PAUSE = 2,
+			// The voice plays on in silence once the ramp is over, for the
+			// caller to move it (a seek) and fade it back in. A caller that
+			// never comes back must not leave it silent for good: after
+			// DECLICK_HOLD_TIME the gain goes back to 1 by itself, over
+			// DECLICK_RELEASE_TIME.
+			DECLICK_HOLD = 3,
+			// ###### flutter_soloud local patch (starved voice) ######
+			// The source has run out of the data it waits for. The voice
+			// plays what its filters still hold (mDeclickDelaySamples) with
+			// its position at the end of the source's audio, reading nothing
+			// more, then fades and is paused, as with DECLICK_PAUSE. See
+			// Soloud::pauseStarvedVoice_internal().
+			DECLICK_STARVED = 4,
+			// fork: A silent ticking member follows its audible group peer.
+			DECLICK_GROUP_PAUSE = 5
+		};
+		// Seconds a voice waits in silence after a DECLICK_HOLD ramp, and
+		// seconds its gain then takes to go back to 1.
+		static constexpr double DECLICK_HOLD_TIME = 1.0;
+		static constexpr double DECLICK_RELEASE_TIME = 0.02;
+		// The gain now. 1 does nothing.
+		float mDeclickGain;
+		// Where the ramp ends.
+		float mDeclickTarget;
+		// Output samples the ramp still lasts. 0: no ramp is running.
+		unsigned int mDeclickSamplesLeft;
+		// Output samples before the ramp starts (a ramp put back by a
+		// rollback of the render-ahead ring starts at its original time,
+		// and the way back from a hold waits DECLICK_HOLD_TIME).
+		unsigned int mDeclickDelaySamples;
+		// What follows the ramp (DECLICK_ACTION).
+		int mDeclickAction;
+		// True while the voice plays on to a pause: it is paused already for
+		// whoever asks.
+		bool goesToPause() const
+		{
+			return mDeclickAction == DECLICK_PAUSE || mDeclickAction == DECLICK_STARVED ||
+				mDeclickAction == DECLICK_GROUP_PAUSE; // fork: group pause completion
+		}
+		// Output samples before a fade that a seek waits for is over (see
+		// Soloud::getFadeOutTimeLeft()), 0 with none. At least one while the
+		// mixer has not seen the end of the fade yet. A starved voice that
+		// still plays what its filters hold is not fading.
+		time fadeOutSamplesLeft() const
+		{
+			if (mDeclickAction != DECLICK_HOLD && mDeclickAction != DECLICK_PAUSE &&
+				mDeclickAction != DECLICK_GROUP_PAUSE && // fork: muted group member
+				(mDeclickAction != DECLICK_STARVED || mDeclickDelaySamples != 0))
+				return 0;
+			const time samples = (time)mDeclickDelaySamples + (time)mDeclickSamplesLeft;
+			return samples < 1 ? 1 : samples;
+		}
+		// ###### flutter_soloud local patch (virtual voice fade in) ######
+		// Set when the voice loses its place in the mix to the active voice
+		// limit while it plays: it is cut there, and stays where it is.
+		// When it gets a place again it fades in over VIRTUAL_FADE_TIME,
+		// with the declick gain, instead of starting at full level. A voice
+		// that never had a place does not fade in (it is the start of the
+		// sound), nor does one that was paused meanwhile.
+		bool mLeftMix;
+		static constexpr double VIRTUAL_FADE_TIME = 0.01;
+		// ###### flutter_soloud local patch (gap fade) ######
+		// A source whose data can run out before its end (a stream) sets
+		// mFadesGaps when its instance is made. A read that then comes up
+		// short while the source has not ended leaves silence in the
+		// output, which cuts the sound: a click. The last frames of such a
+		// read fade to silence (GAP_FADE_TIME of them, or the ones the read
+		// has), and the first frames that follow the gap fade in. See
+		// Soloud::readSourceSamples_internal(), which applies it, at the
+		// rate of the source. The frames of a read that comes whole are
+		// never changed: nothing tells that they are the last ones.
+		bool mFadesGaps;
+		static constexpr double GAP_FADE_TIME = 0.005;
+		// The voice has given audio: what follows a gap fades in, the first
+		// data of a voice that started with none does not (it is the start
+		// of the sound).
+		bool mGapHadAudio;
+		// The fade in after a gap: its frames, and those still to do (0:
+		// none is running).
+		unsigned int mGapFadeInFrames;
+		unsigned int mGapFadeInLeft;
+		// Set by getAudio() when the frames it reports are silence it gave
+		// in place of audio that is not there yet (a source that must not
+		// come up short then): the read counts as a gap. Cleared when read.
+		bool mGapSilence;
+		// ###### flutter_soloud local patch (looping streams wait) ######
+		// Set by a source that asks for its data and waits for it: a read
+		// that comes up short before the source has ended is a gap, not its
+		// end. A looping voice then waits for the data where it is, instead
+		// of wrapping to its loop point. See
+		// Soloud::readSourceSamples_internal().
+		bool mWaitsForData;
 		// When looping, start playing from this time
 		time mLoopPoint;
 		// When looping, wrap before this time. Zero uses the natural source end.
@@ -249,6 +394,26 @@ namespace SoLoud
 		long long mLoopGapFramesRead;
 		// Number of source frames decoded since the last seek.
 		uint64_t mSourceSamplePosition;
+		// ###### flutter_soloud local patch (loop fade) ######
+		// How long the voice fades out before the end of a loop region and
+		// in after it wraps to the loop point, see Soloud::setLoopFadeTime.
+		// Zero keeps the wrap sample-exact.
+		time mLoopFadeTime;
+		// ###### flutter_soloud local patch (loop fade) ######
+		// The fade out that runs: the source frame it ends before and its
+		// length in frames, zero for none. It is kept from its first frame
+		// so that it runs to its end with the values it began with, also
+		// when looping is turned off or the region or the fade time changes.
+		uint64_t mLoopFadeOutEnd;
+		uint64_t mLoopFadeOutFrames;
+		// The fade in that runs: the source frame it starts at and its
+		// length in frames, zero for none. It follows a fade out, at the
+		// loop point after a wrap, or at the end of the fade out when the
+		// voice plays on past it. Frames reached in another way do not fade
+		// in (from before the region, after a seek, or after a wrap at the
+		// source's end).
+		uint64_t mLoopFadeInStart;
+		uint64_t mLoopFadeInFrames;
 
 		// Get N samples from the stream to the buffer. Report samples written.
 		virtual unsigned int getAudio(float *aBuffer, unsigned int aSamplesToRead, unsigned int aBufferSize) = 0;

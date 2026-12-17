@@ -192,7 +192,11 @@ namespace SoLoud
 			const long long offset = aVoice->mSrcOffset;
 			long long target;
 			unsigned int nextOffset;
-			if (aVoice->mLeftoverSamples > 0)
+			// A stolen channel still has its old leftover count until the next
+			// mapResampleBuffers_internal(), which discards that count. Predict
+			// the new block, not cached frames whose storage the voice lost.
+			if (aVoice->mLeftoverSamples > 0 &&
+				aVoice->mResampleData[0] != NULL && aVoice->mResampleData[1] != NULL)
 			{
 				// The next output still reads the current block, which holds
 				// the SAMPLE_GRANULARITY frames before the next unread one.

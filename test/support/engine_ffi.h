@@ -27,7 +27,7 @@ enum PlayerErrors initEngine(int deviceID, unsigned int sampleRate, unsigned int
                              unsigned int renderAheadFrames);
 void dispose();
 int isInited();
-void setDartEventCallback(void (*voice_ended)(unsigned int *),
+void setDartEventCallback(void (*voice_ended)(unsigned int, double),
                           void (*file_loaded)(enum PlayerErrors *, char *, unsigned int *, uint64_t *),
                           void (*state_changed)(enum PlayerStateEvents *), int64_t owner_engine_id);
 void setAndroidAAudioAttributes(unsigned int attributes);
@@ -51,6 +51,7 @@ void setAudioDeviceIdleTimeout(int64_t timeoutMs);
 void debugTriggerAudioInterruption(unsigned int began);
 void listPlaybackDevicesBounded(char **devicesName, int **deviceId, int **isDefault, int *n_devices, int capacity);
 void freeListPlaybackDevices(char **devicesName, int **deviceId, int **isDefault, int n_devices);
+unsigned int getPlaybackDeviceSampleRate(int deviceID);
 }
 
 namespace enginetest {
@@ -160,10 +161,7 @@ inline void onStateChanged(enum PlayerStateEvents *e) {
     }
     std::free(e);
 }
-inline void onVoiceEnded(unsigned int *handle) {
-    gState.voiceEnded++;
-    std::free(handle);
-}
+inline void onVoiceEnded(unsigned int, double) { gState.voiceEnded++; }
 inline void onFileLoaded(enum PlayerErrors *e, char *name, unsigned int *hash, uint64_t *ts) {
     std::free(e);
     std::free(name);

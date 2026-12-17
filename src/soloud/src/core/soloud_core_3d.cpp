@@ -411,7 +411,8 @@ namespace SoLoud
 		{
 			aSound.stop();
 		}
-		aSound.mSoloud = this;
+		// ###### flutter_soloud local patch (source engine pointer) ######
+		bindSourceEngine_internal(*this, aSound);
 		SoLoud::AudioSourceInstance *instance = aSound.createInstance();
 
 		lockAudioMutex_internal();
@@ -511,7 +512,8 @@ namespace SoLoud
 		{
 			aSound.stop();
 		}
-		aSound.mSoloud = this;
+		// ###### flutter_soloud local patch (source engine pointer) ######
+		bindSourceEngine_internal(*this, aSound);
 		SoLoud::AudioSourceInstance *instance = aSound.createInstance();
 
 		lockAudioMutex_internal();
@@ -600,7 +602,7 @@ namespace SoLoud
 		return h;
 	}
 
-	handle Soloud::play3dScheduled(time aEngineTime, AudioSource &aSound, float aPosX, float aPosY, float aPosZ, float aVelX, float aVelY, float aVelZ, float aVolume, unsigned int aBus, float aScale, bool aLooping, time aLoopPoint, time aLoopEndPoint, long long aLoopStartOffset, long long aLoopEndOffset, time aRepeatEvery)
+	handle Soloud::play3dScheduled(time aEngineTime, AudioSource &aSound, float aPosX, float aPosY, float aPosZ, float aVelX, float aVelY, float aVelZ, float aVolume, unsigned int aBus, float aScale, bool aLooping, time aLoopPoint, time aLoopEndPoint, long long aLoopStartOffset, long long aLoopEndOffset, time aRepeatEvery, time aFadeIn)
 	{
 		// ###### flutter_soloud local patch (repeating voice) ######
 		if (!checkRepeat_internal(aSound, aRepeatEvery, aScale, aLooping))
@@ -610,7 +612,8 @@ namespace SoLoud
 		{
 			aSound.stop();
 		}
-		aSound.mSoloud = this;
+		// ###### flutter_soloud local patch (source engine pointer) ######
+		bindSourceEngine_internal(*this, aSound);
 		SoLoud::AudioSourceInstance *instance = aSound.createInstance();
 
 		lockAudioMutex_internal();
@@ -698,6 +701,10 @@ namespace SoLoud
 		// retroactiveVoiceStart_internal() expects; the rollback re-applies
 		// the 3d state of every voice. A distance delay moves the event later
 		// by the time the sound takes to travel.
+		// ###### flutter_soloud local patch (fade in) ######
+		// Before the start is placed: the record of the birth takes the ramp.
+		if (mVoice[v])
+			armFadeIn_internal(v, aFadeIn);
 		if (mVoice[v] && mRenderRing.isInited())
 		{
 			time eventTime = aEngineTime;

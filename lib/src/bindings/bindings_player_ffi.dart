@@ -47,7 +47,7 @@ final class _BufferStreamNativeCallbacks {
 
   final ffi.NativeCallable<native.dartOnBufferingCallback_tFunction>?
   onBuffering;
-  final ffi.NativeCallable<ffi.Void Function(NativeAudioMetadata)>? onMetadata;
+  final ffi.NativeCallable<native.dartOnMetadataCallback_tFunction>? onMetadata;
   final ffi.NativeCallable<native.dartOnMoreDataIsNeededCallback_tFunction>?
   onMoreDataIsNeeded;
   final ffi.NativeCallable<native.dartOnAudioDurationCallback_tFunction>?
@@ -142,11 +142,23 @@ class FlutterSoLoudFfi extends FlutterSoLoud with _FlutterSoLoudFfiFork {
     _bufferStreamNativeCallables.clear();
   }
 
-  void _voiceEndedCallback(ffi.Pointer<ffi.UnsignedInt> handle) {
-    voiceEndedEventController.add(handle.value);
-    // Must free a pointer made on cpp. On Windows this must be freed
-    // there and cannot use `calloc.free(...)`
-    nativeFree(handle.cast<ffi.Void>());
+  /// Wraps [onMetadata] for the native side, which passes a pointer to the
+  /// metadata that is freed here once [onMetadata] has read it.
+  void Function(ffi.Pointer<native.AudioMetadataFFI>) _metadataListener(
+    OnMetadataCallbackTFunction onMetadata,
+  ) => (metadata) {
+    try {
+      onMetadata(metadata.cast<NativeAudioMetadata>().ref);
+    } finally {
+      nativeFree(metadata.cast<ffi.Void>());
+    }
+  };
+
+  void _voiceEndedCallback(int handle, double position) {
+    voiceEndedEventController.add((
+      handle: handle,
+      position: position.toDuration(),
+    ));
   }
 
   ///
@@ -707,6 +719,16 @@ class FlutterSoLoudFfi extends FlutterSoLoud with _FlutterSoLoudFfiFork {
     }
   }
 
+  @override
+  Future<int> getPlaybackDeviceSampleRate(int deviceId) {
+    // Off the UI isolate: where the backend opens the device to read its
+    // rate the call blocks, on Android for 60 to 190 ms and for up to 500 ms
+    // with a listed device (Galaxy S22 Ultra). It only reads, so it does not
+    // wait in the queue of the device operations (see [_runDeviceOperation]):
+    // the native side serializes it with them.
+    return Isolate.run(() => native.getPlaybackDeviceSampleRate(deviceId));
+  }
+
   void freeListPlaybackDevices(
     ffi.Pointer<ffi.Pointer<ffi.Char>> devicesName,
     ffi.Pointer<ffi.Pointer<ffi.Int>> deviceId,
@@ -879,9 +901,9 @@ class FlutterSoLoudFfi extends FlutterSoLoud with _FlutterSoLoudFfiFork {
             >.listener(onBuffering),
       onMetadata: onMetadata == null
           ? null
-          : ffi.NativeCallable<ffi.Void Function(NativeAudioMetadata)>.listener(
-              onMetadata,
-            ),
+          : ffi.NativeCallable<
+              native.dartOnMetadataCallback_tFunction
+            >.listener(_metadataListener(onMetadata)),
     );
 
     final ffi.Pointer<ffi.UnsignedInt> hash = calloc(
@@ -896,11 +918,7 @@ class FlutterSoLoudFfi extends FlutterSoLoud with _FlutterSoLoudFfiFork {
       channels,
       format,
       nativeCallbacks.onBuffering?.nativeFunction ?? ffi.nullptr,
-      nativeCallbacks.onMetadata?.nativeFunction
-              .cast<
-                ffi.NativeFunction<native.dartOnMetadataCallback_tFunction>
-              >() ??
-          ffi.nullptr,
+      nativeCallbacks.onMetadata?.nativeFunction ?? ffi.nullptr,
     );
     final soundHash = SoundHash.fromValue(hash.value);
     final ret = (error: PlayerErrors.values[e.value], soundHash: soundHash);
@@ -944,7 +962,7 @@ class FlutterSoLoudFfi extends FlutterSoLoud with _FlutterSoLoudFfiFork {
   PlayerErrors addPullBufferDataStream(
     int hash,
     Uint8List audioChunk, {
-    int offset = 0,
+    int? offset,
   }) {
     final ffi.Pointer<ffi.Uint8> audioChunkPtr = calloc(audioChunk.length);
     audioChunkPtr.asTypedList(audioChunk.length).setAll(0, audioChunk);
@@ -952,7 +970,8 @@ class FlutterSoLoudFfi extends FlutterSoLoud with _FlutterSoLoudFfiFork {
       hash,
       audioChunkPtr.cast<ffi.UnsignedChar>(),
       audioChunk.length,
-      offset,
+      // The bits of -1 are UINT64_MAX, the offset that appends.
+      offset ?? -1,
     );
     calloc.free(audioChunkPtr);
     return PlayerErrors.values[e.value];
@@ -1009,9 +1028,9 @@ class FlutterSoLoudFfi extends FlutterSoLoud with _FlutterSoLoudFfiFork {
             >.listener(onBuffering),
       onMetadata: onMetadata == null
           ? null
-          : ffi.NativeCallable<ffi.Void Function(NativeAudioMetadata)>.listener(
-              onMetadata,
-            ),
+          : ffi.NativeCallable<
+              native.dartOnMetadataCallback_tFunction
+            >.listener(_metadataListener(onMetadata)),
       onMoreDataIsNeeded: onMoreDataIsNeeded == null
           ? null
           : ffi.NativeCallable<
@@ -1036,11 +1055,7 @@ class FlutterSoLoudFfi extends FlutterSoLoud with _FlutterSoLoudFfiFork {
       format,
       audioSizeBytes,
       nativeCallbacks.onBuffering?.nativeFunction ?? ffi.nullptr,
-      nativeCallbacks.onMetadata?.nativeFunction
-              .cast<
-                ffi.NativeFunction<native.dartOnMetadataCallback_tFunction>
-              >() ??
-          ffi.nullptr,
+      nativeCallbacks.onMetadata?.nativeFunction ?? ffi.nullptr,
       nativeCallbacks.onMoreDataIsNeeded?.nativeFunction ?? ffi.nullptr,
       nativeCallbacks.onAudioDuration?.nativeFunction ?? ffi.nullptr,
     );
@@ -1143,8 +1158,17 @@ class FlutterSoLoudFfi extends FlutterSoLoud with _FlutterSoLoudFfiFork {
   }
 
   @override
-  PlayerErrors setPause(SoundHandle handle, int pause) {
-    return PlayerErrors.values[native.setPause(handle.id, pause != 0).value];
+  PlayerErrors setPause(
+    SoundHandle handle,
+    int pause, {
+    Duration fade = Duration.zero,
+  }) {
+    if (fade == Duration.zero) {
+      return PlayerErrors.values[native.setPause(handle.id, pause != 0).value];
+    }
+    return PlayerErrors.values[native
+        .setPauseWithFade(handle.id, pause, fade.toDouble())
+        .value];
   }
 
   @override
@@ -1180,23 +1204,40 @@ class FlutterSoLoudFfi extends FlutterSoLoud with _FlutterSoLoudFfiFork {
     int? loopingStartOffsetAt,
     int? loopingEndOffsetAt,
     double scale = 1,
+    Duration fadeIn = Duration.zero,
   }) {
     final ffi.Pointer<ffi.UnsignedInt> handle = calloc();
     final hash = soundHash.hash;
-    final e = native.play(
-      hash,
-      busId,
-      volume,
-      pan,
-      paused,
-      looping,
-      loopingStartAt.toDouble(),
-      loopingEndAt?.toDouble() ?? 0,
-      loopingStartOffsetAt ?? -1,
-      loopingEndOffsetAt ?? -1,
-      scale,
-      handle,
-    );
+    final e = fadeIn > Duration.zero
+        ? native.playWithFadeIn(
+            hash,
+            busId,
+            volume,
+            pan,
+            paused,
+            looping,
+            loopingStartAt.toDouble(),
+            loopingEndAt?.toDouble() ?? 0,
+            loopingStartOffsetAt ?? -1,
+            loopingEndOffsetAt ?? -1,
+            scale,
+            fadeIn.toDouble(),
+            handle,
+          )
+        : native.play(
+            hash,
+            busId,
+            volume,
+            pan,
+            paused,
+            looping,
+            loopingStartAt.toDouble(),
+            loopingEndAt?.toDouble() ?? 0,
+            loopingStartOffsetAt ?? -1,
+            loopingEndOffsetAt ?? -1,
+            scale,
+            handle,
+          );
     final ret = (
       error: PlayerErrors.values[e.value],
       newHandle: SoundHandle(handle.value),
@@ -1359,8 +1400,20 @@ class FlutterSoLoudFfi extends FlutterSoLoud with _FlutterSoLoudFfiFork {
   }
 
   @override
-  void stopScheduled(SoundHandle handle, Duration atTime) {
-    native.stopScheduled(handle.id, atTime.toDouble());
+  void stopScheduled(
+    SoundHandle handle,
+    Duration atTime, {
+    Duration fadeOut = Duration.zero,
+  }) {
+    if (fadeOut == Duration.zero) {
+      native.stopScheduled(handle.id, atTime.toDouble());
+    } else {
+      native.stopScheduledWithFade(
+        handle.id,
+        atTime.toDouble(),
+        fadeOut.toDouble(),
+      );
+    }
   }
 
   @override
@@ -1381,18 +1434,34 @@ class FlutterSoLoudFfi extends FlutterSoLoud with _FlutterSoLoudFfiFork {
   }
 
   @override
-  PlayerErrors stop(SoundHandle handle) {
-    return PlayerErrors.values[native.stop(handle.id).value];
+  PlayerErrors stop(SoundHandle handle, {Duration fadeOut = Duration.zero}) {
+    if (fadeOut == Duration.zero) {
+      return PlayerErrors.values[native.stop(handle.id).value];
+    }
+    return PlayerErrors.values[native
+        .stopWithFade(handle.id, fadeOut.toDouble())
+        .value];
   }
 
   @override
-  void stopAll() {
-    native.stopAll();
+  void stopAll({Duration fadeOut = Duration.zero}) {
+    if (fadeOut == Duration.zero) {
+      native.stopAll();
+    } else {
+      native.stopAllWithFade(fadeOut.toDouble());
+    }
   }
 
   @override
-  void stopAudioSource(SoundHash soundHash) {
-    native.stopAudioSource(soundHash.hash);
+  void stopAudioSource(
+    SoundHash soundHash, {
+    Duration fadeOut = Duration.zero,
+  }) {
+    if (fadeOut == Duration.zero) {
+      native.stopAudioSource(soundHash.hash);
+    } else {
+      native.stopAudioSourceWithFade(soundHash.hash, fadeOut.toDouble());
+    }
   }
 
   @override
@@ -1439,6 +1508,16 @@ class FlutterSoLoudFfi extends FlutterSoLoud with _FlutterSoLoudFfiFork {
   }
 
   @override
+  Duration getLoopFadeTime(SoundHandle handle) {
+    return native.getLoopFadeTime(handle.id).toDuration();
+  }
+
+  @override
+  void setLoopFadeTime(SoundHandle handle, Duration time) {
+    native.setLoopFadeTime(handle.id, time.toDouble());
+  }
+
+  @override
   PlayerErrors setVisualizationEnabled(
     bool enabled, {
     int windowSize = 256,
@@ -1463,8 +1542,8 @@ class FlutterSoLoudFfi extends FlutterSoLoud with _FlutterSoLoudFfiFork {
   }
 
   @override
-  void setFftSmoothing(double smooth) {
-    return native.setFftSmoothing(smooth);
+  void setFftSmoothing(double smooth, double attack) {
+    return native.setFftSmoothing(smooth, attack);
   }
 
   @override
@@ -1480,6 +1559,25 @@ class FlutterSoLoudFfi extends FlutterSoLoud with _FlutterSoLoudFfiFork {
   @override
   int seek(SoundHandle handle, Duration time) {
     return native.seek(handle.id, time.toDouble()).value;
+  }
+
+  @override
+  PlayerErrors seekFadeOut(SoundHandle handle, Duration fade) {
+    return PlayerErrors.values[native
+        .seekFadeOut(handle.id, fade.toDouble())
+        .value];
+  }
+
+  @override
+  Duration getFadeOutTimeLeft(SoundHandle handle) {
+    return native.getFadeOutTimeLeft(handle.id).toDuration();
+  }
+
+  @override
+  PlayerErrors seekFadeIn(SoundHandle handle, Duration fade) {
+    return PlayerErrors.values[native
+        .seekFadeIn(handle.id, fade.toDouble())
+        .value];
   }
 
   @override
@@ -1663,8 +1761,18 @@ class FlutterSoLoudFfi extends FlutterSoLoud with _FlutterSoLoudFfiFork {
   }
 
   @override
-  PlayerErrors scheduleStop(SoundHandle handle, Duration duration) {
-    final e = native.scheduleStop(handle.id, duration.toDouble());
+  PlayerErrors scheduleStop(
+    SoundHandle handle,
+    Duration duration, {
+    Duration fadeOut = Duration.zero,
+  }) {
+    final e = fadeOut == Duration.zero
+        ? native.scheduleStop(handle.id, duration.toDouble())
+        : native.scheduleStopWithFade(
+            handle.id,
+            duration.toDouble(),
+            fadeOut.toDouble(),
+          );
     return PlayerErrors.values[e.value];
   }
 
@@ -1828,11 +1936,79 @@ class FlutterSoLoudFfi extends FlutterSoLoud with _FlutterSoLoudFfiFork {
     FilterType filterType, {
     SoundHash? soundHash,
     int? busId,
+    int index = -1,
+    Duration fade = Duration.zero,
   }) {
-    final e = native.addFilter(
+    final e = fade > Duration.zero
+        ? native.addFilterWithFade(
+            soundHash?.hash ?? 0,
+            busId ?? 0,
+            native.FilterType.fromValue(filterType.index),
+            -1,
+            index,
+            fade.toDouble(),
+          )
+        : native.addFilter(
+            soundHash?.hash ?? 0,
+            busId ?? 0,
+            native.FilterType.fromValue(filterType.index),
+            index,
+          );
+    return PlayerErrors.values[e.value];
+  }
+
+  @override
+  PlayerErrors fadeOutFilter(
+    FilterType filterType,
+    Duration fade, {
+    SoundHash? soundHash,
+    int? busId,
+    int customFilterId = 0,
+  }) {
+    final e = native.fadeOutFilter(
       soundHash?.hash ?? 0,
       busId ?? 0,
       native.FilterType.fromValue(filterType.index),
+      customFilterId,
+      fade.toDouble(),
+    );
+    return PlayerErrors.values[e.value];
+  }
+
+  @override
+  ({PlayerErrors error, int state}) getFilterFadeOutState(
+    FilterType filterType, {
+    SoundHash? soundHash,
+    int? busId,
+    int customFilterId = 0,
+  }) {
+    final ffi.Pointer<ffi.Int> state = calloc();
+    final e = native.getFilterFadeOutState(
+      soundHash?.hash ?? 0,
+      busId ?? 0,
+      native.FilterType.fromValue(filterType.index),
+      customFilterId,
+      state,
+    );
+    final ret = (error: PlayerErrors.values[e.value], state: state.value);
+    calloc.free(state);
+    return ret;
+  }
+
+  @override
+  PlayerErrors moveFilter(
+    FilterType filterType,
+    int index, {
+    SoundHash? soundHash,
+    int? busId,
+    int customFilterId = 0,
+  }) {
+    final e = native.moveFilter(
+      soundHash?.hash ?? 0,
+      busId ?? 0,
+      native.FilterType.fromValue(filterType.index),
+      customFilterId,
+      index,
     );
     return PlayerErrors.values[e.value];
   }
@@ -1911,27 +2087,49 @@ class FlutterSoLoudFfi extends FlutterSoLoud with _FlutterSoLoudFfiFork {
     int? loopingStartOffsetAt,
     int? loopingEndOffsetAt,
     double scale = 1,
+    Duration fadeIn = Duration.zero,
   }) {
     final ffi.Pointer<ffi.UnsignedInt> handle = calloc();
-    final e = native.play3dWithLoopPoints(
-      soundHash.hash,
-      busId,
-      posX,
-      posY,
-      posZ,
-      velX,
-      velY,
-      velZ,
-      volume,
-      paused,
-      looping,
-      loopingStartAt.toDouble(),
-      loopingEndAt?.toDouble() ?? 0,
-      loopingStartOffsetAt ?? -1,
-      loopingEndOffsetAt ?? -1,
-      scale,
-      handle,
-    );
+    final e = fadeIn > Duration.zero
+        ? native.play3dWithFadeIn(
+            soundHash.hash,
+            busId,
+            posX,
+            posY,
+            posZ,
+            velX,
+            velY,
+            velZ,
+            volume,
+            paused,
+            looping,
+            loopingStartAt.toDouble(),
+            loopingEndAt?.toDouble() ?? 0,
+            loopingStartOffsetAt ?? -1,
+            loopingEndOffsetAt ?? -1,
+            scale,
+            fadeIn.toDouble(),
+            handle,
+          )
+        : native.play3dWithLoopPoints(
+            soundHash.hash,
+            busId,
+            posX,
+            posY,
+            posZ,
+            velX,
+            velY,
+            velZ,
+            volume,
+            paused,
+            looping,
+            loopingStartAt.toDouble(),
+            loopingEndAt?.toDouble() ?? 0,
+            loopingStartOffsetAt ?? -1,
+            loopingEndOffsetAt ?? -1,
+            scale,
+            handle,
+          );
     final ret = (
       error: PlayerErrors.values[e.value],
       newHandle: SoundHandle(handle.value),
@@ -2428,6 +2626,16 @@ class FlutterSoLoudFfi extends FlutterSoLoud with _FlutterSoLoudFfiFork {
     return native.busGetVisualizationEnabled(busId) == 1;
   }
 
+  @override
+  void busSetFftSmoothing(int busId, double smooth, double attack) {
+    native.busSetFftSmoothing(busId, smooth, attack);
+  }
+
+  @override
+  void busResetFftSmoothing(int busId) {
+    native.busResetFftSmoothing(busId);
+  }
+
   /// Get the approximate output volume for a specific channel of this bus:
   /// the peak of the channel over the latest window analyzed by the bus
   /// visualization, which must be enabled.
@@ -2771,12 +2979,24 @@ class FlutterSoLoudFfi extends FlutterSoLoud with _FlutterSoLoudFfiFork {
     int customFilterId, {
     SoundHash? soundHash,
     int? busId,
+    int index = -1,
+    Duration fade = Duration.zero,
   }) {
-    final e = native.addCustomFilter(
-      soundHash?.hash ?? 0,
-      busId ?? 0,
-      customFilterId,
-    );
+    final e = fade > Duration.zero
+        ? native.addFilterWithFade(
+            soundHash?.hash ?? 0,
+            busId ?? 0,
+            native.FilterType.fromValue(FilterType.customFilter.index),
+            customFilterId,
+            index,
+            fade.toDouble(),
+          )
+        : native.addCustomFilter(
+            soundHash?.hash ?? 0,
+            busId ?? 0,
+            customFilterId,
+            index,
+          );
     return PlayerErrors.values[e.value];
   }
 

@@ -1,20 +1,20 @@
 // The narrow part of src/bindings.cpp's engine state that the fork's entry
 // points (src/fork/fork_bindings.cpp) may use. Defined at the end of
 // bindings.cpp, which owns `player`, `init_deinit_mutex` and
-// `player_lifetime_mutex`; nothing here hands out the engine for keeps.
+// the Player pin counters; nothing here hands out the engine for keeps.
 //
-// Each helper reproduces exactly what the export used to do inline in
-// bindings.cpp, so moving an export does not change its admission or
-// lifetime behaviour. Lock ordering is bindings.cpp's:
-// `init_deinit_mutex -> loadMutex -> player_lifetime_mutex -> sounds_mutex
-// -> audio mutex`.
+// Helpers follow bindings.cpp's admission and lifetime rules. Lock ordering
+// is bindings.cpp's:
+// `init_deinit_mutex -> loadMutex -> sounds_mutex -> audio mutex`. The pin
+// counter mutex is a leaf; teardown drains pins before destroying the Player.
 #pragma once
 
 #ifndef FORK_BINDINGS_INTERNAL_H
 #define FORK_BINDINGS_INTERNAL_H
 
+#include "../enums.h"
+
 #include <mutex>
-#include <shared_mutex>
 
 class Player;
 
@@ -43,23 +43,24 @@ namespace soloud_fork
     std::unique_lock<std::mutex> mLock;
   };
 
-  /// An unconditional shared hold on player_lifetime_mutex, for the plugin
-  /// audio barrier. Unlike bindings.cpp's PlayerLease it never gives up while
-  /// a teardown is pending: it either runs before the teardown or waits for it.
-  class PlayerLifetimeSharedLock
-  {
-  public:
-    PlayerLifetimeSharedLock();
+  /// Runs the plugin audio barrier under a counted operation PlayerPin. It
+  /// waits for teardown instead of giving up, then pins the installed Player
+  /// (possibly null). The callback must not wait for teardown or shut plugins
+  /// down: both can need this pin to be released.
+  void withPlayerLifetimePin(void (*barrier)(Player *));
 
-  private:
-    std::shared_lock<std::shared_mutex> mLock;
-  };
+  /// Runs [operation] on the initialized Player under a counted operation
+  /// PlayerPin, as the upstream exports do, so a teardown waits for it. Returns
+  /// backendNotInited without calling it when there is no such Player or a
+  /// teardown has begun. No C++ exception leaves it.
+  PlayerErrors withPlayerOperation(PlayerErrors (*operation)(Player &, void *),
+                                   void *context) noexcept;
 
-  /// Called by dispose while it holds player_lifetime_mutex exclusively, after
+  /// Called by dispose while it excludes Player pins, after
   /// Player::dispose() and before the Player is destroyed.
   void onDisposeUnderLifetimeLock();
 
-  /// Called by dispose after it releases player_lifetime_mutex and has shut the
+  /// Called by dispose after it accepts Player pins again and has shut the
   /// VST3 host down.
   void onDisposePluginShutdown();
 } // namespace soloud_fork

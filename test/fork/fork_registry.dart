@@ -17,6 +17,9 @@ forkBeforeInitCalls = {
   // Native input capture.
   'startCapture': (s, _, _) => s.startCapture('capture.wav'),
   'startCaptureAndPlay': (s, a, _) => s.startCaptureAndPlay('capture.wav', a),
+  // Atomic voice-group handoff.
+  'handoffVoiceGroups': (s, _, h) =>
+      s.handoffVoiceGroups(outgoing: [h], incoming: [h], fade: Duration.zero),
   // Playback anchors.
   'getPlaybackAnchors': (s, _, h) => s.getPlaybackAnchors([h]),
   'seekPrecise': (s, _, h) => s.seekPrecise(h, 1),

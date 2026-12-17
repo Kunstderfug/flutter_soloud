@@ -1,4 +1,5 @@
 ##### Unreleased (30 Nov 2026)
+- feat (fork, 14 Dec 2026): `handoffVoiceGroups(outgoing:, incoming:, fade:)` fades up to 64 playing voices to a pause and starts up to 64 prepared, paused ones with a fade in of the same length, in one step under one engine lock hold. With separate `setPause` calls the mixer could run in between and play both sides at full level for a block. When the method returns the handoff is made; when it throws, no voice has changed. The two sides line up in the output when they play through the same active buses. An outgoing voice that is already paused counts and stays paused. With `renderAheadFrames` on, the change is heard after the audio already rendered, also with `Duration.zero`.
 - feat (fork, 12 Dec 2026): `loadDetachedEffect` on `Vst3Host` and `ClapHost` loads an effect without a filter slot. `attachTo(slot)` binds it to a global or bus slot later, so one loaded plugin can move to a new bus without loading again; `callbackAddress` and `userDataAddress` let an offline render call it outside the engine. `reset({offline})` clears its tails and delay lines and tells it whether it is rendering offline. Desktop only.
 - fix (fork, 12 Dec 2026): VST3 `saveState()` includes knob changes made while no audio was running. They stayed queued until the next audio block, so the saved state missed them.
 - feat (fork, 12 Dec 2026): `setLoopGap(handle, gap)` plays 0 to 5 s of silence between the end of a loop and its return to the loop start, for a voice or a voice group, exact to the source frame. Pausing holds the silence; a seek or turning looping off drops it. Playback anchors are inexact in the silence. The default, no gap, loops as before. On the web it does nothing.
@@ -13,11 +14,118 @@
 - feat: `seekPrecise(handle, seconds)` seeks to a time given in seconds as a double, so a seek can land on an exact source frame (a `Duration` is only microsecond-precise). On the web it falls back to `seek`, which has float precision.
 
 ###### Behaviour changes
+- A faded voice-group pause keeps muted members that are still advancing aligned with the audible members. Repeated pauses no longer leave their audio behind when unmuted; a single silent voice and an entirely silent group still pause immediately.
 - Repeating voices report an inexact playback anchor because their overlapping passes have no single source cursor. Seeking them preserves the target source-frame counter.
 - A looping in-memory sound whose loop start is not a whole frame now restarts on the exact loop-start frame. It could start one frame off.
 - After a seek, the position of an in-memory sound follows the frame the source really reads next.
 - `scheduleVoiceGroupStartAt`: each member now gets its own delay, and a member playing on a bus is heard at the deadline. Its delay used to be counted from the main output, so it could start up to one bus block late. If the deadline comes before the bus's next block is heard, that member starts with that block instead, as early as the bus allows, and the resampler can hold back its first source frame by a few frames. With the render-ahead ring on, or when the bus does not step one frame per output, the delay is counted as before.
 - `seek` of a source that throws (for example out of memory) returns an error instead of leaving the engine locked.
+
+## 5.6.0 (14 Dec 2026)
+
+### Added
+- **Stop without a click**: `stop(handle, fadeOut: ...)` fades the sound to silence before stopping it, so a sound stopped while it plays no longer clicks. 10 to 20 ms are enough. Off by default; the future completes when the fade has ended #643
+- **Seek without a click**: `seek(handle, time, fade: ...)` fades the sound to silence, moves it and fades it back in. Seeking again during the fade, as a slider does while it is dragged, moves the sound once, to the last position #643
+- **Pause without a click**: `setPause(handle, pause, fade: ...)` and `pauseSwitch(handle, fade: ...)` fade the sound out before pausing it, and fade it in when it resumes #643
+- **Stop or dispose many sounds without a click**: `stopAll`, `stopAudioSource`, `disposeSource`, `disposeAllSources` and `Bus.dispose` take the same `fadeOut`: the sounds fade to silence first. The disposes complete when the fade has ended #643
+- **Scheduled stops without a click**: `stopScheduled`, `scheduleStop` and the `duration` of `playScheduled` and `play3dScheduled` take a `fadeOut`: the sound fades to silence before the stop, and the fade ends exactly at the stop. A note with a `duration` gets a release with `fadeOut: const Duration(milliseconds: 20)` #643
+- **Start without a click**: `play(sound, fadeIn: ...)` and `play3d(..., fadeIn: ...)`, also on a bus, fade the sound in from silence. Useful when a sound does not start from silence: a loop region that starts in the middle, a sound moved with `seek` before it is resumed. The volume of the sound is not touched #643
+- **Filters without a click**: `activate(fade: ...)` and `deactivate(fade: ...)` fade a filter in and out instead of switching it at once. `deactivate` removes the filter when the fade has ended, and `activate` during the fade keeps it. Every filter has it, custom ones included, and the `wet` parameter is not touched #643
+- **`fadeVolume`**: `fadeVolume(handle, to, time, thenStop: true)` stops the sound when the fade ends, as `fadeScheduled` does: a fade-out no longer needs a separate `scheduleStop`.
+- **Sample rate of the output device**: `await getPlaybackDeviceSampleRate()` gives the rate the output device works at, also before `init`. Initialize the engine at that rate, as in `init(sampleRate: rate == 48000 ? 48000 : 44100)`, and its output is not converted. `null` where the system does not tell: Linux with ALSA, Android 10 and older
+- **`audioDeviceNotifications`**: a stream of every notification of the output device: started, stopped, rerouted, an interruption's start and end, unlocked, and an automatic start that failed. `getAudioDeviceState` only gives the latest state, and these notifications reached only the log. Not on the web; on Android only started and stopped are reported reliably.
+- **Where a sound ended**: the events of `AudioSource.soundEvents` have a `position`. When a sound ends or is stopped it is where that happened, so a seek bar can stay there: `getPosition` returns 0 for a handle that has ended. Thanks to @Zekfad #650
+
+### Behaviour changes
+- **`StreamSoundEvent`** has a new `position` field. Code that only reads the events needs no change; code that creates one, or takes it apart with a pattern such as `(:event, :sound, :handle)`, must add `position`. #650
+- **`seek`** now returns a `Future<void>` instead of nothing. Without `fade` nothing else changes: the sound is moved before `seek` returns and the future needs no `await`. Projects that enable the `unawaited_futures` or `discarded_futures` lint get a warning on their `seek` calls: add `await`, or wrap the call in `unawaited(...)`.
+- **`Bus.dispose`** now returns a `Future<void>` instead of nothing, with the same lint warning. Without `fadeOut` nothing else changes: the bus is destroyed before `dispose` returns and the future needs no `await`.
+- **`deactivate`** of a filter now returns a `Future<void>` instead of nothing, with the same lint warning. Without `fade` nothing else changes: the filter is removed before `deactivate` returns and the future needs no `await`.
+- **Pull streams**: `addPullBufferDataStream` drops a chunk whose `offset` is not the one the stream is waiting for, such as a chunk requested before a seek that arrives after it. Before, it played at the new position, so quick seeks could jumble the audio. #650
+- **Pull streams**: the `offset` of `addPullBufferDataStream` is now nullable, and 0 is an offset like any other: the stream asks for it at the start, after a seek to the start and when a looping sound starts again. Leave `offset` out to append a chunk, as `offset: 0` did before. Code that passes back the offset from `onMoreDataIsNeeded` needs no change. A negative `offset` throws an `ArgumentError`. #650
+- **`disposeAllSources`** no longer stops the output device at once: the device stops after the idle timeout (`setAudioDeviceIdleTimeout`, 500 ms by default), as it does when the last sound stops. With a `null` timeout the device keeps running, where before it was stopped and started again.
+- **Web**: a stream's callbacks (`onBuffering`, `onMoreDataIsNeeded`, `onAudioDuration`, `onMetadata` and the visualization data) run right after the call that raised them instead of inside it, as on the other platforms, and in the order they were raised. `addPullBufferDataStream` called from `onMoreDataIsNeeded` adds its data at once and throws on an error, as elsewhere; before, it was added after the callback returned and an error was only logged. A callback queued for an engine that has been deinitialized since, or for a sound disposed since, is dropped. Thanks to @Colton127 #653
+
+### Fixes
+- **Pull streams**: when the data does not arrive in time, the sound now pauses and `onBuffering` reports it, also for short gaps, then the sound resumes once enough data has arrived. Before, the position kept running through the silence, even past the end of the sound, and `onBuffering` was often not called. Thanks to @Zekfad #650
+- **Pull streams**: a seek out of the buffered audio right after a seek to the start now plays from the right position. Before, the stream asked for the wrong data and could stay silent or play noise. #650
+- **Pull streams**: seeks one right after the other in a WAV file, as a slider makes them, no longer play loud noise instead of the audio.
+- **Pull streams**: a seek out of the buffered audio of an Ogg Opus file plays at full level at once. Before, the first 100 ms faded in from silence.
+- **Pull streams**: a seek out of the buffered audio of an ADPCM WAV file now plays from the right position instead of from the start of the file.
+- **Buffer and pull streams**: a stereo IMA ADPCM WAV file no longer plays distorted.
+- **Pull streams**: a seek right after `play`, or before the stream knows its duration, no longer plays the start of the sound first. The sound waits at the new position, which `getPosition` returns at once, until its data arrives. Thanks to @Zekfad #650
+- **Pull streams**: a stream that has ended or was stopped can be played again: it starts over, and asks for its data from the start. Before, a second `play` ended at once after the end, and after a `stop` it went on from where the sound was stopped, with a wrong position. Thanks to @Zekfad #650
+- **Pull streams**: a looping sound no longer goes back to its start when its data is late, or when it is moved with `seek` to a part that is not buffered yet.
+- **Pull streams**: `onAudioDuration` is now called also for an MP3 file without a Xing or Info header fed in chunks larger than about 100 KB. Seeks past the buffered audio did not work in such a file.
+- **Buffer and pull streams**: in debug mode, the first stream set up with `onMetadata` after a start or a hot restart no longer blocks the app for a few seconds. Thanks to @Zekfad #650
+- **iOS**: the app no longer freezes, sometimes for more than 2 seconds, when the audio route changes (headphones or a Bluetooth device connected or disconnected). Thanks to @AndrzejKaczynski #645
+- **Pull and buffer streams**: no more click, sometimes loud, in the right channel when a stream starts playing, or when its data turns out to have more channels than the stream was set up with #646. Thanks to @Zekfad #643
+- **Pull streams**: `setRelativePlaySpeed` now holds; before, the speed went back to normal after a few milliseconds #647. Thanks to @Zekfad #644
+- **Pull streams**: a stream no longer stops before its end when its last data arrives after playback has run out of buffered audio.
+- **Buffer and pull streams**: no more click when a stream runs out of data or pauses to buffer, nor when it goes on: the sound fades out and back in over a few milliseconds. With a filter on the sound, what the filter still holds (120 ms with the pitch shift) is heard before the pause, not after it. A pull stream moved with `seek` to a part that is not buffered yet fades in when its data arrives #643
+- **Pause**: a resumed sound goes on from the exact point where it was paused. Before, up to 12 ms of it could be replaced by silence, with a click #643
+- **`seek`**: the new position is heard at once. Before, up to 12 ms of the old position could still play after the call #643
+- **`seek`** of a sound with a filter: no more piece of the old position after the seek. Before, up to 0.2 s of it was heard with the pitch shift, the parametric EQ, the limiter, the flanger or the bass boost on the sound. The tail of an echo or a reverb still goes on. Thanks to @Zekfad #650
+- **Sounds with a filter**: a sound is now heard to its end. Before, what the filter still held was lost, with a click: the last 120 ms with the pitch shift, up to 200 ms with the limiter. The sound ends that much later. The tail of an echo or a reverb is still not played after the sound, but it fades out instead of being cut.
+- **Active voice limit**: a sound that was left out of the mix, with more sounds playing than the limit (16 by default), fades in when it gets a place again instead of starting with a click.
+- **Scheduled stops**: `scheduleStop`, `stopScheduled`, `fadeScheduled(..., thenStop: true)` and the `duration` of `playScheduled` now end the sound on time also when more sounds play than the active voice limit (16 by default). Before, a sound left out of the mix was not stopped and its handle stayed valid. A sound fading out before its stop was the first to be left out.
+- **`fadeScheduled`** with the render-ahead ring: a fade shorter than 8 ms with `thenStop: true` no longer cuts the sound at once, without fading it, while a pull stream or a waveform is playing.
+- **`stop`**: its future no longer takes 300 ms, with a "stop() takes too much time" error in the log, for a voice group, for the handle of a mixing bus, or when called twice for the same handle.
+- **Sample-rate conversion**: when the output device runs at another rate than the engine (a Mac's built-in output at 44.1 kHz, an iPhone's Bluetooth or AirPlay route), the sound is converted with a windowed sinc instead of linear interpolation. Before, every tone left an image folded back into the audible band, 24 dB under a 10 kHz tone and 11 dB under a 20 kHz one, and the highs were dulled by up to 5 dB. A device at the engine's rate is unchanged.
+- **Getters no longer wait for the mix**: `getVolume`, `getPan`, `getPause`, `getPosition`, `getIsValidVoiceHandle`, `isVoiceGroup` and `getEngineTime` return at once. Before, they waited for the mixer to finish its block, which runs every sound's decoding and, for sounds streamed from disk, its file reads: up to 240 ms when a read was slow. They return the state from before the block being mixed. Not on the web, where they work as before.
+- **Sounds streamed from disk** (`LoadMode.disk`): each playing sound reads its file ahead on a thread of its own, so a slow read, as from a phone's storage while the app is in the background, no longer makes every sound crackle. The start of the file is kept in memory, so a loop or a seek back to it reads nothing. Each playing sound holds about 8 s of its file (256 KB to 1 MB), and each source about 2 s of its start (64 to 512 KB). Sounds loaded in memory are unchanged.
+- **MP3 and FLAC streamed from disk**: a sound no longer reads what follows its audio, such as padding or a tag with a large picture, when it reaches its end. Before, it could read megabytes in one go while mixing, and every sound waited for it.
+- **`disposeSource`** and **`disposeAllSources`** no longer wait, sometimes for seconds, while the output device starts, stops or changes. They are called on the UI thread, so on Android this could end in an ANR.
+- **Crashes**: no more crash (use after free) when a sound is disposed while another thread plays it or calls one of its filters, nor when `deinit` runs while another thread calls into the engine. A play that loses the race to a dispose now finds no sound.
+- **Device idle stop and interruptions**: the mixer no longer stops mixing while an interruption is handled or the device starts or stops, and the end of an interruption no longer waits for the mixer before the device starts again.
+- **`biquadResonantFilter`**: the cutoff (`frequency`) now reaches 20000 Hz, as the native filter allows, instead of stopping at 8000 Hz. A low-pass can glide open until nothing is cut, instead of switching off its `wet` to let the highs back in.
+- **Filters**: a stereo `echoFilter` whose delay is shortened no longer leaks the right channel into the left. `flangerFilter` no longer drops a sample at the peak of its sweep. `freeverbFilter` uses its parameters from the first block, instead of its own wet level until a parameter was set. `lofiFilter` set to a rate above the sound's and then lowered applies the new rate at once. `robotizeFilter` no longer goes wrong after about 12 hours of playing. A sound played while one of its filters fades in or out (`activate(fade:)`, `deactivate(fade:)`) follows the fade; it could stay dry or wet for good. Thanks to @Colton127 #653
+- **FLAC streamed from disk**: a file whose header does not give its length (some encoders write it as 0 while streaming) now plays to its end. Before, nothing played. Thanks to @Colton127 #653
+- **MP3**: a file with zero padding after its audio, whose Xing or Info tag gives its size, plays its last frame, and a sound streamed from disk no longer reads through the padding looking for more frames. Thanks to @Colton127 #653
+- **Buffer streams**: a compressed stream (MP3 and the others) plays to its end after `setDataIsEnded`; it could end while its last data was still being decoded. A delivery that fills the buffer no longer leaves a sound waiting to buffer paused for good.
+- **Pausing streams**: a pause of a buffer or pull stream, or of a voice group holding one, no longer gets undone by the next delivery of data, also when the two happen at the same time. Thanks to @Colton127 #653
+- **Playing right after a stop**: a released buffer stream can be played again right after its voice stops, and at an active voice limit of one a new sound is no longer refused while the stopped one's end is still being reported. Thanks to @Colton127 #653
+- **Active voice limit**: changing it with `setMaxActiveVoiceCount` while sounds play no longer skips a few milliseconds of them, and must-tick voices filling the limit no longer silence the mix. Thanks to @Colton127 #653
+- **Render-ahead ring**: a sound played while another is paused, under a paused bus or beyond the active voice limit, now starts at its time instead of early or late, and keeps its position. Thanks to @Colton127 #653
+- **Out of memory**: a failed allocation while changing the voice limit, adding a filter or creating a voice group returns an error instead of crashing or leaving the engine locked. Thanks to @Colton127 #653
+- **Web**: `disposeAllSources` during a `changeDevice` disposes the sounds before its future completes, and no longer disposes sounds loaded during the change. A `deinit()` from inside a stream's callback no longer hangs or crashes the page. Thanks to @Colton127 #653
+- **Crashes**: no more crash when a voice group is destroyed while another thread adds a voice to it or checks whether it is empty. Thanks to @Colton127 #653
+- **Windows**: `deinit()` and `changeDevice()` no longer uninitialize COM on the thread that calls them. Before, after `init()` and `deinit()` that thread was left without COM, and `changeDevice()` could leave a thread with no COM in the multithreaded apartment. Other code that uses COM on that thread could then fail: when Dart runs on Flutter's platform thread, drag and drop, the clipboard and file dialogs.
+- **Windows and Linux**: after the output device stopped by itself (another app took it in exclusive mode, or it failed), `stopAudioDevice()`, `changeDevice()`, `deinit()` and the idle stop return once the device has really stopped, and `startAudioDevice()` waits for it instead of leaving it stopped. Before, they could return while the device was still stopping, and a native build with assertions enabled aborted in `deinit()`.
+
+## 5.5.2 (7 Dec 2026)
+
+### Added
+- **Looping regions**: `setLoopFadeTime` adds a short fade around the wrap of a loop region, so a region cut at any point no longer clicks. Off by default; `getLoopFadeTime` reads it. Thanks to @Fmarschall #638
+- **Mixing bus visualization**: `Bus.setFftSmoothing(smooth, attack: ...)` gives a bus FFT smoothing of its own, in place of the shared one of `SoLoud.setFftSmoothing`. `Bus.resetFftSmoothing()` goes back to the shared one.
+- **FFT smoothing**: `SoLoud.fftSmoothing` and `fftAttack` read the current factors, and `Bus.fftSmoothing` and `fftAttack` those of a bus (null while it uses the shared ones).
+
+### Fixes
+- **Windows**: the plugin works again on the N editions of Windows 10 and 11 without the Media Feature Pack. Since 5.2.0 it did not load there and nothing played. Now only M4A/MP4, AAC, AC-3 and E-AC-3 fail on those systems, with `SoLoudAudioFormatNotSupportedCppException`. Thanks to @Vahlin #639 #641
+- **Web**: `deinit()` right after `init()` no longer logs `Uncaught (in promise) InvalidStateError: AudioContext is closed.` in the browser console. The error was harmless.
+- **Web**: the engine takes less memory before any sound is loaded. Its memory starts at 16 MB instead of 64 MB and grows as sounds are loaded, and a cross-origin isolated page no longer starts 8 workers that were never used. Thanks to @18thletter #642
+
+## 5.5.1 (5 Dec 2026)
+
+### Added
+- **FFT smoothing**: `setFftSmoothing(smooth, attack: ...)` smooths rising bins with a factor of their own. `smooth` now applies to falling bins, so a visualization can follow a beat at once and sink back slowly.
+
+### Behaviour changes
+- **FFT smoothing**: rising bins are no longer smoothed by default, as `attack` is `0` when left out. Pass `attack` equal to `smooth` for the previous behaviour.
+- **Web**: `LoadMode.disk` is no longer ignored: the sound is decoded while it plays, as on the other platforms. It takes far less memory (about 1 MB instead of 30 MB for a 90 s stereo Ogg) and more CPU, and it cannot repeat with `repeatEvery`. `playSource` uses `disk` by default. M4A/MP4 and AAC are still decoded when loaded. Thanks to @18thletter #633
+
+### Fixes
+- **`LoadMode.disk`**: seeking backwards in a long MP3 no longer stutters or makes every voice drop out until the seek ends. Thanks to @Fmarschall #634
+
+## 5.5.0 (3 Dec 2026)
+
+### Added
+- **Filters**: `activate(index: ...)` puts a filter at a position in the stack of a sound, a bus or the global chain (`0` is first), and `moveTo(index)` moves an active one. Filters process the audio in that order, so for example a limiter can stay last. A moved filter keeps its parameters and its running fades and oscillations.
+- A clearer error message when the native library fails to load #631
+
+### Changed
+- **Mixing bus visualization**: the data of `Bus.setVisualizationEnabled` is now what leaves the bus, after its filters and volume (fades included), before its pan. It used to be what entered the bus.
+- **Mixing bus visualization**: with the render-ahead ring (`init(renderAheadFrames:)`) the bus data is in time with what is heard. It used to run ahead by up to the ring size, and came in bursts with a large ring.
 
 ## 5.4.3 (30 Nov 2026)
 

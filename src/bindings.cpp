@@ -49,7 +49,6 @@
 #include <memory.h>
 #include <memory>
 #include <mutex>
-#include <shared_mutex>
 #include <stdio.h>
 #include <string.h>
 #include <thread>
@@ -150,11 +149,10 @@ namespace
   /// teardown's stop() has run, leaving a live notification thread attached to
   /// a disposed engine.
   ///
-  /// Lock ordering: `init_deinit_mutex -> player_lifetime_mutex ->
-  /// mixer_lifecycle_mutex`. Never the reverse — startMixerCapture() holds a
-  /// PlayerLease across this and never takes init_deinit_mutex, and teardown
-  /// stops the capture before, not while, holding player_lifetime_mutex
-  /// exclusively. The Dart callback gate stays a leaf below it: a start
+  /// Lock ordering: `init_deinit_mutex -> mixer_lifecycle_mutex`. Never the
+  /// reverse — startMixerCapture() holds a PlayerLease across this and never
+  /// takes init_deinit_mutex, and teardown waits out the pins before, not
+  /// while, holding this. The Dart callback gate stays a leaf below it: a start
   /// publishes its listener under the gate while holding this lock, and
   /// nothing takes this lock while holding the gate.
   std::mutex mixer_lifecycle_mutex;
@@ -312,42 +310,182 @@ extern "C"
   // (due to ExitProcess terminating audio threads under loader lock) and crashes on macOS.
   std::unique_ptr<Player> &player = *new std::unique_ptr<Player>(std::make_unique<Player>());
 
-  /// Pins the `player` object for exports that run on any isolate's thread
-  /// (the realtime stream API is fed from background isolates) while another
-  /// isolate may tear the engine down: dispose() runs in `Isolate.run`.
+  /// Pins the global `player` for the length of an export that uses it, so a
+  /// teardown on another thread cannot dispose, destroy or replace that Player
+  /// while the export is still using it. Exports run on any isolate's thread:
+  /// the realtime stream API is fed from background isolates, the device
+  /// operations run on worker isolates, and dispose() runs in `Isolate.run`.
   ///
-  /// Such exports hold it shared for their whole call through PlayerLease.
-  /// Code that destroys, replaces or deinitializes `player` holds it
-  /// exclusively through PlayerLifetimeWriteGuard, so it waits for in-flight
-  /// calls and none can start meanwhile.
+  /// Every export that reaches the Player holds either init_deinit_mutex,
+  /// which teardown holds throughout, or a pin. Only initialization,
+  /// teardown, loads and a few other lifecycle calls take the mutex. Code
+  /// that already runs inside a pinned export (a callback SoLoud makes while
+  /// stopping a voice, for one) may read `player` directly. So may the
+  /// threads the Player owns, the audio thread among them:
+  /// Player::dispose() stops them all before `player` is reset.
   ///
-  /// Lock ordering: `init_deinit_mutex -> loadMutex -> player_lifetime_mutex
-  /// -> sounds_mutex -> audio mutex`. A leased call never takes
-  /// init_deinit_mutex or loadMutex, and the exclusive holder never waits for
-  /// anything a leased call holds.
-  /// fork: nor does it wait for the main thread: the plugin audio barrier
-  /// takes this lock shared on main (a CLAP unload or restart), so plugin
-  /// shutdown in dispose runs after releasing it.
-  std::shared_mutex player_lifetime_mutex;
+  /// A pin is a count, not a lock: taking one never waits, and holding one
+  /// excludes nothing but the teardown, which waits for every pin to be
+  /// released before it disposes, destroys or replaces the Player (see
+  /// PlayerPinExclusion). So the device operations, whose backend call can
+  /// block for tens of seconds (a device rebuild has been seen to take 46 s),
+  /// pin the Player instead of holding init_deinit_mutex, and nothing that
+  /// waits for that mutex -- disposeSound(), which Dart calls synchronously
+  /// on the UI thread, used to take it -- waits for them.
+  ///
+  /// There are two kinds because teardown drains them in two steps:
+  ///   * device pins (startAudioDevice(), stopAudioDevice(), changeDevice())
+  ///     last as long as a backend call. Teardown refuses new ones and waits
+  ///     for the ones in flight first. It is not touching the Player yet, so
+  ///     other pinned calls keep running normally meanwhile.
+  ///   * operation pins, taken by every other export that uses the Player,
+  ///     last as long as the export's own work. Teardown refuses new ones only once the device
+  ///     pins have drained, then waits out the ones in flight.
+  /// A refused pin means teardown already owns the Player: the caller returns
+  /// without touching it, with the result it would get once the engine is
+  /// torn down. One std::shared_mutex cannot drain in two steps, and a
+  /// writer waiting on it blocks new readers on some platforms (libc++), so
+  /// the short calls would queue behind the long ones.
+  ///
+  /// initEngine() needs no exclusion: it never destroys or replaces a Player
+  /// (it installs one only where `player` is null, which no pin can hold), and
+  /// every pinned call checks Player::isInited() itself.
+  ///
+  /// Lock ordering: player_pin_mutex is a leaf, held only to read `player` and
+  /// update the counters below. A pin holder must never take
+  /// init_deinit_mutex or loadMutex -- teardown waits for pins while holding
+  /// both -- nor wait for a teardown to finish. Taking a pin never waits, so a
+  /// pin may be taken with any other lock held.
+  enum class PlayerPinKind
+  {
+    device,
+    operation,
+  };
 
-  /// Raised before player_lifetime_mutex is taken exclusively. New leases see
-  /// it and fail at once instead of queueing on the lock: std::shared_mutex
-  /// may prefer readers (glibc does), so feeders pushing back to back would
-  /// otherwise starve the teardown forever. Only calls that read it before it
-  /// was raised can still delay the writer, and each of them is short.
-  std::atomic<bool> player_teardown_pending{false};
+  static std::mutex player_pin_mutex;
+  static std::condition_variable player_pin_released;
+  // Guarded by player_pin_mutex.
+  static int player_device_pins = 0;
+  static int player_operation_pins = 0;
+  static bool player_device_pins_refused = false;
+  static bool player_operation_pins_refused = false;
 
-  /// RAII shared hold on player_lifetime_mutex. Yields the player only while
-  /// it is initialized and no teardown is pending.
+  class PlayerPin
+  {
+  public:
+    explicit PlayerPin(PlayerPinKind kind) : mKind(kind)
+    {
+      {
+        std::lock_guard<std::mutex> guard(player_pin_mutex);
+        if (refused(kind) || player.get() == nullptr)
+          return;
+        mPlayer = player.get();
+        ++count(kind);
+      }
+      if (kind == PlayerPinKind::operation)
+        SOLOUD_TEST_BARRIER(playerOperationPinned);
+    }
+
+    ~PlayerPin()
+    {
+      if (mPlayer == nullptr)
+        return;
+      bool teardownWaiting;
+      {
+        std::lock_guard<std::mutex> guard(player_pin_mutex);
+        // Only a teardown waits for pins, and only for the kind it is
+        // refusing, so there is no one to wake on most releases.
+        teardownWaiting = --count(mKind) == 0 && refused(mKind);
+      }
+      if (teardownWaiting)
+        player_pin_released.notify_all();
+    }
+
+    /// Waits for a teardown in progress to finish instead of being refused,
+    /// for a caller that must not give up (vst3AudioThreadBarrier()). It must
+    /// hold no pin itself: the teardown waits for that one.
+    struct WaitForTeardown
+    {
+    };
+    PlayerPin(PlayerPinKind kind, WaitForTeardown) : mKind(kind)
+    {
+      std::unique_lock<std::mutex> lock(player_pin_mutex);
+      player_pin_released.wait(lock, [kind]
+                               { return !refused(kind); });
+      if (player.get() == nullptr)
+        return;
+      mPlayer = player.get();
+      ++count(kind);
+    }
+
+    PlayerPin(const PlayerPin &) = delete;
+    PlayerPin &operator=(const PlayerPin &) = delete;
+
+    /// The pinned Player, or nullptr when there is none or teardown refused
+    /// the pin.
+    Player *get() const { return mPlayer; }
+
+  private:
+    static int &count(PlayerPinKind kind)
+    {
+      return kind == PlayerPinKind::device ? player_device_pins
+                                           : player_operation_pins;
+    }
+
+    static bool refused(PlayerPinKind kind)
+    {
+      return kind == PlayerPinKind::device ? player_device_pins_refused
+                                           : player_operation_pins_refused;
+    }
+
+    const PlayerPinKind mKind;
+    Player *mPlayer = nullptr;
+  };
+
+  /// Held by disposeLocked() for as long as it may dispose, destroy or replace
+  /// the Player. Constructing it refuses new device pins and waits out the
+  /// in-flight ones, then does the same for operation pins; destroying it
+  /// accepts pins again, against whichever Player is installed by then.
+  ///
+  /// Only ever constructed with init_deinit_mutex held, so there is never more
+  /// than one.
+  class PlayerPinExclusion
+  {
+  public:
+    PlayerPinExclusion()
+    {
+      std::unique_lock<std::mutex> lock(player_pin_mutex);
+      player_device_pins_refused = true;
+      player_pin_released.wait(lock, []
+                               { return player_device_pins == 0; });
+      player_operation_pins_refused = true;
+      player_pin_released.wait(lock, []
+                               { return player_operation_pins == 0; });
+    }
+
+    ~PlayerPinExclusion()
+    {
+      {
+        std::lock_guard<std::mutex> guard(player_pin_mutex);
+        player_device_pins_refused = false;
+        player_operation_pins_refused = false;
+      }
+      // For the callers that wait for a teardown to finish rather than give
+      // up (vst3AudioThreadBarrier()).
+      player_pin_released.notify_all();
+    }
+
+    PlayerPinExclusion(const PlayerPinExclusion &) = delete;
+    PlayerPinExclusion &operator=(const PlayerPinExclusion &) = delete;
+  };
+
+  /// An operation pin that yields the Player only while it is initialized.
   class PlayerLease
   {
   public:
-    PlayerLease()
+    PlayerLease() : mPin(PlayerPinKind::operation)
     {
-      if (player_teardown_pending.load(std::memory_order_acquire))
-        return;
-      mLock = std::shared_lock<std::shared_mutex>(player_lifetime_mutex);
-      Player *p = player.get();
+      Player *p = mPin.get();
       mPlayer = (p != nullptr && p->isInited()) ? p : nullptr;
     }
     PlayerLease(const PlayerLease &) = delete;
@@ -357,32 +495,11 @@ extern "C"
     Player *operator->() const { return mPlayer; }
 
   private:
-    std::shared_lock<std::shared_mutex> mLock;
+    const PlayerPin mPin;
     Player *mPlayer = nullptr;
   };
 
-  /// RAII exclusive hold on player_lifetime_mutex for code that destroys,
-  /// replaces or deinitializes `player`. Turns new leases away for its whole
-  /// lifetime (see player_teardown_pending).
-  class PlayerLifetimeWriteGuard
-  {
-  public:
-    PlayerLifetimeWriteGuard()
-    {
-      player_teardown_pending.store(true, std::memory_order_release);
-      player_lifetime_mutex.lock();
-    }
-    ~PlayerLifetimeWriteGuard()
-    {
-      player_teardown_pending.store(false, std::memory_order_release);
-      player_lifetime_mutex.unlock();
-    }
-    PlayerLifetimeWriteGuard(const PlayerLifetimeWriteGuard &) = delete;
-    PlayerLifetimeWriteGuard &operator=(const PlayerLifetimeWriteGuard &) =
-        delete;
-  };
-
-  typedef void (*dartVoiceEndedCallback_t)(unsigned int *);
+  typedef void (*dartVoiceEndedCallback_t)(unsigned int handle, double position);
   typedef void (*dartFileLoadedCallback_t)(enum PlayerErrors *, char *completeFileName, unsigned int *, uint64_t *counter);
   typedef void (*dartStateChangedCallback_t)(enum PlayerStateEvents *);
   // dartMixerOutputDataCallback_t and dartVisualizationCallback_t come from enums.h
@@ -469,6 +586,31 @@ extern "C"
           }
         },
         message, value, generation);
+  }
+
+  /// Posts the end of a voice to the web event worker: its [handle] and the
+  /// [position] it ended at. MUST run on the main browser thread, as
+  /// postMessageToEventWorker().
+  static void postVoiceEndedToEventWorker(int handle, double position,
+                                          int generation)
+  {
+    EM_ASM(
+        {
+          if (Module_soloud.wasmWorker)
+          {
+            Module_soloud.wasmWorker.postMessage({
+              message : 'voiceEndedCallback',
+              value : $0,
+              position : $1,
+              generation : $2,
+            });
+          }
+          else
+          {
+            console.error('flutter_soloud: the event worker is not created; dropping message "voiceEndedCallback"');
+          }
+        },
+        handle, position, generation);
   }
 
   /// Posts an event message to the web event worker with an explicit engine
@@ -579,16 +721,19 @@ extern "C"
 
   /// Body of [voiceEndedCallback], factored out so the whole body can run on
   /// the main browser thread with the engine session [generation] captured
-  /// on the thread that produced the event.
-  static void voiceEndedBody(unsigned int *handle, unsigned int generation)
+  /// on the thread that produced the event. It reads `player` unpinned: it
+  /// runs on the audio thread or inside a pinned export (see PlayerPin).
+  static void voiceEndedBody(unsigned int *handle, double position,
+                             unsigned int generation)
   {
+    SOLOUD_TEST_BARRIER(voiceEndedBeforeRemoval);
     if (player != nullptr)
     {
       player->removeHandle(*handle);
     }
 
 #ifdef __EMSCRIPTEN__
-    sendToWorkerGen("voiceEndedCallback", *handle, generation);
+    postVoiceEndedToEventWorker((int)*handle, position, (int)generation);
 #endif
 
     // The `dartVoiceEndedCallback` is not set on Web.
@@ -601,19 +746,33 @@ extern "C"
     auto voiceEndedCb = dartVoiceEndedCallback.load(std::memory_order_acquire);
     if (voiceEndedCb == nullptr)
       return;
-    // [n] pointer must be deleted in Dart.
-    unsigned int *n = (unsigned int *)malloc(sizeof(unsigned int));
-    *n = *handle;
-    voiceEndedCb(n);
+    voiceEndedCb(*handle, position);
   }
 
-#if defined(__EMSCRIPTEN__) && defined(MA_ENABLE_AUDIO_WORKLETS)
+#if (defined(__EMSCRIPTEN__) && defined(MA_ENABLE_AUDIO_WORKLETS)) || defined(SOLOUD_LIFECYCLE_TEST_HOOKS)
   /// Entry point posted from the AudioWorklet rendering thread to the main
   /// browser thread (see voiceEndedCallback).
-  static void voiceEndedForwardToMain(int handle, int generation)
+  static void voiceEndedForwardToMain(int handle, double position,
+                                      int generation)
   {
+    // The handle may already belong to a new Player. Dart's generation
+    // check comes too late to protect removeHandle() in voiceEndedBody.
+    if ((unsigned int)generation != engineGeneration.load(std::memory_order_acquire))
+      return;
     unsigned int h = (unsigned int)handle;
-    voiceEndedBody(&h, (unsigned int)generation);
+    voiceEndedBody(&h, position, (unsigned int)generation);
+  }
+#endif
+
+#ifdef SOLOUD_LIFECYCLE_TEST_HOOKS
+  unsigned int soloudTestEngineGeneration()
+  {
+    return engineGeneration.load(std::memory_order_acquire);
+  }
+
+  void soloudTestForwardVoiceEnd(unsigned int handle, unsigned int generation)
+  {
+    voiceEndedForwardToMain((int)handle, 0, (int)generation);
   }
 #endif
 
@@ -622,7 +781,10 @@ extern "C"
   /// It is called by void `Soloud::stopVoice_internal(unsigned int aVoice)` when
   /// a voice ends and comes from the audio thread (so on the web, from a
   /// different web worker).
-  FFI_PLUGIN_EXPORT void voiceEndedCallback(unsigned int *handle)
+  ///
+  /// [position] is the one the voice ended at, in seconds: getPosition() gives
+  /// 0 for [handle] by now.
+  FFI_PLUGIN_EXPORT void voiceEndedCallback(unsigned int *handle, double position)
   {
     if (handle == nullptr)
       return;
@@ -640,21 +802,52 @@ extern "C"
       const unsigned int h = *handle;
       const unsigned int generation =
           engineGeneration.load(std::memory_order_acquire);
-      emscripten_audio_worklet_post_function_vii(
-          EMSCRIPTEN_AUDIO_MAIN_THREAD, voiceEndedForwardToMain,
-          (int)h, (int)generation);
+      emscripten_audio_worklet_post_function_sig(
+          EMSCRIPTEN_AUDIO_MAIN_THREAD, (void *)voiceEndedForwardToMain,
+          "idi", (int)h, position, (int)generation);
       return;
     }
 #endif
-    voiceEndedBody(handle, engineGeneration.load(std::memory_order_acquire));
+    voiceEndedBody(handle, position,
+                   engineGeneration.load(std::memory_order_acquire));
   }
   
   /// Requests a device-idle evaluation after SoLoud stops or pauses a voice.
   /// SoLoud invokes this only after releasing its audio mutex.
   FFI_PLUGIN_EXPORT void voiceInactiveCallback()
   {
-    if (player != nullptr)
-      player->evaluateAudioDeviceIdle();
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() != nullptr)
+      pin.get()->evaluateAudioDeviceIdle();
+  }
+
+#if defined(__EMSCRIPTEN__) && defined(MA_ENABLE_AUDIO_WORKLETS)
+  /// Entry point posted from the AudioWorklet rendering thread to the main
+  /// browser thread (see voiceInactiveFromMixer).
+  static void voiceInactiveForwardToMain()
+  {
+    voiceInactiveCallback();
+  }
+#endif
+
+  /// SoLoud's voice-inactive callback: the mixer, after a mix in which a
+  /// voice stopped or paused, asks for a device-idle evaluation. It must not
+  /// wait for a lock (see Player::requestAudioDeviceIdleFromMixer()); false
+  /// makes the mixer ask again after its next mix.
+  static bool voiceInactiveFromMixer()
+  {
+#if defined(__EMSCRIPTEN__) && defined(MA_ENABLE_AUDIO_WORKLETS)
+    if (!emscripten_is_main_browser_thread())
+    {
+      // On the AudioWorklet rendering thread the evaluation counts voices,
+      // which takes SoLoud's audio mutex; a contended lock there aborts (see
+      // voiceEndedCallback). Evaluate on the main browser thread instead.
+      emscripten_audio_worklet_post_function_v(EMSCRIPTEN_AUDIO_MAIN_THREAD,
+                                               voiceInactiveForwardToMain);
+      return true;
+    }
+#endif
+    return player == nullptr || player->requestAudioDeviceIdleFromMixer();
   }
 
   /// The callback to monitor when a file is loaded.
@@ -764,9 +957,9 @@ extern "C"
   /// This is hygiene too, and it is *not* what makes those callbacks inert —
   /// retiring the gate generation already did that, everywhere, without
   /// touching a single source. That matters because reaching them takes
-  /// `sounds_mutex`, which addAudioDataStream() holds across decoding, so this
-  /// can block for as long as a decode: it must never run on a thread that
-  /// cannot wait, and in particular never on Android's platform thread.
+  /// `sounds_mutex`, which may be contended during disposal. This must
+  /// never run on a thread that cannot wait, in particular Android's
+  /// platform thread.
   ///
   /// The caller must hold init_deinit_mutex, which owns the `player`
   /// unique_ptr that dispose() resets, and must *not* hold the gate.
@@ -1091,11 +1284,16 @@ extern "C"
     // thread may block on the mutex (ALLOW_BLOCKING_ON_MAIN_THREAD); the
     // worklet side never blocks — it try-locks and emits silence on
     // contention (see soloud_miniaudio_audiomixer).
-    if (player.get() != nullptr && player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    // Refused: a teardown owns the Player and stops the capture itself, once
+    // the pins have drained.
+    if (pin.get() == nullptr)
+      return;
+    if (pin.get()->isInited())
     {
-      player.get()->soloud.lockAudioMutex_internal();
+      pin.get()->soloud.lockAudioMutex_internal();
       MixerOutput::instance().stop();
-      player.get()->soloud.unlockAudioMutex_internal();
+      pin.get()->soloud.unlockAudioMutex_internal();
       return;
     }
 #endif
@@ -1566,8 +1764,11 @@ extern "C"
 
     if (player.get() == nullptr)
     {
-      PlayerLifetimeWriteGuard lifetime;
-      player = std::make_unique<Player>();
+      // Published under player_pin_mutex, which is what PlayerPin reads
+      // `player` under. With `player` null no pin can be holding one.
+      std::unique_ptr<Player> created = std::make_unique<Player>();
+      std::lock_guard<std::mutex> pinGuard(player_pin_mutex);
+      player = std::move(created);
     }
 
     player.get()->setStateChangedCallback(stateChangedCallback);
@@ -1582,7 +1783,7 @@ extern "C"
 
     // Set the callback for when a voice is ended/stopped
     player.get()->setVoiceEndedCallback(voiceEndedCallback);
-    player.get()->setVoiceInactiveCallback(voiceInactiveCallback);
+    player.get()->setVoiceInactiveCallback(voiceInactiveFromMixer);
     Analyzer::setDataCallback(dispatchVisualizationToDart);
 
 #if defined(SOLOUD_LIFECYCLE_TEST_HOOKS)
@@ -1768,25 +1969,35 @@ extern "C"
   /// Stop the audio output device without deinitializing the engine. By default
   /// this is a successful no-op while voices are active. [force] stops the
   /// device even during active playback without mutating any voice.
+  ///
+  /// Pinned with a device PlayerPin rather than init_deinit_mutex, exactly as
+  /// changeDevice() is -- see there for why and for the lock order. A pin
+  /// refused because teardown has begun reports backendNotInited.
   FFI_PLUGIN_EXPORT enum PlayerErrors stopAudioDevice(unsigned int force)
   {
-    std::lock_guard<std::mutex> guard(init_deinit_mutex);
-    if (player.get() == nullptr)
+    const PlayerPin pin(PlayerPinKind::device);
+    if (pin.get() == nullptr)
       return backendNotInited;
 
-    return player.get()->stopAudioDevice(force != 0);
+    SOLOUD_TEST_BARRIER(stopAudioDeviceEntered);
+
+    return pin.get()->stopAudioDevice(force != 0);
   }
 
   /// Restart the audio output device previously stopped by stopAudioDevice(),
   /// so existing voices and loaded sounds keep operating. Idempotent: a no-op
   /// if the device is already started.
+  ///
+  /// Pinned like stopAudioDevice().
   FFI_PLUGIN_EXPORT enum PlayerErrors startAudioDevice()
   {
-    std::lock_guard<std::mutex> guard(init_deinit_mutex);
-    if (player.get() == nullptr)
+    const PlayerPin pin(PlayerPinKind::device);
+    if (pin.get() == nullptr)
       return backendNotInited;
 
-    return player.get()->startAudioDevice();
+    SOLOUD_TEST_BARRIER(startAudioDeviceEntered);
+
+    return pin.get()->startAudioDevice();
   }
 
   /// Get the current state of the audio output device. Returns
@@ -1878,6 +2089,24 @@ extern "C"
                                kLegacyPlaybackDeviceCapacity);
   }
 
+  /// The sample rate, in Hz, the playback device [deviceID] works at now, or
+  /// 0 when the device is not found or the audio backend does not report a
+  /// single rate for it. -1 is the default OS output device. Can be called
+  /// before the engine is initialized.
+  FFI_PLUGIN_EXPORT unsigned int getPlaybackDeviceSampleRate(int deviceID)
+  {
+    // Not routed through the global `player`, for the reasons given in
+    // listPlaybackDevicesBounded().
+    try
+    {
+      return Player::getPlaybackDeviceSampleRate(deviceID);
+    }
+    catch (...)
+    {
+      return 0;
+    }
+  }
+
   /// Change the playback device.
   ///
   /// [deviceID] the device ID. -1 for default OS output device.
@@ -1890,18 +2119,20 @@ extern "C"
     // window is wide on this path because device enumeration deliberately
     // happens before Player::mDeviceLifecycleOperationMutex is taken.
     //
-    // Holding init_deinit_mutex across enumeration and device replacement is
-    // affordable only because Dart runs changeDevice() on a worker isolate, so
-    // the blocking is never on Flutter's UI isolate.
+    // The pin is a device PlayerPin, not init_deinit_mutex. Holding that mutex
+    // across enumeration and device replacement made every other caller of it
+    // wait for the device, among them disposeSound(), which Dart calls on the
+    // UI thread. A pin only holds off teardown, which waits for it; a pin
+    // refused because teardown has begun reports backendNotInited.
     //
-    // Lock order. init_deinit_mutex is strictly outermost -- no Player member
-    // function acquires it -- and below that it is a partial order, not a
-    // chain:
+    // Lock order. The pin is not a lock: it is taken first and held
+    // throughout, and teardown waits for it while holding init_deinit_mutex
+    // and loadMutex, so nothing below may take either. Below it is a partial
+    // order, not a chain:
     //
-    //   init_deinit_mutex
-    //     -> Player::mDeviceLifecycleOperationMutex
-    //          -> Player::mInterruptionMutex -> Player::mPauseMutex
-    //          -> SoLoud::gDeviceOperationMutex        (backend device call)
+    //   Player::mDeviceLifecycleOperationMutex
+    //     -> Player::mInterruptionMutex -> Player::mPauseMutex
+    //     -> SoLoud::gDeviceOperationMutex        (backend device call)
     //
     //   SoLoud::gDeviceOperationMutex
     //     -> Player::mInterruptionMutex -> Player::mPauseMutex
@@ -1909,16 +2140,22 @@ extern "C"
     //           inline from a backend device call)
     //
     // gDeviceOperationMutex and mInterruptionMutex are therefore both reachable
-    // from the operation mutex, but never in opposite orders: no Player mutex
-    // is ever held across a backend device call. mPauseMutex is a leaf --
-    // nothing blocking runs under it.
-    std::lock_guard<std::mutex> guard(init_deinit_mutex);
-    if (player.get() == nullptr)
+    // from the operation mutex, but never in opposite orders: neither
+    // mInterruptionMutex nor mPauseMutex is ever held across a backend device
+    // call. mPauseMutex is a leaf -- nothing blocking runs under it.
+    //
+    // The dispose exports stay off all of this. disposeSound() and
+    // disposeAllSound() take Player::sounds_mutex -> SoLoud's audio mutex,
+    // and post idle work through mInterruptionMutex -> mPauseMutex. None of
+    // those is held across a backend device call, so a disposal never waits
+    // for this one.
+    const PlayerPin pin(PlayerPinKind::device);
+    if (pin.get() == nullptr)
       return backendNotInited;
 
     SOLOUD_TEST_BARRIER(changeDeviceEntered);
 
-    return player.get()->changeDevice(deviceID);
+    return pin.get()->changeDevice(deviceID);
   }
 
   /// Free the list of playback devices.
@@ -1939,6 +2176,15 @@ extern "C"
 
   /// Teardown body. The caller must hold init_deinit_mutex and loadMutex.
   ///
+  /// It first waits out every pinned call (see PlayerPin): the device
+  /// operations in flight, then the other pinned calls. Holding
+  /// init_deinit_mutex does not exclude the device operations, so this wait
+  /// is what keeps a device change from running inside a Player that teardown
+  /// is destroying. While it waits for a device operation, the other pinned
+  /// calls still run against the live Player; once it moves on, they are
+  /// refused and return at once, and Player::dispose() below destroys every
+  /// sound.
+  ///
   /// [ownedClaim] is the claim this teardown is entitled to retire, or nullptr
   /// for an unscoped teardown that retires whatever claim is current. A scoped
   /// caller must not strip a claim that has moved on: doing so would leave the
@@ -1950,59 +2196,66 @@ extern "C"
     // lifecycle lock. Reassert shutdown after acquiring it.
     engine_initialized.store(false, std::memory_order_release);
 
-    // Make every callable inert first, waiting out any invocation currently
-    // executing. The gate is not retained past this point: what follows stops
-    // devices, joins threads and destroys sources.
     {
-      dart_callbacks::Registration registration;
-      registration.retireAll();
-      clearDartCallbackPointersLocked();
-    }
-    stopCaptureThreads();
-    {
-      // The capture's header belongs to this engine session.
-      std::lock_guard<std::mutex> mixerGuard(mixer_lifecycle_mutex);
-      MixerOutput::instance().clearWavHeader();
-    }
+      // Taken before anything is torn down, so teardown still starts only once
+      // the device operation in flight has finished -- the order it had when
+      // that operation held init_deinit_mutex. The Player must
+      // not be pinned again until its replacement is installed.
+      const PlayerPinExclusion pinExclusion;
 
-    // Nothing is left for a FlutterEngine to own. A detach arriving after this
-    // finds no claim and correctly declines to tear anything down; the next
-    // prepareEngineInit() takes a fresh claim.
-    if (ownedClaim == nullptr)
-      releaseEngineLifecycleClaim();
-    else
-      releaseEngineLifecycleClaimIf(*ownedClaim);
+      // Make every callable inert first, waiting out any invocation currently
+      // executing. The gate is not retained past this point: what follows stops
+      // devices, joins threads and destroys sources.
+      {
+        dart_callbacks::Registration registration;
+        registration.retireAll();
+        clearDartCallbackPointersLocked();
+      }
+      stopCaptureThreads();
+      {
+        // The capture's header belongs to this engine session.
+        std::lock_guard<std::mutex> mixerGuard(mixer_lifecycle_mutex);
+        MixerOutput::instance().clearWavHeader();
+      }
 
-    if (player.get() == nullptr)
-      return;
+      // Nothing is left for a FlutterEngine to own. A detach arriving after this
+      // finds no claim and correctly declines to tear anything down; the next
+      // prepareEngineInit() takes a fresh claim.
+      if (ownedClaim == nullptr)
+        releaseEngineLifecycleClaim();
+      else
+        releaseEngineLifecycleClaimIf(*ownedClaim);
 
-    clearPlayerDartCallbackRegistrationsLocked();
-    // Deliberately NOT disposeAllSound(): that is a runtime operation which
-    // honours the configured idle policy, so with an indefinite keep-alive it
-    // ends by queueing a device *start*. Running it here would have teardown
-    // ask the scheduler to start the device microseconds before joining that
-    // same scheduler -- an entirely pointless ma_device_start() that deinit()
-    // then has to wait out, on exactly the backends where starting is slow.
-    // Player::dispose() destroys the sounds itself, as the sole owner of native
-    // sound destruction during teardown.
-    {
-      // Wait out in-flight leased calls (e.g. a feeder isolate pushing into a
-      // realtime stream) and keep new ones out while the engine is
-      // deinitialized and the Player destroyed.
-      PlayerLifetimeWriteGuard lifetime;
-      player.get()->dispose();
+      if (player.get() == nullptr)
+        return;
+
+      clearPlayerDartCallbackRegistrationsLocked();
+      // Deliberately NOT disposeAllSound(): that is a runtime operation which
+      // honours the configured idle policy, so with an indefinite keep-alive it
+      // ends by queueing a device *start*. Running it here would have teardown
+      // ask the scheduler to start the device microseconds before joining that
+      // same scheduler -- an entirely pointless ma_device_start() that deinit()
+      // then has to wait out, on exactly the backends where starting is slow.
+      // Player::dispose() destroys the sounds itself, as the sole owner of native
+      // sound destruction during teardown.
+      {
+        // pinExclusion has waited out the pinned calls (e.g. a feeder isolate
+        // pushing into a realtime stream) and keeps new ones out while the
+        // engine is deinitialized and the Player destroyed.
+        player.get()->dispose();
 #ifdef SOLOUD_ENABLE_VST3
-      SoLoud::Vst3HostManager::instance().setParameterEditCallback(nullptr);
+        SoLoud::Vst3HostManager::instance().setParameterEditCallback(nullptr);
 #endif
-      // fork: CLAP retirement and a test hook (src/fork/fork_bindings.cpp).
-      soloud_fork::onDisposeUnderLifetimeLock();
-      player.reset();
-      player = std::make_unique<Player>();
-    }
-    // fork: plugin shutdown never runs under player_lifetime_mutex. VST3
+        // fork: CLAP retirement and a test hook (src/fork/fork_bindings.cpp).
+        soloud_fork::onDisposeUnderLifetimeLock();
+        player.reset();
+        player = std::make_unique<Player>();
+      }
+    } // fork: accept pins against the replacement before plugin shutdown.
+    // fork: plugin shutdown never runs with Player pins excluded. VST3
     // shutdown can wait for the main thread to close an editor, while the main
-    // thread may be waiting for that lock in a plugin audio barrier (a CLAP
-    // unload, or a restart from the CLAP pump): holding it here would deadlock
+    // thread may be waiting for a pin in a plugin audio barrier (a CLAP
+    // unload, or a restart from the CLAP pump): excluding it here would deadlock
     // both.
     // No barrier is needed: the old device is stopped, and init_deinit_mutex
     // (held) keeps the new Player from initializing, so nothing is mixing.
@@ -2233,9 +2486,10 @@ extern "C"
   /// already in flight.
   FFI_PLUGIN_EXPORT void soloudTestSetEngineStateCallback(unsigned int enable)
   {
-    if (player.get() == nullptr)
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr)
       return;
-    player.get()->setStateChangedCallback(enable != 0 ? stateChangedCallback
+    pin.get()->setStateChangedCallback(enable != 0 ? stateChangedCallback
                                                       : nullptr);
   }
 
@@ -2268,6 +2522,9 @@ extern "C"
   /// so this is what proves the generation gate covers them.
   ///
   /// Returns false when [hash] names no buffer-backed sound.
+  ///
+  /// loadMutex keeps teardown off the Player, but no longer keeps
+  /// disposeSound() off the sound: a test must not dispose [hash] concurrently.
   FFI_PLUGIN_EXPORT bool soloudTestInvokeStreamCallbacks(unsigned int hash)
   {
     std::lock_guard<std::mutex> guard_load(loadMutex);
@@ -2350,6 +2607,15 @@ extern "C"
     return player.get() == nullptr ? 0 : player.get()->getSoundsCount();
   }
 
+  /// How many voices the current Player's handle index maps to a sound.
+  FFI_PLUGIN_EXPORT int soloudTestSoundHandleCount()
+  {
+    std::lock_guard<std::mutex> guard_init(init_deinit_mutex);
+    std::lock_guard<std::mutex> guard_load(loadMutex);
+    return player.get() == nullptr ? 0
+                                   : player.get()->getSoundByHandleCount();
+  }
+
   /// Drive the exact function MixerOutput holds on its notification thread.
   FFI_PLUGIN_EXPORT void soloudTestInvokeMixerOutput()
   {
@@ -2375,6 +2641,86 @@ extern "C"
   {
     std::lock_guard<std::mutex> guard(init_deinit_mutex);
     return (player.get() != nullptr && player.get()->isInited()) ? 1 : 0;
+  }
+
+  /// Which pins teardown is refusing right now (see PlayerPin): bit 0 device
+  /// pins, bit 1 operation pins. Lets a test tell that a teardown has reached
+  /// its drain without sleeping and hoping.
+  FFI_PLUGIN_EXPORT int soloudTestRefusedPlayerPins()
+  {
+    std::lock_guard<std::mutex> guard(player_pin_mutex);
+    return (player_device_pins_refused ? 1 : 0) |
+           (player_operation_pins_refused ? 2 : 0);
+  }
+
+  /// Whether [hash] is loaded in the current Player. Reached through an
+  /// operation pin, as disposeSound() reaches it, so it never waits for
+  /// init_deinit_mutex. -1 when teardown refused the pin.
+  FFI_PLUGIN_EXPORT int soloudTestSoundIsLoaded(unsigned int hash)
+  {
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr)
+      return -1;
+    return pin.get()->findByHash(hash) != nullptr ? 1 : 0;
+  }
+
+  /// Whether [handle] is a live voice in the current Player, reached like
+  /// soloudTestSoundIsLoaded(). -1 when teardown refused the pin.
+  FFI_PLUGIN_EXPORT int soloudTestVoiceIsValid(unsigned int handle)
+  {
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr)
+      return -1;
+    return (pin.get()->isInited() && pin.get()->isValidHandle(handle)) ? 1 : 0;
+  }
+
+  /// The filters of voice [handle] in the current Player, slot by slot: in
+  /// [paramCounts] (FILTERS_PER_STREAM entries) the parameter count of the
+  /// live instance in each slot, 0 for an empty slot. Returns how many slots
+  /// hold one, or -1 when [handle] is no voice or teardown refused the pin.
+  FFI_PLUGIN_EXPORT int soloudTestVoiceFilters(unsigned int handle,
+                                               int *paramCounts)
+  {
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || paramCounts == nullptr)
+      return -1;
+    SoLoud::Soloud &soloud = pin.get()->soloud;
+    int count = -1;
+    soloud.lockAudioMutex_internal();
+    const int voice = soloud.getVoiceFromHandle_internal(handle);
+    if (voice >= 0 && soloud.mVoice[voice] != nullptr)
+    {
+      count = 0;
+      for (int i = 0; i < FILTERS_PER_STREAM; i++)
+      {
+        const SoLoud::FilterInstance *filter = soloud.mVoice[voice]->mFilter[i];
+        paramCounts[i] = filter != nullptr ? static_cast<int>(filter->mNumParams) : 0;
+        if (filter != nullptr)
+          ++count;
+      }
+    }
+    soloud.unlockAudioMutex_internal();
+    return count;
+  }
+
+  /// Where the instance in [slot] of voice [handle]'s filters fades to
+  /// (FilterInstance::mFadeTarget: 1 heard, 0 not), in the current Player.
+  /// -1 when there is no such instance or teardown refused the pin.
+  FFI_PLUGIN_EXPORT float soloudTestVoiceFilterFadeTarget(unsigned int handle,
+                                                          int slot)
+  {
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || slot < 0 || slot >= FILTERS_PER_STREAM)
+      return -1;
+    SoLoud::Soloud &soloud = pin.get()->soloud;
+    float target = -1;
+    soloud.lockAudioMutex_internal();
+    const int voice = soloud.getVoiceFromHandle_internal(handle);
+    if (voice >= 0 && soloud.mVoice[voice] != nullptr &&
+        soloud.mVoice[voice]->mFilter[slot] != nullptr)
+      target = soloud.mVoice[voice]->mFilter[slot]->mFadeTarget;
+    soloud.unlockAudioMutex_internal();
+    return target;
   }
 #endif
 
@@ -2741,10 +3087,11 @@ extern "C"
   // [hash] the hash of the stream sound.
   FFI_PLUGIN_EXPORT enum PlayerErrors resetBufferStream(unsigned int hash)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     return noThrow([&]
-                   { return player.get()->resetBufferStream(hash); });
+                   { return pin.get()->resetBufferStream(hash); });
   }
 
   /// Get the time consumed by the stream of a type `BufferingType.RELEASED`with
@@ -2752,10 +3099,11 @@ extern "C"
   FFI_PLUGIN_EXPORT enum PlayerErrors getStreamTimeConsumed(unsigned int hash,
                                                             float *timeConsumed)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
 
-    return player.get()->getStreamTimeConsumed(hash, timeConsumed);
+    return pin.get()->getStreamTimeConsumed(hash, timeConsumed);
   }
 
   /// Set the icy metadata integer value. Must be set once before calling
@@ -2797,12 +3145,13 @@ extern "C"
   FFI_PLUGIN_EXPORT enum PlayerErrors setBufferIcyMetaInt(unsigned int hash,
                                                           int icyMetaInt)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (icyMetaInt < 0)
       icyMetaInt = 0;
     return noThrow([&]
-                   { return player.get()->setBufferIcyMetaInt(hash, icyMetaInt); });
+                   { return pin.get()->setBufferIcyMetaInt(hash, icyMetaInt); });
   }
 
   /// [audioSizeBytes] the total size in **bytes** of the original encoded or
@@ -2853,43 +3202,47 @@ extern "C"
 
   FFI_PLUGIN_EXPORT enum PlayerErrors resetPullBufferStream(unsigned int hash)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     return noThrow([&]
-                   { return player.get()->resetPullBufferStream(hash); });
+                   { return pin.get()->resetPullBufferStream(hash); });
   }
 
   FFI_PLUGIN_EXPORT enum PlayerErrors
   addPullBufferDataStream(unsigned int hash, const unsigned char *data,
                           unsigned int aDataLen, uint64_t offset)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (data == nullptr && aDataLen > 0)
       return nullPointer;
     return noThrow([&]
-                   { return player.get()->addPullBufferDataStream(
+                   { return pin.get()->addPullBufferDataStream(
                          hash, data, aDataLen, offset); });
   }
 
   FFI_PLUGIN_EXPORT enum PlayerErrors
   getPullBufferTimeRange(unsigned int hash, double *startTime, double *endTime)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
-    return player.get()->getPullBufferTimeRange(hash, startTime, endTime);
+    return pin.get()->getPullBufferTimeRange(hash, startTime, endTime);
   }
 
   FFI_PLUGIN_EXPORT enum PlayerErrors
   addAudioDataStream(unsigned int hash, const unsigned char *data,
                      unsigned int aDataLen)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (data == nullptr && aDataLen > 0)
       return nullPointer;
     return noThrow([&]
-                   { return player.get()->addAudioDataStream(hash, data,
+                   { return pin.get()->addAudioDataStream(hash, data,
                                                              aDataLen); });
   }
 
@@ -2897,10 +3250,11 @@ extern "C"
   // [hash] the hash of the stream sound.
   FFI_PLUGIN_EXPORT enum PlayerErrors setDataIsEnded(unsigned int hash)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     return noThrow([&]
-                   { return player.get()->setDataIsEnded(hash); });
+                   { return pin.get()->setDataIsEnded(hash); });
   }
 
   // Get the current buffer size in bytes of this sound with hash [hash].
@@ -2908,13 +3262,14 @@ extern "C"
   FFI_PLUGIN_EXPORT enum PlayerErrors getBufferSize(unsigned int hash,
                                                     unsigned int *sizeInBytes)
   {
+    const PlayerPin pin(PlayerPinKind::operation);
     if (sizeInBytes != nullptr)
       *sizeInBytes = 0;
-    if (player.get() == nullptr || !player.get()->isInited())
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (sizeInBytes == nullptr)
       return nullPointer;
-    return player.get()->getBufferSize(hash, sizeInBytes);
+    return pin.get()->getBufferSize(hash, sizeInBytes);
   }
 
   /// Load a new waveform to be played once or multiple times later
@@ -2937,16 +3292,17 @@ extern "C"
                                                    float scale, float detune,
                                                    unsigned int *hash)
   {
+    const PlayerPin pin(PlayerPinKind::operation);
     if (hash != nullptr)
       *hash = 0;
-    if (player.get() == nullptr || !player.get()->isInited())
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (hash == nullptr)
       return nullPointer;
     if (!allFinite(scale, detune))
       return invalidParameter;
     return noThrow([&]
-                   { return player.get()->loadWaveform(waveform, superWave,
+                   { return pin.get()->loadWaveform(waveform, superWave,
                                                        scale, detune, *hash); });
   }
 
@@ -2956,12 +3312,13 @@ extern "C"
   /// [newScale]
   FFI_PLUGIN_EXPORT void setWaveformScale(unsigned int hash, float newScale)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
 
     if (!allFinite(newScale))
       return;
-    player.get()->setWaveformScale(hash, newScale);
+    pin.get()->setWaveformScale(hash, newScale);
   }
 
   /// Set the detune of an already loaded waveform identified by [hash]
@@ -2970,12 +3327,13 @@ extern "C"
   /// [newDetune]
   FFI_PLUGIN_EXPORT void setWaveformDetune(unsigned int hash, float newDetune)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
 
     if (!allFinite(newDetune))
       return;
-    player.get()->setWaveformDetune(hash, newDetune);
+    pin.get()->setWaveformDetune(hash, newDetune);
   }
 
   /// Set a new frequency of an already loaded waveform identified by [hash]
@@ -2987,10 +3345,11 @@ extern "C"
   std::thread waveformFreqThread;
   FFI_PLUGIN_EXPORT void setWaveformFreq(unsigned int hash, float newFreq)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
 
-    player.get()->setWaveformFreq(hash, newFreq);
+    pin.get()->setWaveformFreq(hash, newFreq);
   }
 
   /// Set a new frequence of an already loaded waveform identified by [hash]
@@ -2999,10 +3358,11 @@ extern "C"
   /// [superwave]
   FFI_PLUGIN_EXPORT void setSuperWave(unsigned int hash, bool superwave)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
 
-    player.get()->setWaveformSuperwave(hash, superwave);
+    pin.get()->setWaveformSuperwave(hash, superwave);
   }
 
   /// Set a new wave form of an already loaded waveform identified by [hash]
@@ -3019,10 +3379,11 @@ extern "C"
   ///                 WAVE_FSAW
   FFI_PLUGIN_EXPORT void setWaveform(unsigned int hash, int newWaveform)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
 
-    player.get()->setWaveform(hash, newWaveform);
+    pin.get()->setWaveform(hash, newWaveform);
   }
 
   /// Speech the text given
@@ -3033,14 +3394,15 @@ extern "C"
   FFI_PLUGIN_EXPORT enum PlayerErrors speechText(char *textToSpeech,
                                                  unsigned int *handle)
   {
+    const PlayerPin pin(PlayerPinKind::operation);
     if (handle != nullptr)
       *handle = 0;
-    if (player.get() == nullptr || !player.get()->isInited())
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (textToSpeech == nullptr || handle == nullptr)
       return nullPointer;
     return noThrow([&]
-                   { return player.get()->textToSpeech(textToSpeech, *handle); });
+                   { return pin.get()->textToSpeech(textToSpeech, *handle); });
   }
 
   /// Switch pause state for an already loaded sound identified by [handle]
@@ -3052,9 +3414,10 @@ extern "C"
   /// this never reports [PlayerErrors.audioDeviceFailedToStart].
   FFI_PLUGIN_EXPORT enum PlayerErrors pauseSwitch(unsigned int handle)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
-    return player.get()->pauseSwitch(handle);
+    return pin.get()->pauseSwitch(handle);
   }
 
   /// Pause or unpause already loaded sound identified by [handle]
@@ -3067,9 +3430,40 @@ extern "C"
   /// this never reports [PlayerErrors.audioDeviceFailedToStart].
   FFI_PLUGIN_EXPORT enum PlayerErrors setPause(unsigned int handle, bool pause)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
-    return player.get()->setPause(handle, pause);
+    return pin.get()->setPause(handle, pause);
+  }
+
+  /// Pause or unpause the sound identified by [handle] with a fade, so that
+  /// neither the pause nor the resume cuts the waveform (a click).
+  ///
+  /// [handle] a voice or a voice group.
+  /// [pause] not 0 to pause, 0 to resume.
+  /// [fadeTime] the duration of the fade, in seconds. 0 is [setPause].
+  ///
+  /// Pausing: a voice that is being heard fades to silence and is paused at
+  /// the end of the fade; [getPause] is true from the call on. A voice that
+  /// is not heard, and every voice while the audio device is not running,
+  /// is paused at once.
+  /// Resuming: a paused voice fades in from silence, and one that is still
+  /// fading to its pause turns back from where it is.
+  /// Returns [PlayerErrors.noError] if success, [PlayerErrors.backendNotInited]
+  /// if the engine is not initialized, [PlayerErrors.invalidParameter] if
+  /// [fadeTime] is negative or not finite,
+  /// [PlayerErrors.soundHandleNotFound] if [handle] is not valid.
+  FFI_PLUGIN_EXPORT enum PlayerErrors setPauseWithFade(unsigned int handle,
+                                                       int pause,
+                                                       double fadeTime)
+  {
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
+      return backendNotInited;
+    if (!allFinite(fadeTime) || fadeTime < 0)
+      return invalidParameter;
+    return noThrow([&]
+                   { return pin.get()->setPause(handle, pause != 0, true, fadeTime); });
   }
 
   /// Gets the pause state
@@ -3078,10 +3472,11 @@ extern "C"
   /// Return true if paused
   FFI_PLUGIN_EXPORT int getPause(unsigned int handle)
   {
-    if (player.get() == nullptr || !player.get()->isInited() ||
-        !player.get()->isValidHandle(handle))
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited() ||
+        !pin.get()->isValidHandle(handle))
       return false;
-    return player.get()->getPause(handle) ? 1 : 0;
+    return pin.get()->getPause(handle) ? 1 : 0;
   }
 
   /// Set a sound's relative play speed.
@@ -3098,12 +3493,13 @@ extern "C"
   /// [speed] the new speed
   FFI_PLUGIN_EXPORT void setRelativePlaySpeed(unsigned int handle, float speed)
   {
-    if (player.get() == nullptr || !player.get()->isInited() ||
-        !player.get()->isValidHandle(handle))
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited() ||
+        !pin.get()->isValidHandle(handle))
       return;
     if (!allFinite(speed))
       return;
-    player.get()->setRelativePlaySpeed(handle, speed);
+    pin.get()->setRelativePlaySpeed(handle, speed);
   }
 
   /// Get a sound's relative play speed.
@@ -3113,10 +3509,11 @@ extern "C"
   /// Return the current play speed.
   FFI_PLUGIN_EXPORT float getRelativePlaySpeed(unsigned int handle)
   {
-    if (player.get() == nullptr || !player.get()->isInited() ||
-        !player.get()->isValidHandle(handle))
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited() ||
+        !pin.get()->isValidHandle(handle))
       return 1;
-    return player.get()->getRelativePlaySpeed(handle);
+    return pin.get()->getRelativePlaySpeed(handle);
   }
 
   /// Gets the approximate volume for output per output channel (i.e, per speaker).
@@ -3125,9 +3522,10 @@ extern "C"
   /// Return zero for invalid parameters.
   FFI_PLUGIN_EXPORT float getApproximateVolume(unsigned int channel)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return 0;
-    return player.get()->getApproximateVolume(channel);
+    return pin.get()->getApproximateVolume(channel);
   }
 
   /// Play already loaded sound identified by [hash]
@@ -3153,19 +3551,48 @@ extern "C"
       int loopingStartOffsetAt, int loopingEndOffsetAt,
       float scale, unsigned int *handle)
   {
+    const PlayerPin pin(PlayerPinKind::operation);
     if (handle != nullptr)
       *handle = 0;
-    if (player.get() == nullptr || !player.get()->isInited())
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (handle == nullptr)
       return nullPointer;
     if (!allFinite(volume, pan, loopingStartAt, loopingEndAt, scale))
       return invalidParameter;
     return noThrow([&]
-                   { return player.get()->play(
+                   { return pin.get()->play(
                          soundHash, *handle, busId, volume, pan,
                          paused, looping, loopingStartAt, loopingEndAt,
                          loopingStartOffsetAt, loopingEndOffsetAt, scale); });
+  }
+
+  /// [play] with a fade in: the sound goes from silence to its volume over
+  /// [fadeIn] seconds, counted from its first sample.
+  ///
+  /// This additive entry point preserves the ABI of [play].
+  FFI_PLUGIN_EXPORT enum PlayerErrors playWithFadeIn(
+      unsigned int soundHash, unsigned int busId, float volume, float pan,
+      bool paused, bool looping, double loopingStartAt, double loopingEndAt,
+      int loopingStartOffsetAt, int loopingEndOffsetAt,
+      float scale, double fadeIn, unsigned int *handle)
+  {
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (handle != nullptr)
+      *handle = 0;
+    if (pin.get() == nullptr || !pin.get()->isInited())
+      return backendNotInited;
+    if (handle == nullptr)
+      return nullPointer;
+    if (!allFinite(volume, pan, loopingStartAt, loopingEndAt, scale, fadeIn) ||
+        fadeIn < 0)
+      return invalidParameter;
+    return noThrow([&]
+                   { return pin.get()->play(
+                         soundHash, *handle, busId, volume, pan,
+                         paused, looping, loopingStartAt, loopingEndAt,
+                         loopingStartOffsetAt, loopingEndOffsetAt, scale,
+                         fadeIn); });
   }
 
   /// Variant of [play] that takes an additional parameter, the time offset
@@ -3198,9 +3625,10 @@ extern "C"
       int loopingStartOffsetAt, int loopingEndOffsetAt,
       unsigned int *handle)
   {
+    const PlayerPin pin(PlayerPinKind::operation);
     if (handle != nullptr)
       *handle = 0;
-    if (player.get() == nullptr || !player.get()->isInited())
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (handle == nullptr)
       return nullPointer;
@@ -3208,7 +3636,7 @@ extern "C"
                    loopingEndAt))
       return invalidParameter;
     return noThrow([&]
-                   { return player.get()->playClocked(
+                   { return pin.get()->playClocked(
                          soundHash, *handle, soundTime, busId, volume, pan,
                          scale, looping, loopingStartAt, loopingEndAt,
                          loopingStartOffsetAt, loopingEndOffsetAt); });
@@ -3226,9 +3654,10 @@ extern "C"
   FFI_PLUGIN_EXPORT void setDelaySamples(unsigned int handle,
                                          unsigned int samples)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
-    player.get()->setDelaySamples(handle, samples);
+    pin.get()->setDelaySamples(handle, samples);
   }
 
   /// Get the current stream time of a voice, in seconds.
@@ -3237,9 +3666,10 @@ extern "C"
   /// Return the stream time in seconds. 0 if [handle] is invalid.
   FFI_PLUGIN_EXPORT double getStreamTime(unsigned int handle)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return 0.0;
-    return player.get()->getStreamTime(handle);
+    return pin.get()->getStreamTime(handle);
   }
 
   /// Reset the clock used by [playClocked] and [play3dClocked] to the state
@@ -3249,9 +3679,10 @@ extern "C"
   /// audio clock again (leading by two output buffers).
   FFI_PLUGIN_EXPORT void resetStreamTime()
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
-    player.get()->resetStreamTime();
+    pin.get()->resetStreamTime();
   }
 
   /// Get the engine's global stream time, in seconds.
@@ -3263,9 +3694,10 @@ extern "C"
   /// Return the engine time in seconds.
   FFI_PLUGIN_EXPORT double getEngineTime()
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return 0.0;
-    return player.get()->getEngineTime();
+    return pin.get()->getEngineTime();
   }
 
   /// Engine time of the sample currently reaching the output device: the mix
@@ -3273,36 +3705,40 @@ extern "C"
   /// [getEngineTime] when the render-ahead ring is disabled (the default).
   FFI_PLUGIN_EXPORT double getPlayheadTime()
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return 0.0;
-    return player.get()->getPlayheadTime();
+    return pin.get()->getPlayheadTime();
   }
 
   /// Estimated output latency in seconds (render-ahead ring depth plus one
   /// device period). 0 when the render-ahead ring is disabled.
   FFI_PLUGIN_EXPORT double getOutputLatency()
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return 0.0;
-    return player.get()->getOutputLatency();
+    return pin.get()->getOutputLatency();
   }
 
   /// Estimated hardware presentation latency in seconds (DAC, OS buffers,
   /// driver queues, and route delays).
   FFI_PLUGIN_EXPORT double getHardwareOutputLatency()
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return 0.0;
-    return player.get()->getHardwareOutputLatency();
+    return pin.get()->getHardwareOutputLatency();
   }
 
   /// Whether the render-ahead ring (the retroactive re-mix prerequisite) is
   /// active. Enabled at init time via `initEngine`'s `renderAheadFrames`.
   FFI_PLUGIN_EXPORT unsigned int isRenderAheadEnabled()
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return 0;
-    return player.get()->isRenderAheadEnabled() ? 1 : 0;
+    return pin.get()->isRenderAheadEnabled() ? 1 : 0;
   }
 
   /// Start playing a sound at an absolute engine time (see [getEngineTime]),
@@ -3334,9 +3770,10 @@ extern "C"
       int loopingStartOffsetAt, int loopingEndOffsetAt,
       unsigned int *handle)
   {
+    const PlayerPin pin(PlayerPinKind::operation);
     if (handle != nullptr)
       *handle = 0;
-    if (player.get() == nullptr || !player.get()->isInited())
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (handle == nullptr)
       return nullPointer;
@@ -3344,7 +3781,7 @@ extern "C"
                    loopingEndAt))
       return invalidParameter;
     return noThrow([&]
-                   { return player.get()->playScheduled(
+                   { return pin.get()->playScheduled(
                          soundHash, *handle, atTime, duration, busId, volume,
                          pan, scale, looping, loopingStartAt, loopingEndAt,
                          loopingStartOffsetAt, loopingEndOffsetAt); });
@@ -3388,9 +3825,10 @@ extern "C"
       double repeatEvery, unsigned int busId, float volume, float pan,
       float scale, unsigned int *handle)
   {
+    const PlayerPin pin(PlayerPinKind::operation);
     if (handle != nullptr)
       *handle = 0;
-    if (player.get() == nullptr || !player.get()->isInited())
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (handle == nullptr)
       return nullPointer;
@@ -3399,11 +3837,11 @@ extern "C"
       return invalidParameter;
     return noThrow([&]
                    { return clocked
-                                ? player.get()->playClocked(
+                                ? pin.get()->playClocked(
                                       soundHash, *handle, startTime, busId, volume,
                                       pan, scale, false, 0.0, 0.0, -1, -1,
                                       repeatEvery)
-                                : player.get()->playScheduled(
+                                : pin.get()->playScheduled(
                                       soundHash, *handle, startTime, duration,
                                       busId, volume, pan, scale, false, 0.0,
                                       0.0, -1, -1, repeatEvery); });
@@ -3418,9 +3856,10 @@ extern "C"
   /// [handle] the sound handle
   FFI_PLUGIN_EXPORT void stopRepeating(unsigned int handle)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
-    player.get()->stopRepeating(handle);
+    pin.get()->stopRepeating(handle);
   }
 
   /// Stop a sound at an absolute engine time (see [getEngineTime]).
@@ -3432,9 +3871,35 @@ extern "C"
   /// should stop
   FFI_PLUGIN_EXPORT void stopScheduled(unsigned int handle, double atTime)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
-    player.get()->stopScheduled(handle, atTime);
+    pin.get()->stopScheduled(handle, atTime);
+  }
+
+  /// [stopScheduled] with a fade: the sound fades to silence over the
+  /// [fadeTime] seconds before [atTime], where the fade ends and the sound
+  /// stops. When [atTime] is nearer than [fadeTime] the fade starts now and
+  /// takes the time there is; a time in the past stops the sound
+  /// immediately. 0 is [stopScheduled]. A [handle] that is not valid is
+  /// ignored.
+  ///
+  /// Returns [PlayerErrors.noError] if success, [PlayerErrors.backendNotInited]
+  /// if the engine is not initialized, [PlayerErrors.invalidParameter] if
+  /// [atTime] or [fadeTime] is not finite or [fadeTime] is negative.
+  FFI_PLUGIN_EXPORT enum PlayerErrors stopScheduledWithFade(
+      unsigned int handle, double atTime, double fadeTime)
+  {
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
+      return backendNotInited;
+    if (!allFinite(atTime, fadeTime) || fadeTime < 0)
+      return invalidParameter;
+    return noThrow([&]
+                   {
+                     pin.get()->stopScheduled(handle, atTime, fadeTime);
+                     return noError;
+                   });
   }
 
   /// Fade the volume of a sound starting at an absolute engine time
@@ -3454,9 +3919,10 @@ extern "C"
                                        float to, double fadeTime,
                                        bool thenStop)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
-    player.get()->fadeScheduled(handle, atTime, to, fadeTime, thenStop);
+    pin.get()->fadeScheduled(handle, atTime, to, fadeTime, thenStop);
   }
 
   /// Stop already loaded sound identified by [handle] and clear it
@@ -3467,12 +3933,40 @@ extern "C"
   /// [handle] is not valid (for example the voice has already ended).
   FFI_PLUGIN_EXPORT enum PlayerErrors stop(unsigned int handle)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
-    const enum PlayerErrors error = player.get()->stop(handle);
+    const enum PlayerErrors error = pin.get()->stop(handle);
     if (error != noError)
       return error;
     return noError;
+  }
+
+  /// Stop the sound identified by [handle] at the end of a fade to silence,
+  /// instead of cutting it as [stop] does (a cut waveform is a click).
+  ///
+  /// [handle] a voice or a voice group.
+  /// [fadeTime] the duration of the fade, in seconds. 0 stops at once, as
+  /// [stop].
+  ///
+  /// A voice that is not being heard (paused, under a paused bus, not started
+  /// yet, silent) is stopped at once, and so is every voice while the audio
+  /// device is not running. A voice with a stop already scheduled keeps the
+  /// nearest end.
+  /// Returns [PlayerErrors.noError] if success, [PlayerErrors.backendNotInited]
+  /// if the engine is not initialized, [PlayerErrors.invalidParameter] if
+  /// [fadeTime] is negative or not finite,
+  /// [PlayerErrors.soundHandleNotFound] if [handle] is not valid.
+  FFI_PLUGIN_EXPORT enum PlayerErrors stopWithFade(unsigned int handle,
+                                                   double fadeTime)
+  {
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
+      return backendNotInited;
+    if (!allFinite(fadeTime) || fadeTime < 0)
+      return invalidParameter;
+    return noThrow([&]
+                   { return pin.get()->stop(handle, fadeTime); });
   }
 
   /// Stop all playing voices without disposing the loaded sounds.
@@ -3481,9 +3975,10 @@ extern "C"
   /// SoLoud itself), so Dart is notified for every handle like with [stop].
   FFI_PLUGIN_EXPORT void stopAll()
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
-    player.get()->stopAll();
+    pin.get()->stopAll();
   }
 
   /// Stop all voices playing the already loaded sound identified by
@@ -3493,24 +3988,84 @@ extern "C"
   /// SoLoud itself), so Dart is notified for every handle like with [stop].
   FFI_PLUGIN_EXPORT void stopAudioSource(unsigned int soundHash)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
-    player.get()->stopAudioSource(soundHash);
+    pin.get()->stopAudioSource(soundHash);
+  }
+
+  /// [stopAll] with a fade: the voices that are being heard fade to silence
+  /// over [fadeTime] seconds and stop at the end of the fade, as with
+  /// [stopWithFade]. 0 stops at once, as [stopAll].
+  ///
+  /// Returns [PlayerErrors.noError] if success, [PlayerErrors.backendNotInited]
+  /// if the engine is not initialized, [PlayerErrors.invalidParameter] if
+  /// [fadeTime] is negative or not finite.
+  FFI_PLUGIN_EXPORT enum PlayerErrors stopAllWithFade(double fadeTime)
+  {
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
+      return backendNotInited;
+    if (!allFinite(fadeTime) || fadeTime < 0)
+      return invalidParameter;
+    return noThrow([&]
+                   {
+                     pin.get()->stopAll(fadeTime);
+                     return noError;
+                   });
+  }
+
+  /// [stopAudioSource] with a fade: the voices of the sound that are being
+  /// heard fade to silence over [fadeTime] seconds and stop at the end of
+  /// the fade, as with [stopWithFade]. 0 stops at once, as [stopAudioSource].
+  /// A [soundHash] that is not loaded is ignored.
+  ///
+  /// Returns [PlayerErrors.noError] if success, [PlayerErrors.backendNotInited]
+  /// if the engine is not initialized, [PlayerErrors.invalidParameter] if
+  /// [fadeTime] is negative or not finite.
+  FFI_PLUGIN_EXPORT enum PlayerErrors stopAudioSourceWithFade(
+      unsigned int soundHash, double fadeTime)
+  {
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
+      return backendNotInited;
+    if (!allFinite(fadeTime) || fadeTime < 0)
+      return invalidParameter;
+    return noThrow([&]
+                   {
+                     pin.get()->stopAudioSource(soundHash, fadeTime);
+                     return noError;
+                   });
   }
 
   /// Stop all handles of the already loaded sound identified by [hash] and
   /// dispose it
   ///
   /// [soundHash]
+  ///
+  /// Dart calls this synchronously on the UI thread, so it must never wait for
+  /// a device operation. It therefore takes neither init_deinit_mutex nor
+  /// loadMutex -- initEngine() and teardown hold both across device work --
+  /// and pins the Player with an operation PlayerPin instead. Below the pin it
+  /// takes only Player::sounds_mutex, SoLoud's audio mutex and the lifecycle
+  /// scheduler's request locks, none of which is held across a backend device
+  /// call (see changeDevice() for the lock order).
+  ///
+  /// When it returns, the sound's voices are stopped and [soundHash] is gone,
+  /// with one exception, deferred to a teardown that is already running: once
+  /// teardown has started disposing the Player, the pin is refused and this
+  /// returns without touching it, and that teardown's Player::dispose() stops
+  /// every voice and destroys every sound instead. Nothing is queued, so
+  /// nothing can apply to a later engine whose sound has the same hash.
   FFI_PLUGIN_EXPORT void disposeSound(unsigned int soundHash)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    Player *const p = pin.get();
+    if (p == nullptr || !p->isInited())
       return;
-    std::lock_guard<std::mutex> guard_init(init_deinit_mutex);
-    std::lock_guard<std::mutex> guard_load(loadMutex);
     try
     {
-      player.get()->disposeSound(soundHash);
+      p->disposeSound(soundHash);
     }
     catch (const std::exception &e)
     {
@@ -3524,13 +4079,22 @@ extern "C"
 
   /// Dispose all sounds already loaded
   ///
+  /// Pinned and non-blocking exactly like disposeSound(), with the same
+  /// guarantee on return and the same single exception.
   FFI_PLUGIN_EXPORT void disposeAllSound()
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    Player *const p = pin.get();
+    if (p == nullptr || !p->isInited())
       return;
-    std::lock_guard<std::mutex> guard_init(init_deinit_mutex);
-    std::lock_guard<std::mutex> guard_load(loadMutex);
-    player.get()->disposeAllSound();
+    try
+    {
+      p->disposeAllSound();
+    }
+    catch (...)
+    {
+      printf("Unknown error in disposeAllSound\n");
+    }
   }
 
   /// Query whether a sound is set to loop.
@@ -3539,10 +4103,11 @@ extern "C"
   /// Returns true if flagged for looping.
   FFI_PLUGIN_EXPORT int getLooping(unsigned int handle)
   {
-    if (player.get() == nullptr || !player.get()->isInited() ||
-        !player.get()->isValidHandle(handle))
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited() ||
+        !pin.get()->isValidHandle(handle))
       return 0;
-    return player.get()->getLooping(handle) == 1;
+    return pin.get()->getLooping(handle) == 1;
   }
 
   /// This function can be used to set a sample to play on repeat,
@@ -3552,10 +4117,11 @@ extern "C"
   /// [enable]
   FFI_PLUGIN_EXPORT void setLooping(unsigned int handle, bool enable)
   {
-    if (player.get() == nullptr || !player.get()->isInited() ||
-        !player.get()->isValidHandle(handle))
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited() ||
+        !pin.get()->isValidHandle(handle))
       return;
-    player.get()->setLooping(handle, enable);
+    pin.get()->setLooping(handle, enable);
   }
 
   /// Get sound loop point value.
@@ -3564,10 +4130,11 @@ extern "C"
   /// Returns the time in seconds.
   FFI_PLUGIN_EXPORT double getLoopPoint(unsigned int handle)
   {
-    if (player.get() == nullptr || !player.get()->isInited() ||
-        !player.get()->isValidHandle(handle))
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited() ||
+        !pin.get()->isValidHandle(handle))
       return 0;
-    return player.get()->getLoopPoint(handle);
+    return pin.get()->getLoopPoint(handle);
   }
 
   /// Set sound loop point value.
@@ -3576,10 +4143,11 @@ extern "C"
   /// [time] in seconds.
   FFI_PLUGIN_EXPORT void setLoopPoint(unsigned int handle, double time)
   {
-    if (player.get() == nullptr || !player.get()->isInited() ||
-        !player.get()->isValidHandle(handle))
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited() ||
+        !pin.get()->isValidHandle(handle))
       return;
-    player.get()->setLoopPoint(handle, time);
+    pin.get()->setLoopPoint(handle, time);
   }
 
   /// Get the sound loop end point value.
@@ -3588,10 +4156,11 @@ extern "C"
   /// Returns the time in seconds, or zero for the natural stream end.
   FFI_PLUGIN_EXPORT double getLoopEndPoint(unsigned int handle)
   {
-    if (player.get() == nullptr || !player.get()->isInited() ||
-        !player.get()->isValidHandle(handle))
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited() ||
+        !pin.get()->isValidHandle(handle))
       return 0;
-    return player.get()->getLoopEndPoint(handle);
+    return pin.get()->getLoopEndPoint(handle);
   }
 
   /// Set the sound loop end point value.
@@ -3600,10 +4169,39 @@ extern "C"
   /// [time] in seconds, or zero to use the natural stream end.
   FFI_PLUGIN_EXPORT void setLoopEndPoint(unsigned int handle, double time)
   {
-    if (player.get() == nullptr || !player.get()->isInited() ||
-        !player.get()->isValidHandle(handle))
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited() ||
+        !pin.get()->isValidHandle(handle))
       return;
-    player.get()->setLoopEndPoint(handle, time);
+    pin.get()->setLoopEndPoint(handle, time);
+  }
+
+  /// Get how long the sound fades at the wrap of its loop region.
+  ///
+  /// [handle]
+  /// Returns the time in seconds, or zero for a sample-exact wrap.
+  FFI_PLUGIN_EXPORT double getLoopFadeTime(unsigned int handle)
+  {
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited() ||
+        !pin.get()->isValidHandle(handle))
+      return 0;
+    return pin.get()->getLoopFadeTime(handle);
+  }
+
+  /// Set how long the sound fades out before the end of its loop region and
+  /// in after it wraps to the loop point. Applies only with a loop end point.
+  ///
+  /// [handle]
+  /// [time] in seconds, or zero for a sample-exact wrap.
+  FFI_PLUGIN_EXPORT void setLoopFadeTime(unsigned int handle, double time)
+  {
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited() ||
+        !pin.get()->isValidHandle(handle) || !(time >= 0) ||
+        std::isinf(time))
+      return;
+    pin.get()->setLoopFadeTime(handle, time);
   }
 
   /// Enable or disable the visualization of the engine output
@@ -3619,13 +4217,14 @@ extern "C"
       int kind,
       int channel)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     // The kind travels as a plain integer.
     if (kind < VISUALIZATION_WAVE || kind > VISUALIZATION_WAVE_AND_FFT)
       return invalidParameter;
     Analyzer::setDataCallback(dispatchVisualizationToDart);
-    const int engineChannels = player.get()->soloud.getBackendChannels();
+    const int engineChannels = pin.get()->soloud.getBackendChannels();
     return noThrow([&]
                    { return Analyzer::instance().setVisualizationEnabled(
         enabled,
@@ -3643,19 +4242,19 @@ extern "C"
     return Analyzer::instance().isVisualizationEnabled() ? 1 : 0;
   }
 
-  /// Smooth FFT data, of the engine output and of every bus.
-  /// When new data is read and the values are decreasing, the new value will be
-  /// decreased with an amplitude between the old and the new value.
-  /// This will result on a less shaky visualization.
+  /// Smooth FFT data, of the engine output and of every bus: each new
+  /// magnitude is `factor * old + (1 - factor) * new`, for a less shaky
+  /// visualization.
   ///
-  /// [smooth] must be in the [0.0 ~ 1.0] range.
+  /// [smooth] is the factor for a bin that falls (the decay), [attack] the
+  /// factor for a bin that rises. Both must be in the [0.0 ~ 1.0] range.
   /// 0 = no smooth
   /// 1 = full smooth
-  FFI_PLUGIN_EXPORT void setFftSmoothing(float smooth)
+  FFI_PLUGIN_EXPORT void setFftSmoothing(float smooth, float attack)
   {
-    if (!allFinite(smooth))
+    if (!allFinite(smooth, attack))
       return;
-    Analyzer::setSmoothing(smooth);
+    Analyzer::setSmoothing(smooth, attack);
   }
 
   /// Set the FFT decibel range, of the engine output and of every bus.
@@ -3672,9 +4271,10 @@ extern "C"
   /// Returns sound length in seconds
   FFI_PLUGIN_EXPORT double getLength(unsigned int soundHash)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return 0.0;
-    auto f = player.get()->getLength(soundHash);
+    auto f = pin.get()->getLength(soundHash);
     return f;
   }
 
@@ -3696,12 +4296,79 @@ extern "C"
   ///
   FFI_PLUGIN_EXPORT enum PlayerErrors seek(unsigned int handle, float time)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (!allFinite(time))
       return invalidParameter;
     // Before the start is the start.
-    return (PlayerErrors)player.get()->seek(handle, std::max(time, 0.0f));
+    return (PlayerErrors)pin.get()->seek(handle, std::max(time, 0.0f));
+  }
+
+  /// The first half of a seek with a fade: the voices of [handle] that are
+  /// being heard fade to silence over [fadeTime] seconds and play on there,
+  /// so that the [seek] that follows cuts nothing that is heard. The caller
+  /// waits until [getFadeOutTimeLeft] is 0, calls [seek] and then
+  /// [seekFadeIn].
+  ///
+  /// A voice left silent comes back by itself about a second later if
+  /// [seekFadeIn] is never called.
+  /// With [fadeTime] 0, or while the audio device is not running, nothing
+  /// fades: the checks are made all the same.
+  /// Returns what [seek] would return for [handle] before seeking it:
+  /// [PlayerErrors.noError] if it can be seeked,
+  /// [PlayerErrors.backendNotInited], [PlayerErrors.invalidParameter] (also
+  /// for a [fadeTime] that is negative or not finite),
+  /// [PlayerErrors.bufferStreamWithReleasedBufferTypeCannotBeSeeked].
+  FFI_PLUGIN_EXPORT enum PlayerErrors seekFadeOut(unsigned int handle,
+                                                  double fadeTime)
+  {
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
+      return backendNotInited;
+    if (!allFinite(fadeTime) || fadeTime < 0)
+      return invalidParameter;
+    return noThrow([&]
+                   { return pin.get()->seekFadeOut(handle, fadeTime); });
+  }
+
+  /// The seconds of audio still to be mixed before the voices of [handle]
+  /// that are fading to silence for a seek ([seekFadeOut]) or for a pause
+  /// ([setPauseWithFade]) are silent. 0 when none is, also for a handle that
+  /// is not valid.
+  FFI_PLUGIN_EXPORT double getFadeOutTimeLeft(unsigned int handle)
+  {
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
+      return 0;
+    try
+    {
+      const double left = pin.get()->getFadeOutTimeLeft(handle);
+      return left > 0 ? left : 0;
+    }
+    catch (...)
+    {
+      return 0;
+    }
+  }
+
+  /// The second half of a seek with a fade: the voices of [handle] that
+  /// [seekFadeOut] silenced go back to full gain over [fadeTime] seconds. A
+  /// paused voice (also one waiting for the data of its stream) starts from
+  /// silence when it resumes.
+  /// Returns [PlayerErrors.noError] if success, [PlayerErrors.backendNotInited]
+  /// if the engine is not initialized, [PlayerErrors.invalidParameter] if
+  /// [fadeTime] is negative or not finite.
+  FFI_PLUGIN_EXPORT enum PlayerErrors seekFadeIn(unsigned int handle,
+                                                 double fadeTime)
+  {
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
+      return backendNotInited;
+    if (!allFinite(fadeTime) || fadeTime < 0)
+      return invalidParameter;
+    return noThrow([&]
+                   { return pin.get()->seekFadeIn(handle, fadeTime); });
   }
 
   /// Get current sound position  in seconds
@@ -3710,10 +4377,11 @@ extern "C"
   /// Returns time in seconds
   FFI_PLUGIN_EXPORT double getPosition(unsigned int handle)
   {
-    if (player.get() == nullptr || !player.get()->isInited() ||
-        !player.get()->isValidHandle(handle))
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited() ||
+        !pin.get()->isValidHandle(handle))
       return 0.0;
-    return player.get()->getPosition(handle);
+    return pin.get()->getPosition(handle);
   }
 
   /// Get current Global volume
@@ -3721,9 +4389,10 @@ extern "C"
   /// Returns the volume
   FFI_PLUGIN_EXPORT double getGlobalVolume()
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return 0.0;
-    return player.get()->getGlobalVolume();
+    return pin.get()->getGlobalVolume();
   }
 
   /// Set current Global volume
@@ -3731,11 +4400,12 @@ extern "C"
   /// Returns the volume
   FFI_PLUGIN_EXPORT enum PlayerErrors setGlobalVolume(float volume)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (!allFinite(volume))
       return invalidParameter;
-    player.get()->setGlobalVolume(volume);
+    pin.get()->setGlobalVolume(volume);
     return noError;
   }
 
@@ -3744,10 +4414,11 @@ extern "C"
   /// Returns the volume
   FFI_PLUGIN_EXPORT double getVolume(unsigned int handle)
   {
-    if (player.get() == nullptr || !player.get()->isInited() ||
-        !player.get()->isValidHandle(handle))
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited() ||
+        !pin.get()->isValidHandle(handle))
       return 0.0;
-    return player.get()->getVolume(handle);
+    return pin.get()->getVolume(handle);
   }
 
   /// Set current [handle] volume
@@ -3755,13 +4426,14 @@ extern "C"
   FFI_PLUGIN_EXPORT enum PlayerErrors setVolume(unsigned int handle,
                                                 float volume)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
-    if (!player.get()->isValidHandle(handle))
+    if (!pin.get()->isValidHandle(handle))
       return soundHandleNotFound;
     if (!allFinite(volume))
       return invalidParameter;
-    player.get()->setVolume(handle, volume);
+    pin.get()->setVolume(handle, volume);
     return noError;
   }
 
@@ -3772,10 +4444,11 @@ extern "C"
   /// middle and and 1 is right.
   FFI_PLUGIN_EXPORT double getPan(unsigned int handle)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return 0.0f;
 
-    return player.get()->getPan(handle);
+    return pin.get()->getPan(handle);
   }
 
   /// Set a sound's current pan setting.
@@ -3785,12 +4458,13 @@ extern "C"
   /// and and 1 is right.
   FFI_PLUGIN_EXPORT void setPan(unsigned int handle, double pan)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
     // Rounding to 6 decimal to work around the float to double precision.
     if (!allFinite(pan))
       return;
-    player.get()->setPan(handle, static_cast<float>(pan));
+    pin.get()->setPan(handle, static_cast<float>(pan));
   }
 
   /// Set the left/right volumes directly.
@@ -3802,11 +4476,12 @@ extern "C"
   FFI_PLUGIN_EXPORT void setPanAbsolute(unsigned int handle, double panLeft,
                                         double panRight)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
     if (!allFinite(panLeft, panRight))
       return;
-    player.get()->setPanAbsolute(handle, static_cast<float>(panLeft), static_cast<float>(panRight));
+    pin.get()->setPanAbsolute(handle, static_cast<float>(panLeft), static_cast<float>(panRight));
   }
 
   /// Check if a handle is still valid.
@@ -3815,44 +4490,49 @@ extern "C"
   /// Return true if it still exists
   FFI_PLUGIN_EXPORT int getIsValidVoiceHandle(unsigned int handle)
   {
+    const PlayerPin pin(PlayerPinKind::operation);
     // No check on the loaded sounds: a bus voice plays with none loaded.
-    if (player.get() == nullptr || !player.get()->isInited())
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return false;
-    return player.get()->isValidHandle(handle) ? 1 : 0;
+    return pin.get()->isValidHandle(handle) ? 1 : 0;
   }
 
   /// Returns the number of concurrent sounds that are playing at the moment.
   FFI_PLUGIN_EXPORT unsigned int getActiveVoiceCount()
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return 0;
-    return player.get()->getActiveVoiceCount_internal();
+    return pin.get()->getActiveVoiceCount_internal();
   }
 
   /// Returns the number of concurrent sounds that are playing a specific audio
   /// source.
   FFI_PLUGIN_EXPORT int countAudioSource(unsigned int soundHash)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return 0;
-    return player.get()->countAudioSource(soundHash);
+    return pin.get()->countAudioSource(soundHash);
   }
 
   /// Returns the number of voices the application has told SoLoud to play.
   FFI_PLUGIN_EXPORT unsigned int getVoiceCount()
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return 0;
-    return player.get()->getVoiceCount();
+    return pin.get()->getVoiceCount();
   }
 
   /// Get a sound's protection state.
   FFI_PLUGIN_EXPORT bool getProtectVoice(unsigned int handle)
   {
-    if (player.get() == nullptr || !player.get()->isInited() ||
-        !player.get()->isValidHandle(handle))
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited() ||
+        !pin.get()->isValidHandle(handle))
       return false;
-    return player.get()->getProtectVoice(handle);
+    return pin.get()->getProtectVoice(handle);
   }
 
   /// Set a sound's protection state.
@@ -3867,10 +4547,11 @@ extern "C"
   /// [protect] whether to protect or not.
   FFI_PLUGIN_EXPORT void setProtectVoice(unsigned int handle, bool protect)
   {
-    if (player.get() == nullptr || !player.get()->isInited() ||
-        !player.get()->isValidHandle(handle))
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited() ||
+        !pin.get()->isValidHandle(handle))
       return;
-    player.get()->setProtectVoice(handle, protect);
+    pin.get()->setProtectVoice(handle, protect);
   }
 
   /// Set the inaudible behavior of a live sound. By default,
@@ -3885,18 +4566,20 @@ extern "C"
   FFI_PLUGIN_EXPORT void setInaudibleBehavior(unsigned int handle, bool mustTick,
                                               bool kill)
   {
-    if (player.get() == nullptr || !player.get()->isInited() ||
-        !player.get()->isValidHandle(handle))
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited() ||
+        !pin.get()->isValidHandle(handle))
       return;
-    player.get()->setInaudibleBehavior(handle, mustTick, kill);
+    pin.get()->setInaudibleBehavior(handle, mustTick, kill);
   }
 
   /// Get the current maximum active voice count.
   FFI_PLUGIN_EXPORT unsigned int getMaxActiveVoiceCount()
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return 0;
-    return player.get()->getMaxActiveVoiceCount();
+    return pin.get()->getMaxActiveVoiceCount();
   }
 
   /// Set the current maximum active voice count.
@@ -3913,9 +4596,10 @@ extern "C"
   /// changes in any case.
   FFI_PLUGIN_EXPORT void setMaxActiveVoiceCount(unsigned int maxVoiceCount)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
-    player.get()->setMaxActiveVoiceCount(maxVoiceCount);
+    pin.get()->setMaxActiveVoiceCount(maxVoiceCount);
   }
 
   /////////////////////////////////////////
@@ -3925,11 +4609,12 @@ extern "C"
   /// Used to create a new voice group. Returns 0 if not successful.
   FFI_PLUGIN_EXPORT unsigned int createVoiceGroup()
   {
+    const PlayerPin pin(PlayerPinKind::operation);
     // 0 is SoLoud's "no group" value; -1 would wrap to a valid-looking
     // 0xffffffff handle in this unsigned return.
-    if (player.get() == nullptr || !player.get()->isInited())
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return 0;
-    auto ret = player.get()->createVoiceGroup();
+    auto ret = pin.get()->createVoiceGroup();
     return ret;
   }
 
@@ -3939,9 +4624,10 @@ extern "C"
   /// [handle] the group handle to destroy.
   FFI_PLUGIN_EXPORT void destroyVoiceGroup(unsigned int handle)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
-    player.get()->destroyVoiceGroup(handle);
+    pin.get()->destroyVoiceGroup(handle);
   }
 
   /// Adds voice handle to the voice group. The voice handles can still be
@@ -3951,9 +4637,10 @@ extern "C"
   FFI_PLUGIN_EXPORT void addVoiceToGroup(unsigned int voiceGroupHandle,
                                          unsigned int voiceHandle)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
-    player.get()->addVoiceToGroup(voiceGroupHandle, voiceHandle);
+    pin.get()->addVoiceToGroup(voiceGroupHandle, voiceHandle);
   }
 
   /// Checks if the handle is a valid voice group. Does not care if the
@@ -3963,9 +4650,10 @@ extern "C"
   /// Return true if [handle] is a group handle.
   FFI_PLUGIN_EXPORT int isVoiceGroup(unsigned int handle)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return false;
-    return player.get()->isVoiceGroup(handle);
+    return pin.get()->isVoiceGroup(handle);
   }
 
   /// Checks whether a voice group is empty. SoLoud automatically trims
@@ -3976,9 +4664,10 @@ extern "C"
   /// Return true if the group handle doesn't have any voices.
   FFI_PLUGIN_EXPORT int isVoiceGroupEmpty(unsigned int handle)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return false;
-    return player.get()->isVoiceGroupEmpty(handle);
+    return pin.get()->isVoiceGroupEmpty(handle);
   }
 
   /////////////////////////////////////////
@@ -3988,11 +4677,12 @@ extern "C"
   /// Smoothly change the global volume over specified time.
   FFI_PLUGIN_EXPORT enum PlayerErrors fadeGlobalVolume(float to, float time)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (!allFinite(to, time))
       return invalidParameter;
-    player.get()->fadeGlobalVolume(to, time);
+    pin.get()->fadeGlobalVolume(to, time);
     return noError;
   }
 
@@ -4000,13 +4690,14 @@ extern "C"
   FFI_PLUGIN_EXPORT enum PlayerErrors fadeVolume(unsigned int handle, float to,
                                                  float time)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
-    if (!player.get()->isValidHandle(handle))
+    if (!pin.get()->isValidHandle(handle))
       return soundHandleNotFound;
     if (!allFinite(to, time))
       return invalidParameter;
-    player.get()->fadeVolume(handle, to, time);
+    pin.get()->fadeVolume(handle, to, time);
     return noError;
   }
 
@@ -4014,13 +4705,14 @@ extern "C"
   FFI_PLUGIN_EXPORT enum PlayerErrors fadePan(unsigned int handle, float to,
                                               float time)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
-    if (!player.get()->isValidHandle(handle))
+    if (!pin.get()->isValidHandle(handle))
       return soundHandleNotFound;
     if (!allFinite(to, time))
       return invalidParameter;
-    player.get()->fadePan(handle, to, time);
+    pin.get()->fadePan(handle, to, time);
     return noError;
   }
 
@@ -4028,13 +4720,14 @@ extern "C"
   FFI_PLUGIN_EXPORT enum PlayerErrors
   fadeRelativePlaySpeed(unsigned int handle, float to, float time)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
-    if (!player.get()->isValidHandle(handle))
+    if (!pin.get()->isValidHandle(handle))
       return soundHandleNotFound;
     if (!allFinite(to, time))
       return invalidParameter;
-    player.get()->fadeRelativePlaySpeed(handle, to, time);
+    pin.get()->fadeRelativePlaySpeed(handle, to, time);
     return noError;
   }
 
@@ -4042,13 +4735,14 @@ extern "C"
   FFI_PLUGIN_EXPORT enum PlayerErrors schedulePause(unsigned int handle,
                                                     float time)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
-    if (!player.get()->isValidHandle(handle))
+    if (!pin.get()->isValidHandle(handle))
       return soundHandleNotFound;
     if (!allFinite(time))
       return invalidParameter;
-    player.get()->schedulePause(handle, time);
+    pin.get()->schedulePause(handle, time);
     return noError;
   }
 
@@ -4056,27 +4750,55 @@ extern "C"
   FFI_PLUGIN_EXPORT enum PlayerErrors scheduleStop(unsigned int handle,
                                                    float time)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
-    if (!player.get()->isValidHandle(handle))
+    if (!pin.get()->isValidHandle(handle))
       return soundHandleNotFound;
     if (!allFinite(time))
       return invalidParameter;
-    player.get()->scheduleStop(handle, time);
+    pin.get()->scheduleStop(handle, time);
     return noError;
+  }
+
+  /// [scheduleStop] with a fade: the sound fades to silence over the
+  /// [fadeTime] seconds before the stop, which comes [time] seconds from
+  /// now, on that sample. When [time] is shorter than [fadeTime] the fade
+  /// starts now and takes the time there is. 0 is [scheduleStop].
+  ///
+  /// Returns [PlayerErrors.noError] if success, [PlayerErrors.backendNotInited]
+  /// if the engine is not initialized, [PlayerErrors.soundHandleNotFound] if
+  /// [handle] is not valid, [PlayerErrors.invalidParameter] if [time] or
+  /// [fadeTime] is not finite or [fadeTime] is negative.
+  FFI_PLUGIN_EXPORT enum PlayerErrors scheduleStopWithFade(
+      unsigned int handle, double time, double fadeTime)
+  {
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
+      return backendNotInited;
+    if (!pin.get()->isValidHandle(handle))
+      return soundHandleNotFound;
+    if (!allFinite(time, fadeTime) || fadeTime < 0)
+      return invalidParameter;
+    return noThrow([&]
+                   {
+                     pin.get()->scheduleStop(handle, time, fadeTime);
+                     return noError;
+                   });
   }
 
   /// Set fader to oscillate the volume at specified frequency.
   FFI_PLUGIN_EXPORT enum PlayerErrors
   oscillateVolume(unsigned int handle, float from, float to, float time)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
-    if (!player.get()->isValidHandle(handle))
+    if (!pin.get()->isValidHandle(handle))
       return soundHandleNotFound;
     if (!allFinite(from, to, time))
       return invalidParameter;
-    player.get()->oscillateVolume(handle, from, to, time);
+    pin.get()->oscillateVolume(handle, from, to, time);
     return noError;
   }
 
@@ -4084,13 +4806,14 @@ extern "C"
   FFI_PLUGIN_EXPORT enum PlayerErrors
   oscillatePan(unsigned int handle, float from, float to, float time)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
-    if (!player.get()->isValidHandle(handle))
+    if (!pin.get()->isValidHandle(handle))
       return soundHandleNotFound;
     if (!allFinite(from, to, time))
       return invalidParameter;
-    player.get()->oscillatePan(handle, from, to, time);
+    pin.get()->oscillatePan(handle, from, to, time);
     return noError;
   }
 
@@ -4099,13 +4822,14 @@ extern "C"
   oscillateRelativePlaySpeed(unsigned int handle, float from, float to,
                              float time)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
-    if (!player.get()->isValidHandle(handle))
+    if (!pin.get()->isValidHandle(handle))
       return soundHandleNotFound;
     if (!allFinite(from, to, time))
       return invalidParameter;
-    player.get()->oscillateRelativePlaySpeed(handle, from, to, time);
+    pin.get()->oscillateRelativePlaySpeed(handle, from, to, time);
     return noError;
   }
 
@@ -4113,11 +4837,12 @@ extern "C"
   FFI_PLUGIN_EXPORT enum PlayerErrors oscillateGlobalVolume(float from, float to,
                                                             float time)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (!allFinite(from, to, time))
       return invalidParameter;
-    player.get()->oscillateGlobalVolume(from, to, time);
+    pin.get()->oscillateGlobalVolume(from, to, time);
     return noError;
   }
 
@@ -4136,21 +4861,24 @@ extern "C"
   /// The filters a parameter operation on [handle] / [busId] addresses, and
   /// the voice handle to give them. Both 0 address the global filters. A bus
   /// that has not been played has no live filter instance to reach (see
-  /// BusData::handle).
-  static PlayerErrors filterParamTarget(unsigned int handle,
+  /// BusData::handle). [p] is the caller's pinned, initialized Player.
+  /// [sound] pins the sound the filters belong to, if any, for as long as
+  /// the caller uses them.
+  static PlayerErrors filterParamTarget(Player *p, unsigned int handle,
                                         unsigned int busId, Filters *&filters,
-                                        unsigned int &target)
+                                        unsigned int &target,
+                                        Player::SoundUse &sound)
   {
     filters = nullptr;
     target = 0;
     if (handle == 0 && busId == 0)
     {
-      filters = &player.get()->mFilters;
+      filters = &p->mFilters;
       return noError;
     }
     if (busId > 0)
     {
-      auto *busFilters = player.get()->findBusData(busId);
+      auto *busFilters = p->findBusData(busId);
       if (busFilters == nullptr)
         return busIdNotFound;
       if (busFilters->handle == 0)
@@ -4159,10 +4887,10 @@ extern "C"
       target = handle > 0 ? handle : busFilters->handle;
       return noError;
     }
-    auto *const s = player.get()->findByHandle(handle);
-    if (s == nullptr)
+    sound = p->useSoundByHandle(handle);
+    if (sound == nullptr)
       return soundHandleNotFound;
-    filters = s->filters.get();
+    filters = sound->filters.get();
     target = handle;
     return noError;
   }
@@ -4178,9 +4906,10 @@ extern "C"
   FFI_PLUGIN_EXPORT enum PlayerErrors
   isFilterActive(unsigned int soundHash, unsigned int busId, enum FilterType filterType, int *index)
   {
+    const PlayerPin pin(PlayerPinKind::operation);
     if (index != nullptr)
       *index = -1;
-    if (player.get() == nullptr || !player.get()->isInited())
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (index == nullptr)
       return nullPointer;
@@ -4188,19 +4917,19 @@ extern "C"
       return invalidParameter;
 
     if (soundHash == 0 && busId == 0)
-      *index = player.get()->mFilters.isFilterActive(filterType);
+      *index = pin.get()->mFilters.isFilterActive(filterType);
     else
     {
       if (soundHash != 0)
       {
-        auto const s = player.get()->findByHash(soundHash);
+        auto const s = pin.get()->useSoundByHash(soundHash);
         if (s == nullptr)
           return soundHashNotFound;
         *index = s->filters->isFilterActive(filterType);
       }
       else
       {
-        auto *busData = player.get()->findBusData(busId);
+        auto *busData = pin.get()->findBusData(busId);
         if (busData == nullptr)
           return busIdNotFound;
         *index = busData->filters.isFilterActive(filterType);
@@ -4238,16 +4967,17 @@ extern "C"
   getFilterParamNamesBounded(enum FilterType filterType, int *paramsCount,
                              char **names, int capacity)
   {
+    const PlayerPin pin(PlayerPinKind::operation);
     if (paramsCount != nullptr)
       *paramsCount = 0;
-    if (player.get() == nullptr || !player.get()->isInited())
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (paramsCount == nullptr)
       return nullPointer;
     if (capacity < 0 || (capacity > 0 && names == nullptr))
       return invalidParameter;
     std::vector<std::string> pNames =
-        player.get()->mFilters.getFilterParamNames(filterType);
+        pin.get()->mFilters.getFilterParamNames(filterType);
     *paramsCount = static_cast<int>(pNames.size());
     const int n = std::min(*paramsCount, capacity);
     for (int i = 0; i < n; i++)
@@ -4264,36 +4994,80 @@ extern "C"
   /// [busId] the bus to check the filter.
   /// If both [soundHash] and [busId] are =0 this function searches in the global filters.
   /// [filterType] filter to add.
+  /// [position] where to add it in the stack, `0` first: the filters from
+  /// there move up by one. `-1` adds it last.
   /// Returns [PlayerErrors.noError] if no errors.
   FFI_PLUGIN_EXPORT enum PlayerErrors addFilter(unsigned int soundHash,
                                                 unsigned int busId,
-                                                enum FilterType filterType)
+                                                enum FilterType filterType,
+                                                int position)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (!isValidFilterType(filterType))
       return invalidParameter;
     if (soundHash == 0 && busId == 0)
       return noThrow([&]
-                   { return player.get()->mFilters.addFilter(filterType); });
+                   { return pin.get()->mFilters.addFilter(filterType, -1, position); });
 
     if (soundHash != 0)
     {
-      auto const s = player.get()->findByHash(soundHash);
+      auto const s = pin.get()->useSoundByHash(soundHash);
       if (s == nullptr)
         return soundHashNotFound;
       return noThrow([&]
-                   { auto lk = player.get()->lockSounds(); return s->filters->addFilter(filterType); });
+                   { auto lk = pin.get()->lockSounds(); return s->filters->addFilter(filterType, -1, position); });
     }
     else
     {
-      auto *busFilters = player.get()->findBusData(busId);
+      auto *busFilters = pin.get()->findBusData(busId);
       if (busFilters == nullptr)
         return busIdNotFound;
       return noThrow([&]
-                   { return busFilters->filters.addFilter(filterType); });
+                   { return busFilters->filters.addFilter(filterType, -1, position); });
     }
     return PlayerErrors::noError;
+  }
+
+  /// Move the active filter [filterType] (with [customFilterId] for a custom
+  /// filter) of [soundHash], [busId] or the global filters to [position] in
+  /// the stack, `0` first. The filters between move by one, and every
+  /// filter keeps its parameter values, fades and oscillations.
+  /// Returns [PlayerErrors.filterNotFound] when the filter is not active and
+  /// [PlayerErrors.invalidParameter] when [position] is not the index of an
+  /// active filter.
+  FFI_PLUGIN_EXPORT enum PlayerErrors moveFilter(unsigned int soundHash,
+                                                 unsigned int busId,
+                                                 enum FilterType filterType,
+                                                 int customFilterId,
+                                                 int position)
+  {
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
+      return backendNotInited;
+    if (!isValidFilterType(filterType))
+      return invalidParameter;
+    if (filterType == FilterType::CustomFilter &&
+        (customFilterId < 0 || customFilterId >= FILTERS_PER_STREAM))
+      return invalidParameter;
+    if (soundHash == 0 && busId == 0)
+      return noThrow([&]
+                   { return pin.get()->mFilters.moveFilter(filterType, customFilterId, position); });
+
+    if (soundHash != 0)
+    {
+      auto const s = pin.get()->useSoundByHash(soundHash);
+      if (s == nullptr)
+        return soundHashNotFound;
+      return noThrow([&]
+                   { auto lk = pin.get()->lockSounds(); return s->filters->moveFilter(filterType, customFilterId, position); });
+    }
+    auto *busFilters = pin.get()->findBusData(busId);
+    if (busFilters == nullptr)
+      return busIdNotFound;
+    return noThrow([&]
+                 { return busFilters->filters.moveFilter(filterType, customFilterId, position); });
   }
 
   /// Remove the filter [filterType] from [soundHash]. If [soundHash]==0 the
@@ -4308,28 +5082,29 @@ extern "C"
                                                    unsigned int busId,
                                                    enum FilterType filterType)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (!isValidFilterType(filterType))
       return invalidParameter;
     if (soundHash == 0 && busId == 0)
     {
-      if (!player.get()->mFilters.removeFilter(filterType))
+      if (!pin.get()->mFilters.removeFilter(filterType))
         return filterNotFound;
     }
     else
     {
       if (soundHash != 0)
       {
-        auto const s = player.get()->findByHash(soundHash);
+        auto const s = pin.get()->useSoundByHash(soundHash);
         if (s == nullptr)
           return soundHashNotFound;
-        if (auto lk = player.get()->lockSounds(); !s->filters->removeFilter(filterType))
+        if (auto lk = pin.get()->lockSounds(); !s->filters->removeFilter(filterType))
           return filterNotFound;
       }
       else
       {
-        auto *busFilters = player.get()->findBusData(busId);
+        auto *busFilters = pin.get()->findBusData(busId);
         if (busFilters == nullptr)
           return busIdNotFound;
         if (!busFilters->filters.removeFilter(filterType))
@@ -4338,6 +5113,123 @@ extern "C"
     }
 
     return PlayerErrors::noError;
+  }
+
+  /// The checks the filter fade exports share, on the caller's pinned Player
+  /// [p]. [customFilterId] is read only for the custom filter.
+  static PlayerErrors checkFilterFadeArgs(Player *p, enum FilterType filterType,
+                                          int customFilterId)
+  {
+    if (p == nullptr || !p->isInited())
+      return backendNotInited;
+    if (!isValidFilterType(filterType))
+      return invalidParameter;
+    if (filterType == FilterType::CustomFilter &&
+        (customFilterId < 0 || customFilterId >= FILTERS_PER_STREAM))
+      return invalidParameter;
+    return noError;
+  }
+
+  /// [addFilter], or [addCustomFilter] when [filterType] is the custom
+  /// filter, with a fade in of [fadeTime] seconds. A filter that is fading
+  /// out ([fadeOutFilter]) fades back in instead.
+  FFI_PLUGIN_EXPORT enum PlayerErrors addFilterWithFade(
+      unsigned int soundHash, unsigned int busId, enum FilterType filterType,
+      int customFilterId, int position, double fadeTime)
+  {
+    const PlayerPin pin(PlayerPinKind::operation);
+    const PlayerErrors check = checkFilterFadeArgs(pin.get(), filterType, customFilterId);
+    if (check != noError)
+      return check;
+    if (!std::isfinite(fadeTime) || fadeTime < 0)
+      return invalidParameter;
+    const int id = filterType == FilterType::CustomFilter ? customFilterId : -1;
+    if (soundHash == 0 && busId == 0)
+      return noThrow([&]
+                   { return pin.get()->mFilters.addFilter(filterType, id, position, fadeTime); });
+
+    if (soundHash != 0)
+    {
+      auto const s = pin.get()->useSoundByHash(soundHash);
+      if (s == nullptr)
+        return soundHashNotFound;
+      return noThrow([&]
+                   { auto lk = pin.get()->lockSounds(); return s->filters->addFilter(filterType, id, position, fadeTime); });
+    }
+    auto *busFilters = pin.get()->findBusData(busId);
+    if (busFilters == nullptr)
+      return busIdNotFound;
+    return noThrow([&]
+                 { return busFilters->filters.addFilter(filterType, id, position, fadeTime); });
+  }
+
+  /// Start the fade out of an active filter over [fadeTime] seconds, before
+  /// it is removed (see [getFilterFadeOutState]).
+  FFI_PLUGIN_EXPORT enum PlayerErrors fadeOutFilter(
+      unsigned int soundHash, unsigned int busId, enum FilterType filterType,
+      int customFilterId, double fadeTime)
+  {
+    const PlayerPin pin(PlayerPinKind::operation);
+    const PlayerErrors check = checkFilterFadeArgs(pin.get(), filterType, customFilterId);
+    if (check != noError)
+      return check;
+    if (!std::isfinite(fadeTime) || fadeTime < 0)
+      return invalidParameter;
+    // A fade is the work of the mixer: while the audio device is not running
+    // it would not advance. Nothing is heard then, so the filter is silenced
+    // at once.
+    if (pin.get()->getAudioDeviceState() != audioDeviceStarted)
+      fadeTime = 0;
+    if (soundHash == 0 && busId == 0)
+      return noThrow([&]
+                   { return pin.get()->mFilters.fadeOutFilter(filterType, customFilterId, fadeTime); });
+
+    if (soundHash != 0)
+    {
+      auto const s = pin.get()->useSoundByHash(soundHash);
+      if (s == nullptr)
+        return soundHashNotFound;
+      return noThrow([&]
+                   { auto lk = pin.get()->lockSounds(); return s->filters->fadeOutFilter(filterType, customFilterId, fadeTime); });
+    }
+    auto *busFilters = pin.get()->findBusData(busId);
+    if (busFilters == nullptr)
+      return busIdNotFound;
+    return noThrow([&]
+                 { return busFilters->filters.fadeOutFilter(filterType, customFilterId, fadeTime); });
+  }
+
+  /// Where the fade out of a filter is: [state] receives 0 (not fading out),
+  /// 1 (fading out) or 2 (faded out).
+  FFI_PLUGIN_EXPORT enum PlayerErrors getFilterFadeOutState(
+      unsigned int soundHash, unsigned int busId, enum FilterType filterType,
+      int customFilterId, int *state)
+  {
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (state != nullptr)
+      *state = 0;
+    const PlayerErrors check = checkFilterFadeArgs(pin.get(), filterType, customFilterId);
+    if (check != noError)
+      return check;
+    if (state == nullptr)
+      return nullPointer;
+    if (soundHash == 0 && busId == 0)
+      return noThrow([&]
+                   { *state = pin.get()->mFilters.getFilterFadeOutState(filterType, customFilterId); return noError; });
+
+    if (soundHash != 0)
+    {
+      auto const s = pin.get()->useSoundByHash(soundHash);
+      if (s == nullptr)
+        return soundHashNotFound;
+      return noThrow([&]
+                   { auto lk = pin.get()->lockSounds(); *state = s->filters->getFilterFadeOutState(filterType, customFilterId); return noError; });
+    }
+    auto *busFilters = pin.get()->findBusData(busId);
+    if (busFilters == nullptr)
+      return busIdNotFound;
+    return noThrow([&]
+                 { *state = busFilters->filters.getFilterFadeOutState(filterType, customFilterId); return noError; });
   }
 
   /// Set the effect parameter with id [attributeId]
@@ -4357,13 +5249,16 @@ extern "C"
                                                       int attributeId,
                                                       float value)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (!isValidFilterType(filterType))
       return invalidParameter;
     Filters *filters = nullptr;
     unsigned int target = 0;
-    const PlayerErrors e = filterParamTarget(handle, busId, filters, target);
+    Player::SoundUse sound;
+    const PlayerErrors e =
+        filterParamTarget(pin.get(), handle, busId, filters, target, sound);
     if (e != noError)
       return e;
     if (!allFinite(value))
@@ -4387,9 +5282,10 @@ extern "C"
                                                       int attributeId,
                                                       float *filterValue)
   {
+    const PlayerPin pin(PlayerPinKind::operation);
     if (filterValue != nullptr)
       *filterValue = 9999.0f;
-    if (player.get() == nullptr || !player.get()->isInited())
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (filterValue == nullptr)
       return nullPointer;
@@ -4397,7 +5293,9 @@ extern "C"
       return invalidParameter;
     Filters *filters = nullptr;
     unsigned int target = 0;
-    PlayerErrors e = filterParamTarget(handle, busId, filters, target);
+    Player::SoundUse sound;
+    PlayerErrors e =
+        filterParamTarget(pin.get(), handle, busId, filters, target, sound);
     if (e != noError)
       return e;
     e = filters->getFilterParams(target, filterType, attributeId, filterValue);
@@ -4425,13 +5323,16 @@ extern "C"
   fadeFilterParameter(unsigned int handle, unsigned int busId, enum FilterType filterType,
                       int attributeId, float to, float time)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (!isValidFilterType(filterType))
       return invalidParameter;
     Filters *filters = nullptr;
     unsigned int target = 0;
-    const PlayerErrors e = filterParamTarget(handle, busId, filters, target);
+    Player::SoundUse sound;
+    const PlayerErrors e =
+        filterParamTarget(pin.get(), handle, busId, filters, target, sound);
     if (e != noError)
       return e;
     if (!allFinite(to, time))
@@ -4456,13 +5357,16 @@ extern "C"
   oscillateFilterParameter(unsigned int handle, unsigned int busId, enum FilterType filterType,
                            int attributeId, float from, float to, float time)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (!isValidFilterType(filterType))
       return invalidParameter;
     Filters *filters = nullptr;
     unsigned int target = 0;
-    const PlayerErrors e = filterParamTarget(handle, busId, filters, target);
+    Player::SoundUse sound;
+    const PlayerErrors e =
+        filterParamTarget(pin.get(), handle, busId, filters, target, sound);
     if (e != noError)
       return e;
     if (!allFinite(from, to, time))
@@ -4573,14 +5477,15 @@ extern "C"
       bool singleInstance, const char *webJsCallbackName,
       bool mustTickWhenInaudible, bool killWhenInaudible)
   {
+    const PlayerPin pin(PlayerPinKind::operation);
     if (hash != nullptr)
       *hash = 0;
-    if (player.get() == nullptr || !player.get()->isInited())
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (hash == nullptr)
       return nullPointer;
     return noThrow([&]
-                   { return player.get()->createCustomAudioSource(
+                   { return pin.get()->createCustomAudioSource(
         *hash, sampleRate, channels, callback, userData, lifecycleCallback,
         singleInstance, webJsCallbackName, mustTickWhenInaudible,
         killWhenInaudible); });
@@ -4588,33 +5493,34 @@ extern "C"
 
   FFI_PLUGIN_EXPORT enum PlayerErrors
   addCustomFilter(unsigned int soundHash, unsigned int busId,
-                  int customFilterId)
+                  int customFilterId, int position)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (customFilterId < 0 || customFilterId >= FILTERS_PER_STREAM)
       return invalidParameter;
     if (soundHash == 0 && busId == 0)
       return noThrow([&]
-                   { return player.get()->mFilters.addFilter(FilterType::CustomFilter,
-                                              customFilterId); });
+                   { return pin.get()->mFilters.addFilter(FilterType::CustomFilter,
+                                              customFilterId, position); });
 
     if (soundHash != 0)
     {
-      auto const s = player.get()->findByHash(soundHash);
+      auto const s = pin.get()->useSoundByHash(soundHash);
       if (s == nullptr)
         return soundHashNotFound;
       return noThrow([&]
-                   { auto lk = player.get()->lockSounds(); return s->filters->addFilter(FilterType::CustomFilter, customFilterId); });
+                   { auto lk = pin.get()->lockSounds(); return s->filters->addFilter(FilterType::CustomFilter, customFilterId, position); });
     }
     else
     {
-      auto *busFilters = player.get()->findBusData(busId);
+      auto *busFilters = pin.get()->findBusData(busId);
       if (busFilters == nullptr)
         return busIdNotFound;
       return noThrow([&]
                    { return busFilters->filters.addFilter(FilterType::CustomFilter,
-                                           customFilterId); });
+                                           customFilterId, position); });
     }
   }
 
@@ -4622,27 +5528,28 @@ extern "C"
   removeCustomFilter(unsigned int soundHash, unsigned int busId,
                      int customFilterId)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (customFilterId < 0 || customFilterId >= FILTERS_PER_STREAM)
       return invalidParameter;
     if (soundHash == 0 && busId == 0)
     {
-      if (!player.get()->mFilters.removeFilter(FilterType::CustomFilter,
+      if (!pin.get()->mFilters.removeFilter(FilterType::CustomFilter,
                                                customFilterId))
         return filterNotFound;
     }
     else if (soundHash != 0)
     {
-      auto const s = player.get()->findByHash(soundHash);
+      auto const s = pin.get()->useSoundByHash(soundHash);
       if (s == nullptr)
         return soundHashNotFound;
-      if (auto lk = player.get()->lockSounds(); !s->filters->removeFilter(FilterType::CustomFilter, customFilterId))
+      if (auto lk = pin.get()->lockSounds(); !s->filters->removeFilter(FilterType::CustomFilter, customFilterId))
         return filterNotFound;
     }
     else
     {
-      auto *busFilters = player.get()->findBusData(busId);
+      auto *busFilters = pin.get()->findBusData(busId);
       if (busFilters == nullptr)
         return busIdNotFound;
       if (!busFilters->filters.removeFilter(FilterType::CustomFilter,
@@ -4656,9 +5563,10 @@ extern "C"
   isCustomFilterActive(unsigned int soundHash, unsigned int busId,
                        int customFilterId, int *index)
   {
+    const PlayerPin pin(PlayerPinKind::operation);
     if (index != nullptr)
       *index = -1;
-    if (player.get() == nullptr || !player.get()->isInited())
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (index == nullptr)
       return nullPointer;
@@ -4667,12 +5575,12 @@ extern "C"
 
     if (soundHash == 0 && busId == 0)
     {
-      *index = player.get()->mFilters.isFilterActive(FilterType::CustomFilter,
-                                                     customFilterId);
+      *index = pin.get()->mFilters.isFilterActive(FilterType::CustomFilter,
+                                                  customFilterId);
     }
     else if (soundHash != 0)
     {
-      auto const s = player.get()->findByHash(soundHash);
+      auto const s = pin.get()->useSoundByHash(soundHash);
       if (s == nullptr)
         return soundHashNotFound;
       *index =
@@ -4680,7 +5588,7 @@ extern "C"
     }
     else
     {
-      auto *busData = player.get()->findBusData(busId);
+      auto *busData = pin.get()->findBusData(busId);
       if (busData == nullptr)
         return busIdNotFound;
       *index = busData->filters.isFilterActive(FilterType::CustomFilter,
@@ -4694,26 +5602,29 @@ extern "C"
       SoLoudFilterDspCallback_t callback, void *userData,
       unsigned int numParams, const char *webJsCallbackName)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (customFilterId < 0 || customFilterId >= FILTERS_PER_STREAM)
       return invalidParameter;
 
     Filters *targetFilters = nullptr;
+    // Pins the sound while its filters are used (see Player::SoundUse).
+    Player::SoundUse sound;
     if (soundHash == 0 && busId == 0)
     {
-      targetFilters = &player.get()->mFilters;
+      targetFilters = &pin.get()->mFilters;
     }
     else if (soundHash != 0)
     {
-      auto const s = player.get()->findByHash(soundHash);
-      if (s == nullptr)
+      sound = pin.get()->useSoundByHash(soundHash);
+      if (sound == nullptr)
         return soundHashNotFound;
-      targetFilters = s->filters.get();
+      targetFilters = sound->filters.get();
     }
     else
     {
-      auto *busData = player.get()->findBusData(busId);
+      auto *busData = pin.get()->findBusData(busId);
       if (busData == nullptr)
         return busIdNotFound;
       targetFilters = &busData->filters;
@@ -4726,17 +5637,17 @@ extern "C"
 
     // A global custom filter runs in the device callback under the global
     // filter lock, a voice or bus one under the audio mutex: hold both.
-    if (player.get() != nullptr && player.get()->isInited())
+    if (pin.get() != nullptr && pin.get()->isInited())
     {
-      player.get()->soloud.lockAudioMutex_internal();
-      player.get()->soloud.lockGlobalFilters_internal();
+      pin.get()->soloud.lockAudioMutex_internal();
+      pin.get()->soloud.lockGlobalFilters_internal();
     }
     cf->setCallback(callback, userData, numParams);
     cf->setWebJsCallbackName(webJsCallbackName);
-    if (player.get() != nullptr && player.get()->isInited())
+    if (pin.get() != nullptr && pin.get()->isInited())
     {
-      player.get()->soloud.unlockGlobalFilters_internal();
-      player.get()->soloud.unlockAudioMutex_internal();
+      pin.get()->soloud.unlockGlobalFilters_internal();
+      pin.get()->soloud.unlockAudioMutex_internal();
     }
     return noError;
   }
@@ -4746,7 +5657,8 @@ extern "C"
       unsigned int paramIndex, const char *name, float minVal, float maxVal,
       float defaultVal)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (customFilterId < 0 || customFilterId >= FILTERS_PER_STREAM)
       return invalidParameter;
@@ -4754,20 +5666,22 @@ extern "C"
       return invalidParameter;
 
     Filters *targetFilters = nullptr;
+    // Pins the sound while its filters are used (see Player::SoundUse).
+    Player::SoundUse sound;
     if (soundHash == 0 && busId == 0)
     {
-      targetFilters = &player.get()->mFilters;
+      targetFilters = &pin.get()->mFilters;
     }
     else if (soundHash != 0)
     {
-      auto const s = player.get()->findByHash(soundHash);
-      if (s == nullptr)
+      sound = pin.get()->useSoundByHash(soundHash);
+      if (sound == nullptr)
         return soundHashNotFound;
-      targetFilters = s->filters.get();
+      targetFilters = sound->filters.get();
     }
     else
     {
-      auto *busData = player.get()->findBusData(busId);
+      auto *busData = pin.get()->findBusData(busId);
       if (busData == nullptr)
         return busIdNotFound;
       targetFilters = &busData->filters;
@@ -4794,13 +5708,16 @@ extern "C"
   setCustomFilterParams(unsigned int handle, unsigned int busId,
                         int customFilterId, int attributeId, float value)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (customFilterId < 0 || customFilterId >= FILTERS_PER_STREAM)
       return invalidParameter;
     Filters *filters = nullptr;
     unsigned int target = 0;
-    const PlayerErrors e = filterParamTarget(handle, busId, filters, target);
+    Player::SoundUse sound;
+    const PlayerErrors e =
+        filterParamTarget(pin.get(), handle, busId, filters, target, sound);
     if (e != noError)
       return e;
     if (!allFinite(value))
@@ -4814,9 +5731,10 @@ extern "C"
                         int customFilterId, int attributeId,
                         float *filterValue)
   {
+    const PlayerPin pin(PlayerPinKind::operation);
     if (filterValue != nullptr)
       *filterValue = 9999.0f;
-    if (player.get() == nullptr || !player.get()->isInited())
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (filterValue == nullptr)
       return nullPointer;
@@ -4824,7 +5742,9 @@ extern "C"
       return invalidParameter;
     Filters *filters = nullptr;
     unsigned int target = 0;
-    PlayerErrors e = filterParamTarget(handle, busId, filters, target);
+    Player::SoundUse sound;
+    PlayerErrors e =
+        filterParamTarget(pin.get(), handle, busId, filters, target, sound);
     if (e != noError)
       return e;
     e = filters->getFilterParams(target, FilterType::CustomFilter, attributeId,
@@ -4841,13 +5761,16 @@ extern "C"
                             int customFilterId, int attributeId, float to,
                             float time)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (customFilterId < 0 || customFilterId >= FILTERS_PER_STREAM)
       return invalidParameter;
     Filters *filters = nullptr;
     unsigned int target = 0;
-    const PlayerErrors e = filterParamTarget(handle, busId, filters, target);
+    Player::SoundUse sound;
+    const PlayerErrors e =
+        filterParamTarget(pin.get(), handle, busId, filters, target, sound);
     if (e != noError)
       return e;
     if (!allFinite(to, time))
@@ -4862,13 +5785,16 @@ extern "C"
                                  int customFilterId, int attributeId,
                                  float from, float to, float time)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     if (customFilterId < 0 || customFilterId >= FILTERS_PER_STREAM)
       return invalidParameter;
     Filters *filters = nullptr;
     unsigned int target = 0;
-    const PlayerErrors e = filterParamTarget(handle, busId, filters, target);
+    Player::SoundUse sound;
+    const PlayerErrors e =
+        filterParamTarget(pin.get(), handle, busId, filters, target, sound);
     if (e != noError)
       return e;
     if (!allFinite(from, to, time))
@@ -4899,10 +5825,11 @@ extern "C"
                                         bool looping, double loopingStartAt,
                                         unsigned int *handle)
   {
+    const PlayerPin pin(PlayerPinKind::operation);
     if (handle != nullptr)
       *handle = 0;
-    if (player.get() == nullptr || !player.get()->isInited() ||
-        player.get()->getSoundsCount() == 0)
+    if (pin.get() == nullptr || !pin.get()->isInited() ||
+        pin.get()->getSoundsCount() == 0)
       return backendNotInited;
     if (handle == nullptr)
       return nullPointer;
@@ -4911,7 +5838,7 @@ extern "C"
       return invalidParameter;
 
     return noThrow([&]
-                   { return player.get()->play3d(
+                   { return pin.get()->play3d(
                          soundHash, *handle, busId, posX, posY, posZ, velX,
                          velY, velZ, volume, paused, looping, loopingStartAt,
                          0, -1, -1, 1.0f); });
@@ -4929,10 +5856,11 @@ extern "C"
       float volume, bool paused, bool looping, double loopingStartAt,
       double loopingEndAt, int loopingStartOffsetAt, int loopingEndOffsetAt, float scale, unsigned int *handle)
   {
+    const PlayerPin pin(PlayerPinKind::operation);
     if (handle != nullptr)
       *handle = 0;
-    if (player.get() == nullptr || !player.get()->isInited() ||
-        player.get()->getSoundsCount() == 0)
+    if (pin.get() == nullptr || !pin.get()->isInited() ||
+        pin.get()->getSoundsCount() == 0)
       return backendNotInited;
     if (handle == nullptr)
       return nullPointer;
@@ -4941,11 +5869,43 @@ extern "C"
       return invalidParameter;
 
     return noThrow([&]
-                   { return player.get()->play3d(
+                   { return pin.get()->play3d(
                          soundHash, *handle, busId, posX, posY, posZ, velX,
                          velY, velZ, volume, paused, looping, loopingStartAt,
                          loopingEndAt, loopingStartOffsetAt,
                          loopingEndOffsetAt, scale); });
+  }
+
+  /// [play3dWithLoopPoints] with a fade in, see [playWithFadeIn].
+  ///
+  /// This additive entry point preserves the ABI of [play3dWithLoopPoints].
+  FFI_PLUGIN_EXPORT PlayerErrors play3dWithFadeIn(
+      unsigned int soundHash, unsigned int busId,
+      float posX, float posY, float posZ,
+      float velX, float velY, float velZ,
+      float volume, bool paused, bool looping, double loopingStartAt,
+      double loopingEndAt, int loopingStartOffsetAt, int loopingEndOffsetAt,
+      float scale, double fadeIn, unsigned int *handle)
+  {
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (handle != nullptr)
+      *handle = 0;
+    if (pin.get() == nullptr || !pin.get()->isInited() ||
+        pin.get()->getSoundsCount() == 0)
+      return backendNotInited;
+    if (handle == nullptr)
+      return nullPointer;
+    if (!allFinite(posX, posY, posZ, velX, velY, velZ, volume,
+                   loopingStartAt, loopingEndAt, scale, fadeIn) ||
+        fadeIn < 0)
+      return invalidParameter;
+
+    return noThrow([&]
+                   { return pin.get()->play3d(
+                         soundHash, *handle, busId, posX, posY, posZ, velX,
+                         velY, velZ, volume, paused, looping, loopingStartAt,
+                         loopingEndAt, loopingStartOffsetAt,
+                         loopingEndOffsetAt, scale, fadeIn); });
   }
 
   /// play3dClocked() is the 3d version of the playClocked() call.
@@ -4973,10 +5933,11 @@ extern "C"
       int loopingStartOffsetAt, int loopingEndOffsetAt,
       unsigned int *handle)
   {
+    const PlayerPin pin(PlayerPinKind::operation);
     if (handle != nullptr)
       *handle = 0;
-    if (player.get() == nullptr || !player.get()->isInited() ||
-        player.get()->getSoundsCount() == 0)
+    if (pin.get() == nullptr || !pin.get()->isInited() ||
+        pin.get()->getSoundsCount() == 0)
       return backendNotInited;
     if (handle == nullptr)
       return nullPointer;
@@ -4985,7 +5946,7 @@ extern "C"
       return invalidParameter;
 
     return noThrow([&]
-                   { return player.get()->play3dClocked(
+                   { return pin.get()->play3dClocked(
                          soundHash, *handle, soundTime, busId, posX, posY,
                          posZ, velX, velY, velZ, volume, scale, looping,
                          loopingStartAt, loopingEndAt, loopingStartOffsetAt,
@@ -5024,10 +5985,11 @@ extern "C"
       int loopingStartOffsetAt, int loopingEndOffsetAt,
       unsigned int *handle)
   {
+    const PlayerPin pin(PlayerPinKind::operation);
     if (handle != nullptr)
       *handle = 0;
-    if (player.get() == nullptr || !player.get()->isInited() ||
-        player.get()->getSoundsCount() == 0)
+    if (pin.get() == nullptr || !pin.get()->isInited() ||
+        pin.get()->getSoundsCount() == 0)
       return backendNotInited;
     if (handle == nullptr)
       return nullPointer;
@@ -5036,7 +5998,7 @@ extern "C"
       return invalidParameter;
 
     return noThrow([&]
-                   { return player.get()->play3dScheduled(
+                   { return pin.get()->play3dScheduled(
                          soundHash, *handle, atTime, duration, busId, posX,
                          posY, posZ, velX, velY, velZ, volume, scale, looping,
                          loopingStartAt, loopingEndAt, loopingStartOffsetAt,
@@ -5071,10 +6033,11 @@ extern "C"
       float posZ, float velX, float velY, float velZ, float volume,
       float scale, unsigned int *handle)
   {
+    const PlayerPin pin(PlayerPinKind::operation);
     if (handle != nullptr)
       *handle = 0;
-    if (player.get() == nullptr || !player.get()->isInited() ||
-        player.get()->getSoundsCount() == 0)
+    if (pin.get() == nullptr || !pin.get()->isInited() ||
+        pin.get()->getSoundsCount() == 0)
       return backendNotInited;
     if (handle == nullptr)
       return nullPointer;
@@ -5084,12 +6047,12 @@ extern "C"
       return invalidParameter;
     return noThrow([&]
                    { return clocked
-                                ? player.get()->play3dClocked(
+                                ? pin.get()->play3dClocked(
                                       soundHash, *handle, startTime, busId, posX,
                                       posY, posZ, velX, velY, velZ, volume,
                                       scale, false, 0.0, 0.0, -1, -1,
                                       repeatEvery)
-                                : player.get()->play3dScheduled(
+                                : pin.get()->play3dScheduled(
                                       soundHash, *handle, startTime, duration,
                                       busId, posX, posY, posZ, velX, velY,
                                       velZ, volume, scale, false, 0.0, 0.0,
@@ -5108,20 +6071,22 @@ extern "C"
   /// and that the environment is dry air at around 20 degrees Celsius.
   FFI_PLUGIN_EXPORT void set3dSoundSpeed(float speed)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
     if (!allFinite(speed))
       return;
-    player.get()->set3dSoundSpeed(speed);
-    player.get()->autoUpdate3dAudio();
+    pin.get()->set3dSoundSpeed(speed);
+    pin.get()->autoUpdate3dAudio();
   }
 
   /// Get the sound speed
   FFI_PLUGIN_EXPORT float get3dSoundSpeed()
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return 0.0f;
-    return player.get()->get3dSoundSpeed();
+    return pin.get()->get3dSoundSpeed();
   }
 
   /// You can set the position, at-vector, up-vector and velocity
@@ -5131,61 +6096,66 @@ extern "C"
                           float atY, float atZ, float upX, float upY, float upZ,
                           float velocityX, float velocityY, float velocityZ)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
     if (!allFinite(posX, posY, posZ, atX, atY, atZ, upX, upY, upZ, velocityX,
                    velocityY, velocityZ))
       return;
-    player.get()->set3dListenerParameters(posX, posY, posZ, atX, atY, atZ, upX,
+    pin.get()->set3dListenerParameters(posX, posY, posZ, atX, atY, atZ, upX,
                                           upY, upZ, velocityX, velocityY,
                                           velocityZ);
-    player.get()->autoUpdate3dAudio();
+    pin.get()->autoUpdate3dAudio();
   }
 
   /// You can set the position parameter of the 3d audio listener
   FFI_PLUGIN_EXPORT void set3dListenerPosition(float posX, float posY,
                                                float posZ)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
     if (!allFinite(posX, posY, posZ))
       return;
-    player.get()->set3dListenerPosition(posX, posY, posZ);
-    player.get()->autoUpdate3dAudio();
+    pin.get()->set3dListenerPosition(posX, posY, posZ);
+    pin.get()->autoUpdate3dAudio();
   }
 
   /// You can set the "at" vector parameter of the 3d audio listener
   FFI_PLUGIN_EXPORT void set3dListenerAt(float atX, float atY, float atZ)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
     if (!allFinite(atX, atY, atZ))
       return;
-    player.get()->set3dListenerAt(atX, atY, atZ);
-    player.get()->autoUpdate3dAudio();
+    pin.get()->set3dListenerAt(atX, atY, atZ);
+    pin.get()->autoUpdate3dAudio();
   }
 
   /// You can set the "up" vector parameter of the 3d audio listener
   FFI_PLUGIN_EXPORT void set3dListenerUp(float upX, float upY, float upZ)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
     if (!allFinite(upX, upY, upZ))
       return;
-    player.get()->set3dListenerUp(upX, upY, upZ);
-    player.get()->autoUpdate3dAudio();
+    pin.get()->set3dListenerUp(upX, upY, upZ);
+    pin.get()->autoUpdate3dAudio();
   }
 
   /// You can set the listener's velocity vector parameter
   FFI_PLUGIN_EXPORT void set3dListenerVelocity(float velocityX, float velocityY,
                                                float velocityZ)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
     if (!allFinite(velocityX, velocityY, velocityZ))
       return;
-    player.get()->set3dListenerVelocity(velocityX, velocityY, velocityZ);
-    player.get()->autoUpdate3dAudio();
+    pin.get()->set3dListenerVelocity(velocityX, velocityY, velocityZ);
+    pin.get()->autoUpdate3dAudio();
   }
 
   /// You can set the position and velocity parameters of a live
@@ -5195,37 +6165,40 @@ extern "C"
                                                float velocityX, float velocityY,
                                                float velocityZ)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
     if (!allFinite(posX, posY, posZ, velocityX, velocityY, velocityZ))
       return;
-    player.get()->set3dSourceParameters(handle, posX, posY, posZ, velocityX,
+    pin.get()->set3dSourceParameters(handle, posX, posY, posZ, velocityX,
                                         velocityY, velocityZ);
-    player.get()->autoUpdate3dAudio();
+    pin.get()->autoUpdate3dAudio();
   }
 
   /// You can set the position parameters of a live 3d audio source
   FFI_PLUGIN_EXPORT void set3dSourcePosition(unsigned int handle, float posX,
                                              float posY, float posZ)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
     if (!allFinite(posX, posY, posZ))
       return;
-    player.get()->set3dSourcePosition(handle, posX, posY, posZ);
-    player.get()->autoUpdate3dAudio();
+    pin.get()->set3dSourcePosition(handle, posX, posY, posZ);
+    pin.get()->autoUpdate3dAudio();
   }
 
   /// You can set the velocity parameters of a live 3d audio source
   FFI_PLUGIN_EXPORT void set3dSourceVelocity(unsigned int handle, float velocityX,
                                              float velocityY, float velocityZ)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
     if (!allFinite(velocityX, velocityY, velocityZ))
       return;
-    player.get()->set3dSourceVelocity(handle, velocityX, velocityY, velocityZ);
-    player.get()->autoUpdate3dAudio();
+    pin.get()->set3dSourceVelocity(handle, velocityX, velocityY, velocityZ);
+    pin.get()->autoUpdate3dAudio();
   }
 
   /// You can set the minimum and maximum distance parameters
@@ -5234,12 +6207,13 @@ extern "C"
                                                    float minDistance,
                                                    float maxDistance)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
     if (!allFinite(minDistance, maxDistance))
       return;
-    player.get()->set3dSourceMinMaxDistance(handle, minDistance, maxDistance);
-    player.get()->autoUpdate3dAudio();
+    pin.get()->set3dSourceMinMaxDistance(handle, minDistance, maxDistance);
+    pin.get()->autoUpdate3dAudio();
   }
 
   /// You can change the attenuation model and rolloff factor parameters of
@@ -5254,25 +6228,27 @@ extern "C"
                                                 unsigned int attenuationModel,
                                                 float attenuationRolloffFactor)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
     if (!allFinite(attenuationRolloffFactor))
       return;
-    player.get()->set3dSourceAttenuation(handle, attenuationModel,
+    pin.get()->set3dSourceAttenuation(handle, attenuationModel,
                                          attenuationRolloffFactor);
-    player.get()->autoUpdate3dAudio();
+    pin.get()->autoUpdate3dAudio();
   }
 
   /// You can change the doppler factor of a live 3d audio source
   FFI_PLUGIN_EXPORT void set3dSourceDopplerFactor(unsigned int handle,
                                                   float dopplerFactor)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
     if (!allFinite(dopplerFactor))
       return;
-    player.get()->set3dSourceDopplerFactor(handle, dopplerFactor);
-    player.get()->autoUpdate3dAudio();
+    pin.get()->set3dSourceDopplerFactor(handle, dopplerFactor);
+    pin.get()->autoUpdate3dAudio();
   }
 
   /// Set the minimum and maximum distance that every voice started later
@@ -5283,11 +6259,12 @@ extern "C"
                                                     float minDistance,
                                                     float maxDistance)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
     if (!allFinite(minDistance, maxDistance))
       return;
-    player.get()->set3dDefaultMinMaxDistance(soundHash, minDistance,
+    pin.get()->set3dDefaultMinMaxDistance(soundHash, minDistance,
                                              maxDistance);
   }
 
@@ -5299,11 +6276,12 @@ extern "C"
       unsigned int soundHash, unsigned int attenuationModel,
       float attenuationRolloffFactor)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
     if (!allFinite(attenuationRolloffFactor))
       return;
-    player.get()->set3dDefaultAttenuation(soundHash, attenuationModel,
+    pin.get()->set3dDefaultAttenuation(soundHash, attenuationModel,
                                           attenuationRolloffFactor);
   }
 
@@ -5313,11 +6291,12 @@ extern "C"
   FFI_PLUGIN_EXPORT void set3dDefaultDopplerFactor(unsigned int soundHash,
                                                    float dopplerFactor)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
     if (!allFinite(dopplerFactor))
       return;
-    player.get()->set3dDefaultDopplerFactor(soundHash, dopplerFactor);
+    pin.get()->set3dDefaultDopplerFactor(soundHash, dopplerFactor);
   }
 
   /// Enable or disable the automatic 3D update. By default every 3D setter
@@ -5330,17 +6309,19 @@ extern "C"
   /// init() restores the default (enabled).
   FFI_PLUGIN_EXPORT void set3dAutoUpdate(bool enabled)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
-    player.get()->set3dAutoUpdate(enabled);
+    pin.get()->set3dAutoUpdate(enabled);
   }
 
   /// Whether every 3D setter applies its change at once (the default).
   FFI_PLUGIN_EXPORT bool get3dAutoUpdate()
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return true;
-    return player.get()->get3dAutoUpdate();
+    return pin.get()->get3dAutoUpdate();
   }
 
   /// Recompute the 3D state (panning, attenuation, doppler) of all the 3D
@@ -5348,9 +6329,10 @@ extern "C"
   /// automatic 3D update is disabled with [set3dAutoUpdate].
   FFI_PLUGIN_EXPORT void update3dAudio()
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return;
-    player.get()->update3dAudio();
+    pin.get()->update3dAudio();
   }
 
   /////////////////////////////////////////
@@ -5392,12 +6374,13 @@ extern "C"
   /// Returns a unique bus ID (>0) to reference this bus in other calls.
   FFI_PLUGIN_EXPORT unsigned int createBus()
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return 0;
     unsigned int busId = 0;
     noThrow([&]
             {
-              busId = player.get()->createBus();
+              busId = pin.get()->createBus();
               return noError; });
     return busId;
   }
@@ -5406,9 +6389,10 @@ extern "C"
   /// Does not stop voices that were playing through the bus.
   FFI_PLUGIN_EXPORT void destroyBus(unsigned int busId)
   {
-    if (player.get() == nullptr)
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr)
       return;
-    player.get()->destroyBus(busId);
+    pin.get()->destroyBus(busId);
   }
 
   /// Play the bus itself on the main SoLoud engine so it becomes audible.
@@ -5431,20 +6415,21 @@ extern "C"
                                                       float volume, bool paused,
                                                       unsigned int *handle)
   {
+    const PlayerPin pin(PlayerPinKind::operation);
     // Zero it before the guard below: `Player::busPlayOnEngine()` always sets
     // it, but this early return would otherwise leave the caller's buffer
     // untouched. On the web that buffer comes from `_malloc()`, which does not
     // zero, so Dart would read uninitialized memory as a handle.
     if (handle != nullptr)
       *handle = 0;
-    if (player.get() == nullptr)
+    if (pin.get() == nullptr)
       return backendNotInited;
     if (handle == nullptr)
       return nullPointer;
     if (!allFinite(volume))
       return invalidParameter;
     return noThrow([&]
-                   { return player.get()->busPlayOnEngine(busId, volume,
+                   { return pin.get()->busPlayOnEngine(busId, volume,
                                                           paused, *handle); });
   }
 
@@ -5457,9 +6442,10 @@ extern "C"
   FFI_PLUGIN_EXPORT int busSetChannels(unsigned int busId,
                                        unsigned int channels)
   {
-    if (player.get() == nullptr)
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr)
       return -1;
-    return player.get()->busSetChannels(busId, channels);
+    return pin.get()->busSetChannels(busId, channels);
   }
 
   /// Enable or disable visualization for this bus. Its packets go to the
@@ -5477,14 +6463,15 @@ extern "C"
   FFI_PLUGIN_EXPORT enum PlayerErrors busSetVisualizationEnabled(
       unsigned int busId, bool enabled, int windowSize, int kind, int channel)
   {
-    if (player.get() == nullptr || !player.get()->isInited())
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !pin.get()->isInited())
       return backendNotInited;
     // The kind travels as a plain integer.
     if (kind < VISUALIZATION_WAVE || kind > VISUALIZATION_WAVE_AND_FFT)
       return invalidParameter;
     Analyzer::setDataCallback(dispatchVisualizationToDart);
     return noThrow([&]
-                   { return player.get()->busSetVisualizationEnabled(
+                   { return pin.get()->busSetVisualizationEnabled(
         busId, enabled, windowSize, static_cast<VisualizationKind>(kind),
         channel); });
   }
@@ -5495,9 +6482,39 @@ extern "C"
   /// Return 1 if enabled.
   FFI_PLUGIN_EXPORT int busGetVisualizationEnabled(unsigned int busId)
   {
-    if (player.get() == nullptr)
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr)
       return 0;
-    return player.get()->busIsVisualizationEnabled(busId) ? 1 : 0;
+    return pin.get()->busIsVisualizationEnabled(busId) ? 1 : 0;
+  }
+
+  /// Smooth the FFT data of this bus with factors of its own, in place of
+  /// the ones of [setFftSmoothing], which the bus no longer follows. They
+  /// are kept while the bus exists, with its visualization enabled or not.
+  ///
+  /// [busId] the bus ID. An unknown one is ignored.
+  /// [smooth] is the factor for a bin that falls (the decay), [attack] the
+  /// factor for a bin that rises. Both must be in the [0.0 ~ 1.0] range.
+  /// 0 = no smooth
+  /// 1 = full smooth
+  FFI_PLUGIN_EXPORT void busSetFftSmoothing(unsigned int busId, float smooth,
+                                            float attack)
+  {
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr || !allFinite(smooth, attack))
+      return;
+    pin.get()->busSetFftSmoothing(busId, smooth, attack);
+  }
+
+  /// Make the FFT data of this bus follow [setFftSmoothing] again.
+  ///
+  /// [busId] the bus ID. An unknown one is ignored.
+  FFI_PLUGIN_EXPORT void busResetFftSmoothing(unsigned int busId)
+  {
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr)
+      return;
+    pin.get()->busResetFftSmoothing(busId);
   }
 
   /// Get the approximate output volume for a specific channel of this bus.
@@ -5511,9 +6528,10 @@ extern "C"
   FFI_PLUGIN_EXPORT float busGetApproximateVolume(unsigned int busId,
                                                   unsigned int channel)
   {
-    if (player.get() == nullptr)
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr)
       return 0.0f;
-    return player.get()->busGetApproximateVolume(busId, channel);
+    return pin.get()->busGetApproximateVolume(busId, channel);
   }
 
   /// Move a live voice (identified by its handle) into this bus.
@@ -5526,9 +6544,10 @@ extern "C"
   FFI_PLUGIN_EXPORT void busAnnexSound(unsigned int busId,
                                        unsigned int voiceHandle)
   {
-    if (player.get() == nullptr)
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr)
       return;
-    player.get()->busAnnexSound(busId, voiceHandle);
+    pin.get()->busAnnexSound(busId, voiceHandle);
   }
 
   /// Get the number of voices currently playing through this bus.
@@ -5537,9 +6556,10 @@ extern "C"
   /// Returns the active voice count, or 0 if the bus is not found.
   FFI_PLUGIN_EXPORT unsigned int busGetActiveVoiceCount(unsigned int busId)
   {
-    if (player.get() == nullptr)
+    const PlayerPin pin(PlayerPinKind::operation);
+    if (pin.get() == nullptr)
       return 0;
-    return player.get()->busGetActiveVoiceCount(busId);
+    return pin.get()->busGetActiveVoiceCount(busId);
   }
 
   /////////////////////////////////////////
@@ -5665,20 +6685,21 @@ extern "C"
 
   /// Audio-thread barrier for VST3 unloading: returns once no mix that may
   /// have loaded a plugin pointer from the lookup table is still running.
-  /// Holds the lifetime lock only for the barrier itself, never across plugin
+  /// Pins the Player only for the barrier itself, never across plugin
   /// shutdown (which can close editor windows).
   ///
   /// Deliberately not a PlayerLease: a lease gives up while a teardown is
-  /// pending, and a barrier must never give up -- the device may still be
-  /// mixing until the teardown actually stops it. Taking the shared lock
-  /// unconditionally guarantees one of two outcomes: either this runs before
-  /// the teardown and synchronizes with the live mixer, or it waits for the
-  /// teardown to finish, by which point the device is stopped and the new
-  /// Player is not initialized, so nothing is mixing.
+  /// in progress, and a barrier must never give up -- the device may still be
+  /// mixing until the teardown actually stops it. Waiting for the pin
+  /// guarantees one of two outcomes: either this runs before the teardown
+  /// and synchronizes with the live mixer, or it waits for the teardown to
+  /// finish, by which point the device is stopped and the new Player is not
+  /// initialized, so nothing is mixing.
   static void vst3AudioThreadBarrier(void * /*userData*/)
   {
-    std::shared_lock<std::shared_mutex> lifetime(player_lifetime_mutex);
-    Player *p = player.get();
+    const PlayerPin pin(PlayerPinKind::operation,
+                        PlayerPin::WaitForTeardown{});
+    Player *p = pin.get();
     if (p != nullptr && p->isInited())
     {
       // Mixing (render worker or device callback) and the post-ring global
@@ -6088,8 +7109,20 @@ namespace soloud_fork
 
   bool InitDeinitTryLock::ownsLock() const { return mLock.owns_lock(); }
 
-  PlayerLifetimeSharedLock::PlayerLifetimeSharedLock()
-      : mLock(player_lifetime_mutex)
+  void withPlayerLifetimePin(void (*barrier)(Player *))
   {
+    const PlayerPin pin(PlayerPinKind::operation, PlayerPin::WaitForTeardown{});
+    barrier(pin.get());
+  }
+
+  PlayerErrors withPlayerOperation(PlayerErrors (*operation)(Player &, void *),
+                                   void *context) noexcept
+  {
+    return noThrow([&]
+                   {
+      const PlayerPin pin(PlayerPinKind::operation);
+      if (pin.get() == nullptr || !pin.get()->isInited())
+        return backendNotInited;
+      return operation(*pin.get(), context); });
   }
 } // namespace soloud_fork

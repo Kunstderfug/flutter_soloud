@@ -60,7 +60,7 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 100));
     expect(SoLoud.instance.getPosition(handle), held);
 
-    SoLoud.instance.seek(handle, const Duration(milliseconds: 200));
+    await SoLoud.instance.seek(handle, const Duration(milliseconds: 200));
     expect(
       SoLoud.instance.getPosition(handle),
       const Duration(milliseconds: 200),

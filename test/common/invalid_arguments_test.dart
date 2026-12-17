@@ -344,6 +344,27 @@ void main() {
           ),
           returnsNormally,
         );
+        expect(
+          () => _rejectOrAccept(
+            'setFftSmoothing(0.5, attack: $v)',
+            () => soloud.setFftSmoothing(0.5, attack: v),
+          ),
+          returnsNormally,
+        );
+      }
+    });
+
+    test('Bus.setFftSmoothing', () {
+      final bus = soloud.createMixingBus();
+      addTearDown(bus.dispose);
+      for (final v in [..._badDoubles, 2.0]) {
+        expect(
+          () => _rejectOrAccept(
+            'Bus.setFftSmoothing($v, attack: $v)',
+            () => bus.setFftSmoothing(v, attack: v),
+          ),
+          returnsNormally,
+        );
       }
     });
 

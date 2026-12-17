@@ -71,7 +71,7 @@ static bool gStrict = false;
         }                                                                      \
     } while (0)
 
-static void onVoiceEnded(unsigned int *h) { std::free(h); }
+static void onVoiceEnded(unsigned int, double) {}
 static void onFileLoaded(enum PlayerErrors *e, char *n, unsigned int *h, uint64_t *c)
 {
     std::free(e);
@@ -376,6 +376,18 @@ static void testExclusiveBusy()
         std::printf("  not run: no render endpoint\n");
         return;
     }
+#if defined(__SANITIZE_ADDRESS__)
+    if (!gStrict)
+    {
+        // The bug crashes the process, so it cannot be a KNOWN_BUG check: under
+        // ASan the case runs only with --strict.
+        ++gChecks;
+        ++gKnownBugs;
+        std::printf("  KNOWN BUG M11: not run, the process crashes inside dsound.dll under ASan;"
+                    " --strict runs it\n");
+        return;
+    }
+#endif
     IAudioClient *holder = openExclusive();
     if (holder == nullptr)
     {

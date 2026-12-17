@@ -1,8 +1,9 @@
 // Visualization of the engine output and of a mixing bus, with the real
 // engine: the FFT of a generated tone peaks in the expected bin, the wave is
-// the tone, FFT smoothing and the decibel range shape the bins, the window
-// size, kind and channel selection shape the packets, invalid settings
-// throw, and nothing is emitted while visualization is disabled.
+// the tone, FFT smoothing and the decibel range shape the bins, a bus with
+// a smoothing of its own ignores the shared one, the window size, kind and
+// channel selection shape the packets, invalid settings throw, and nothing
+// is emitted while visualization is disabled.
 @Tags(['device'])
 library;
 
@@ -228,9 +229,9 @@ void main() {
   });
 
   group('FFT smoothing', () {
-    test('1 keeps the bins at their initial zero', () async {
+    test('an attack of 1 keeps the bins at their initial zero', () async {
       soloud
-        ..setFftSmoothing(1)
+        ..setFftSmoothing(1, attack: 1)
         ..setVisualizationEnabled(
           true,
           windowSize: _window,
@@ -262,9 +263,63 @@ void main() {
       expect(silent.last.fftData![_bin], 0);
     });
 
+    test('without an attack a rise is followed at once, and an attack '
+        'slows it', () async {
+      // The level of the tone's bin in the eighth packet after it starts.
+      Future<double> afterEightPackets({required double attack}) async {
+        soloud
+          ..setFftSmoothing(0.98, attack: attack)
+          ..setVisualizationEnabled(
+            true,
+            windowSize: _window,
+            kind: VisualizationKind.fft,
+          );
+        final h = soloud.play(tone);
+        final packets = await _packets(
+          soloud.audioVisualizationEvents,
+          count: 8,
+        );
+        await soloud.stop(h);
+        // Enabling it again starts from zero.
+        soloud.setVisualizationEnabled(false);
+        expect(packets, hasLength(8));
+        return packets.last.fftData![_bin];
+      }
+
+      final followed = await afterEightPackets(attack: 0);
+      final slowed = await afterEightPackets(attack: 0.98);
+      expect(followed, greaterThan(0.7));
+      // After 8 packets a bin rising with a factor of 0.98 is at
+      // 1 - 0.98^8 = 0.15 of the magnitude, 16.5 dB lower: 0.24 of the
+      // default 70 dB range.
+      expect(followed - slowed, inInclusiveRange(0.15, 0.32));
+    });
+
+    test('the decay slows a fall whatever the attack', () async {
+      soloud
+        ..setFftSmoothing(0.98)
+        ..setVisualizationEnabled(
+          true,
+          windowSize: _window,
+          kind: VisualizationKind.fft,
+        );
+      final h = soloud.play(tone);
+      final playing = await _packets(soloud.audioVisualizationEvents, count: 8);
+      final level = playing.last.fftData![_bin];
+      expect(level, greaterThan(0.7));
+      // Keep the device busy with silence so packets keep coming.
+      soloud.play(await loadSilence(duration: const Duration(seconds: 5)));
+      await soloud.stop(h);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      final silent = await _packets(soloud.audioVisualizationEvents, count: 3);
+      expect(silent, isNotEmpty);
+      // A factor of 0.98 loses 0.18 dB a packet: far from silent yet.
+      expect(silent.last.fftData![_bin], greaterThan(level * 0.8));
+    });
+
     test('values out of 0..1 are clamped', () async {
       soloud
-        ..setFftSmoothing(5)
+        ..setFftSmoothing(5, attack: 5)
         ..setVisualizationEnabled(
           true,
           windowSize: _window,
@@ -274,6 +329,81 @@ void main() {
       final packets = await _packets(soloud.audioVisualizationEvents, count: 8);
       // Clamped to 1: nothing moves.
       expect(packets.last.fftData!.every((v) => v == 0), isTrue);
+    });
+  });
+
+  group('FFT smoothing getters', () {
+    test('default to 0.8 and no attack, and round-trip', () {
+      expect(soloud.fftSmoothing, 0.8);
+      expect(soloud.fftAttack, 0);
+      soloud.setFftSmoothing(0.6, attack: 0.3);
+      expect(soloud.fftSmoothing, 0.6);
+      expect(soloud.fftAttack, 0.3);
+      // Every call sets both.
+      soloud.setFftSmoothing(0.9);
+      expect(soloud.fftSmoothing, 0.9);
+      expect(soloud.fftAttack, 0);
+    });
+
+    test('read what the engine applies: clamped, and unchanged by a call '
+        'it ignores', () async {
+      soloud.setFftSmoothing(-3, attack: 5);
+      expect(soloud.fftSmoothing, 0);
+      expect(soloud.fftAttack, 1);
+      // Ignored by the engine: the attack of 1 still keeps the bins at zero.
+      soloud
+        ..setFftSmoothing(double.nan)
+        ..setFftSmoothing(0.5, attack: double.infinity);
+      expect(soloud.fftSmoothing, 0);
+      expect(soloud.fftAttack, 1);
+      soloud
+        ..setVisualizationEnabled(
+          true,
+          windowSize: _window,
+          kind: VisualizationKind.fft,
+        )
+        ..play(tone);
+      final packets = await _packets(soloud.audioVisualizationEvents, count: 6);
+      expect(packets, isNotEmpty);
+      expect(packets.last.fftData!.every((v) => v == 0), isTrue);
+    });
+
+    test('of a bus are null until it has a smoothing of its own', () async {
+      final bus = soloud.createMixingBus()..playOnEngine();
+      addTearDown(bus.dispose);
+      expect(bus.fftSmoothing, isNull);
+      expect(bus.fftAttack, isNull);
+      // The shared one does not show in them.
+      soloud.setFftSmoothing(0.4, attack: 0.2);
+      expect(bus.fftSmoothing, isNull);
+
+      bus.setFftSmoothing(0.7);
+      expect(bus.fftSmoothing, 0.7);
+      expect(bus.fftAttack, 0);
+      bus.setFftSmoothing(-3, attack: 5);
+      expect(bus.fftSmoothing, 0);
+      expect(bus.fftAttack, 1);
+      // Ignored by the engine: the attack of 1 still keeps the bins at zero.
+      bus.setFftSmoothing(double.nan, attack: double.nan);
+      expect(bus.fftSmoothing, 0);
+      expect(bus.fftAttack, 1);
+      soloud.setFftSmoothing(0);
+      bus
+        ..setVisualizationEnabled(
+          true,
+          windowSize: _window,
+          kind: VisualizationKind.fft,
+        )
+        ..play(tone);
+      final packets = await _packets(bus.audioVisualizationEvents, count: 6);
+      expect(packets, isNotEmpty);
+      expect(packets.last.fftData!.every((v) => v == 0), isTrue);
+
+      bus.resetFftSmoothing();
+      expect(bus.fftSmoothing, isNull);
+      expect(bus.fftAttack, isNull);
+      // The shared one is still what it was.
+      expect(soloud.fftSmoothing, 0);
     });
   });
 
@@ -375,6 +505,73 @@ void main() {
       expect(bus.getChannelVolume(0), 0);
     });
 
+    // The level of the tone's bin after a few packets of the bus, with
+    // the visualization started anew, so the bins start from zero.
+    Future<double> toneBinOf(Bus bus) async {
+      bus.setVisualizationEnabled(
+        true,
+        windowSize: _window,
+        kind: VisualizationKind.fft,
+      );
+      final h = bus.play(tone);
+      final packets = await _packets(bus.audioVisualizationEvents, count: 6);
+      await soloud.stop(h);
+      bus.setVisualizationEnabled(false);
+      expect(packets, isNotEmpty);
+      return packets.last.fftData![_bin];
+    }
+
+    test('a smoothing of its own takes the place of the shared one, set '
+        'before the visualization and kept while it is off', () async {
+      // The shared smoothing freezes every bin at its initial zero.
+      soloud.setFftSmoothing(1, attack: 1);
+      final other = soloud.createMixingBus()..playOnEngine();
+      addTearDown(other.dispose);
+
+      bus.setFftSmoothing(0);
+      expect(await toneBinOf(bus), greaterThan(0.5));
+      expect(await toneBinOf(other), 0, reason: 'another bus stays shared');
+      // Disabling destroyed the native analyzer: the bus kept its factors.
+      expect(await toneBinOf(bus), greaterThan(0.5));
+
+      // Its own attack, as slow as can be.
+      bus.setFftSmoothing(0, attack: 1);
+      expect(await toneBinOf(bus), 0);
+
+      // Back to the shared one, frozen, then following the signal.
+      bus
+        ..setFftSmoothing(0)
+        ..resetFftSmoothing();
+      expect(await toneBinOf(bus), 0);
+      soloud.setFftSmoothing(0);
+      expect(await toneBinOf(bus), greaterThan(0.5));
+    });
+
+    test('a smoothing of its own changes while the visualization '
+        'runs', () async {
+      soloud.setFftSmoothing(0);
+      bus
+        ..setFftSmoothing(1, attack: 1)
+        ..setVisualizationEnabled(
+          true,
+          windowSize: _window,
+          kind: VisualizationKind.fft,
+        )
+        ..play(tone);
+      final frozen = await _packets(bus.audioVisualizationEvents, count: 4);
+      expect(frozen.last.fftData![_bin], 0);
+      bus.setFftSmoothing(0);
+      final followed = await _packets(bus.audioVisualizationEvents, count: 4);
+      expect(followed.last.fftData![_bin], greaterThan(0.5));
+    });
+
+    test('values out of 0..1 are clamped for its own smoothing', () async {
+      soloud.setFftSmoothing(0);
+      // An attack of 5 is 1: the bins never rise.
+      bus.setFftSmoothing(-3, attack: 5);
+      expect(await toneBinOf(bus), 0);
+    });
+
     test('invalid settings throw', () {
       expect(
         () => bus.setVisualizationEnabled(true, windowSize: 300),
@@ -391,10 +588,18 @@ void main() {
       bus.setVisualizationEnabled(true);
       final done = Completer<void>();
       bus.audioVisualizationEvents.listen(null, onDone: done.complete);
-      bus.dispose();
+      await bus.dispose();
       await done.future.timeout(const Duration(seconds: 2));
       expect(
         () => bus.setVisualizationEnabled(true),
+        throwsA(isA<SoLoudBusDisposedDartException>()),
+      );
+      expect(
+        () => bus.setFftSmoothing(0.5),
+        throwsA(isA<SoLoudBusDisposedDartException>()),
+      );
+      expect(
+        bus.resetFftSmoothing,
         throwsA(isA<SoLoudBusDisposedDartException>()),
       );
     });

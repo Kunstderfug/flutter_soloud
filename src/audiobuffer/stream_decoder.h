@@ -451,6 +451,12 @@ public:
   /// is always 48000 Hz; for Vorbis it is the stream sample rate.
   virtual int granuleSampleRate() const { return 0; }
 
+  /// How long before the target of a seek the data should start, in seconds,
+  /// for the decoder to give the right audio from the target on. An offset
+  /// that timeToByteOffset() returns already counts it. Zero for the formats
+  /// that need nothing from before.
+  virtual double seekPreRoll() const { return 0.0; }
+
   /// Prepare the decoder for an out-of-buffer seek. The wrapper should keep
   /// any header/initialization state that is still valid and reset only the
   /// parts that depend on the current stream position. For Ogg-based
@@ -510,6 +516,15 @@ public:
     return mWrapper ? mWrapper->hasPendingData() : false;
   }
 
+#if defined(SOLOUD_LIFECYCLE_TEST_HOOKS)
+  /// Tests only: decode with [wrapper] from now on, as if its format had
+  /// been detected in the data.
+  void useWrapperForTest(std::unique_ptr<IDecoderWrapper> wrapper) {
+    mWrapper = std::move(wrapper);
+    isFormatDetected = true;
+  }
+#endif
+
   bool canSeekToTime(double seconds) const;
   uint64_t timeToByteOffset(double seconds);
   double getDuration() const;
@@ -519,6 +534,9 @@ public:
 
   /// Return the sample rate of the Ogg granule position.
   int granuleSampleRate() const;
+
+  /// How long before the target of a seek the data should start, in seconds.
+  double seekPreRoll() const;
 
   /// Prepare the wrapped decoder for a seek to [targetSample], fed next from
   /// [byteOffset] in the encoded file.

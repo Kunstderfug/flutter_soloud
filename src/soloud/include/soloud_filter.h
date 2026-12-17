@@ -25,6 +25,7 @@ freely, subject to the following restrictions:
 #ifndef SOLOUD_FILTER_H
 #define SOLOUD_FILTER_H
 
+#include <stddef.h>
 #include <stdint.h>
 #include "soloud.h"
 
@@ -62,9 +63,29 @@ namespace SoLoud
 		// address), so a checkpoint can tell whether a voice's filter slot
 		// still holds the instance it captured.
 		unsigned long long mInstanceId;
+		// ###### flutter_soloud local patch (filter fade) ######
+		// How much of the filter is heard: 1 is its output, 0 its input (the
+		// filter is then not run at all). While mFadeGain is not mFadeTarget
+		// the mixer runs the filter and crossfades its input with its output
+		// sample by sample (filterFaded()), and mFadeGain moves by 1 every
+		// mFadeTime seconds of the audio the filter processes. mFadeTarget
+		// is 0 or 1. This is not the "wet" parameter, which a filter reads
+		// once for each buffer.
+		float mFadeGain;
+		float mFadeTarget;
+		time mFadeTime;
 
 
 		FilterInstance();
+		// ###### flutter_soloud local patch (filter fade) ######
+		// Fade to the filter's output (aOn) or to its input, from where
+		// mFadeGain is, at the pace of aTime seconds for the whole way. With
+		// 0 it is there at once.
+		void fade(bool aOn, time aTime);
+		// filter(), with the fade. aDry is room for aDrySize floats, where
+		// the input is kept during a fade: a fade it is too small for ends
+		// at once.
+		void filterFaded(float *aBuffer, unsigned int aSamples, unsigned int aBufferSize, unsigned int aChannels, float aSamplerate, time aTime, float *aDry, size_t aDrySize);
 		// ###### flutter_soloud local patch (mix checkpoints) ######
 		// Returns a heap snapshot of the instance's mutable state, or nullptr
 		// if this filter cannot be re-mixed; retroactive events affecting a
@@ -89,6 +110,19 @@ namespace SoLoud
 		virtual void filterChannel(float *aBuffer, unsigned int aSamples, float aSamplerate, time aTime, unsigned int aChannel, unsigned int aChannels);
 		virtual float getFilterParameter(unsigned int aAttributeId);
 		virtual void setFilterParameter(unsigned int aAttributeId, float aValue);
+		// ###### flutter_soloud local patch (seek drops the delay) ######
+		// The voice has been moved by a seek. A filter that plays its input
+		// late (a look-ahead, an FFT window) drops what it still holds: it is
+		// audio from before the seek. A tail the filter adds on purpose (an
+		// echo, a reverb) is not, and goes on. Called with the audio mutex
+		// held, so it must not allocate. The parameters stay.
+		virtual void dropDelayedAudio() {}
+		// ###### flutter_soloud local patch (filter tail) ######
+		// How late the filter plays its input: the frames, at the rate of
+		// the audio it processes, that it still gives once its input has gone
+		// silent. A voice that ends, or waits for its data, plays them first.
+		// The tail of an echo or a reverb does not count. Called by the mixer.
+		virtual unsigned int heldFrames() const { return 0; }
 		virtual void fadeFilterParameter(unsigned int aAttributeId, float aTo, time aTime, time aStartTime);
 		virtual void oscillateFilterParameter(unsigned int aAttributeId, float aFrom, float aTo, time aTime, time aStartTime);
 		virtual ~FilterInstance();
@@ -104,6 +138,11 @@ namespace SoLoud
 			BOOL_PARAM
 		};
 		Filter();
+		// ###### flutter_soloud local patch (filter fade) ######
+		// Set while the live instances of the filter fade out before it is
+		// removed: the instance of a voice that starts meanwhile is not
+		// heard (its mFadeGain is 0). Changed under the audio mutex.
+		bool mFadedOut;
 		virtual int getParamCount();
 		virtual const char* getParamName(unsigned int aParamIndex);
 		virtual unsigned int getParamType(unsigned int aParamIndex);

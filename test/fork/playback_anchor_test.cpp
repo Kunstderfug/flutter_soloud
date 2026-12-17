@@ -344,6 +344,8 @@ struct Oracle {
     // are not checked.
     bool fresh = false;
     float gain = 1.0f;
+    // Upstream 5.6.0 fades a voice back in after active-limit eviction.
+    unsigned int reentryFadeFrames = 0;
     unsigned int channel = 0;
     unsigned int channels = 1;
     // Source length in frames, for a voice that does not loop.
@@ -447,6 +449,8 @@ unsigned int checkOutputs(const Anchor &aAnchor, const std::vector<float> &aOut,
         if (!known)
             continue;
         expected *= aOracle.gain;
+        if (i < aOracle.reentryFadeFrames)
+            expected *= (float)(i + 1) / (float)aOracle.reentryFadeFrames;
         const float got = aOut[i * aOracle.channels + aOracle.channel];
         ++gAssertions;
         if (!(std::fabs(got - expected) <= tol))
@@ -1118,11 +1122,19 @@ void testSlots()
         expectState("evicted", w, a, SoLoud::PLAYBACK_ANCHOR_INEXACT);
         for (handle h : loud)
             w.s->stop(h);
+        EXPECT(w.voice(a)->mResampleData[0] == nullptr &&
+                   w.voice(a)->mLeftoverSamples > 0 && w.voice(a)->mLeftMix,
+               "eviction must leave a lost block and a pending fade-in");
         const Anchor an = anchorOf(w, a);
+        EXPECT(an.frame() == (double)before &&
+                   std::fabs(an.time() - an.engineTime - an.lag() / an.rate())
+                       < 1e-12,
+               "a stolen channel must anchor the next block after resampler lag");
         Oracle o;
         o.name = std::string("back from eviction/") + resamplerName(r);
         o.resampler = r;
         o.gain = 0.5f;
+        o.reentryFadeFrames = (unsigned int)(0.01 * kRate);
         o.length = 8192;
         checkOutputs(an, w.mix(kRender), o);
     }

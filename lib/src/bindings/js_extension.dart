@@ -289,6 +289,9 @@ external void wasmListPlaybackDevices(
   int nDevicePtr,
 );
 
+@JS('Module_soloud._getPlaybackDeviceSampleRate')
+external int wasmGetPlaybackDeviceSampleRate(int deviceId);
+
 @JS('Module_soloud._freeListPlaybackDevices')
 external void wasmFreeListPlaybackDevices(
   int namesPtr,
@@ -375,6 +378,9 @@ external int wasmPauseSwitch(int handle);
 @JS('Module_soloud._setPause')
 external int wasmSetPause(int handle, int pause);
 
+@JS('Module_soloud._setPauseWithFade')
+external int wasmSetPauseWithFade(int handle, int pause, double fadeTime);
+
 @JS('Module_soloud._getPause')
 external int wasmGetPause(int handle);
 
@@ -402,6 +408,25 @@ external int wasmPlay(
   int loopingStartOffsetAt,
   int loopingEndOffsetAt,
   double scale,
+  int handlePtr,
+);
+
+@JS('Module_soloud._playWithFadeIn')
+external int wasmPlayWithFadeIn(
+  int soundHash,
+  int busId,
+  double volume,
+  double pan,
+  // ignore: avoid_positional_boolean_parameters
+  bool paused,
+  // ignore: avoid_positional_boolean_parameters
+  bool looping,
+  double loopingStartAt,
+  double loopingEndAt,
+  int loopingStartOffsetAt,
+  int loopingEndOffsetAt,
+  double scale,
+  double fadeIn,
   int handlePtr,
 );
 
@@ -476,6 +501,13 @@ external void wasmStopRepeating(int handle);
 @JS('Module_soloud._stopScheduled')
 external void wasmStopScheduled(int handle, double atTime);
 
+@JS('Module_soloud._stopScheduledWithFade')
+external int wasmStopScheduledWithFade(
+  int handle,
+  double atTime,
+  double fadeTime,
+);
+
 @JS('Module_soloud._fadeScheduled')
 external void wasmFadeScheduled(
   int handle,
@@ -488,11 +520,20 @@ external void wasmFadeScheduled(
 @JS('Module_soloud._stop')
 external int wasmStop(int handle);
 
+@JS('Module_soloud._stopWithFade')
+external int wasmStopWithFade(int handle, double fadeTime);
+
 @JS('Module_soloud._stopAll')
 external void wasmStopAll();
 
 @JS('Module_soloud._stopAudioSource')
 external void wasmStopAudioSource(int soundHash);
+
+@JS('Module_soloud._stopAllWithFade')
+external int wasmStopAllWithFade(double fadeTime);
+
+@JS('Module_soloud._stopAudioSourceWithFade')
+external int wasmStopAudioSourceWithFade(int soundHash, double fadeTime);
 
 @JS('Module_soloud._disposeSound')
 external void wasmDisposeSound(int soundHash);
@@ -518,6 +559,12 @@ external double wasmGetLoopEndPoint(int handle);
 @JS('Module_soloud._setLoopEndPoint')
 external void wasmSetLoopEndPoint(int handle, double time);
 
+@JS('Module_soloud._getLoopFadeTime')
+external double wasmGetLoopFadeTime(int handle);
+
+@JS('Module_soloud._setLoopFadeTime')
+external void wasmSetLoopFadeTime(int handle, double time);
+
 @JS('Module_soloud._setVisualizationEnabled')
 external int wasmSetVisualizationEnabled(
   int enabled,
@@ -530,7 +577,7 @@ external int wasmSetVisualizationEnabled(
 external int wasmGetVisualizationEnabled();
 
 @JS('Module_soloud._setFftSmoothing')
-external void wasmSetFftSmoothing(double smooth);
+external void wasmSetFftSmoothing(double smooth, double attack);
 
 @JS('Module_soloud._setFftDecibelRange')
 external void wasmSetFftDecibelRange(double minDecibels, double maxDecibels);
@@ -540,6 +587,15 @@ external double wasmGetLength(int soundHash);
 
 @JS('Module_soloud._seek')
 external int wasmSeek(int handle, double time);
+
+@JS('Module_soloud._seekFadeOut')
+external int wasmSeekFadeOut(int handle, double fadeTime);
+
+@JS('Module_soloud._getFadeOutTimeLeft')
+external double wasmGetFadeOutTimeLeft(int handle);
+
+@JS('Module_soloud._seekFadeIn')
+external int wasmSeekFadeIn(int handle, double fadeTime);
 
 @JS('Module_soloud._getPosition')
 external double wasmGetPosition(int handle);
@@ -615,6 +671,16 @@ external int wasmScheduleVoiceGroupStartAt(
   double engineDeadline,
 );
 
+// fork: atomic voice-group handoff.
+@JS('Module_soloud._handoffVoiceGroups')
+external int wasmHandoffVoiceGroups(
+  int outgoingPtr,
+  int outgoingCount,
+  int incomingPtr,
+  int incomingCount,
+  double fadeSeconds,
+);
+
 // fork: loaded-source loudness.
 @JS('Module_soloud._getLoadedSourcePcmInfo')
 external int wasmGetLoadedSourcePcmInfo(
@@ -671,6 +737,13 @@ external int wasmSchedulePause(int handle, double duration);
 
 @JS('Module_soloud._scheduleStop')
 external int wasmScheduleStop(int handle, double duration);
+
+@JS('Module_soloud._scheduleStopWithFade')
+external int wasmScheduleStopWithFade(
+  int handle,
+  double duration,
+  double fadeTime,
+);
 
 @JS('Module_soloud._oscillateVolume')
 external int wasmOscillateVolume(
@@ -735,10 +808,52 @@ external int wasmGetFilterParamNames(
 );
 
 @JS('Module_soloud._addFilter')
-external int wasmAddFilter(int soundHash, int busId, int filterType);
+external int wasmAddFilter(
+  int soundHash,
+  int busId,
+  int filterType,
+  int position,
+);
+
+@JS('Module_soloud._moveFilter')
+external int wasmMoveFilter(
+  int soundHash,
+  int busId,
+  int filterType,
+  int customFilterId,
+  int position,
+);
 
 @JS('Module_soloud._removeFilter')
 external int wasmRemoveFilter(int soundHash, int busId, int filterType);
+
+@JS('Module_soloud._addFilterWithFade')
+external int wasmAddFilterWithFade(
+  int soundHash,
+  int busId,
+  int filterType,
+  int customFilterId,
+  int position,
+  double fadeTime,
+);
+
+@JS('Module_soloud._fadeOutFilter')
+external int wasmFadeOutFilter(
+  int soundHash,
+  int busId,
+  int filterType,
+  int customFilterId,
+  double fadeTime,
+);
+
+@JS('Module_soloud._getFilterFadeOutState')
+external int wasmGetFilterFadeOutState(
+  int soundHash,
+  int busId,
+  int filterType,
+  int customFilterId,
+  int statePtr,
+);
 
 @JS('Module_soloud._setFilterParams')
 external int wasmSetFilterParams(
@@ -776,6 +891,28 @@ external int wasmPlay3d(
   int loopingStartOffsetAt,
   int loopingEndOffsetAt,
   double scale,
+  int handlePtr,
+);
+
+@JS('Module_soloud._play3dWithFadeIn')
+external int wasmPlay3dWithFadeIn(
+  int soundHash,
+  int busId,
+  double posX,
+  double posY,
+  double posZ,
+  double velX,
+  double velY,
+  double velZ,
+  double volume,
+  int paused,
+  int looping,
+  double loopingStartAt,
+  double loopingEndAt,
+  int loopingStartOffsetAt,
+  int loopingEndOffsetAt,
+  double scale,
+  double fadeIn,
   int handlePtr,
 );
 
@@ -995,6 +1132,12 @@ external int wasmBusSetVisualizationEnabled(
 @JS('Module_soloud._busGetVisualizationEnabled')
 external int wasmBusGetVisualizationEnabled(int busId);
 
+@JS('Module_soloud._busSetFftSmoothing')
+external void wasmBusSetFftSmoothing(int busId, double smooth, double attack);
+
+@JS('Module_soloud._busResetFftSmoothing')
+external void wasmBusResetFftSmoothing(int busId);
+
 @JS('Module_soloud._busGetApproximateVolume')
 external double wasmBusGetApproximateVolume(int busId, int channel);
 
@@ -1081,7 +1224,12 @@ external int wasmCreateCustomAudioSource(
 );
 
 @JS('Module_soloud._addCustomFilter')
-external int wasmAddCustomFilter(int soundHash, int busId, int customFilterId);
+external int wasmAddCustomFilter(
+  int soundHash,
+  int busId,
+  int customFilterId,
+  int position,
+);
 
 @JS('Module_soloud._removeCustomFilter')
 external int wasmRemoveCustomFilter(

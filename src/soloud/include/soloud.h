@@ -132,6 +132,25 @@ namespace SoLoud
 		VOICE_GROUP_START_DEADLINE_REACHED = 8
 	};
 
+	// fork: result of handoffVoiceGroups
+	// (soloud_core_voicegroup_handoff.cpp).
+	enum VoiceGroupHandoffResult
+	{
+		VOICE_GROUP_HANDOFF_SUCCESS = 0,
+		VOICE_GROUP_HANDOFF_BACKEND_NOT_INITIALIZED = 1,
+		// A list is missing, empty or too long, the fade is negative or not
+		// finite, or a handle is malformed, a group, or listed twice.
+		VOICE_GROUP_HANDOFF_INVALID_INPUT = 2,
+		// No outgoing voice is left, other than ones fading to a stop.
+		VOICE_GROUP_HANDOFF_OUTGOING_ENDED = 3,
+		VOICE_GROUP_HANDOFF_INCOMING_NOT_FOUND = 4,
+		// An incoming voice is not paused, is stopping, or has a start, a
+		// pause or a stop scheduled.
+		VOICE_GROUP_HANDOFF_INCOMING_NOT_READY = 5
+	};
+	// fork: the most voices each side of handoffVoiceGroups takes.
+	static const unsigned int VOICE_GROUP_HANDOFF_MAX_HANDLES = 64;
+
 	// fork: per-voice result of getPlaybackAnchors
 	// (soloud_core_playback_anchor.cpp). Same order as PlaybackAnchorState in
 	// src/enums.h and lib/src/fork/playback_anchor.dart.
@@ -192,8 +211,74 @@ namespace SoLoud
 #include "soloud_error.h"
 #include "soloud_render_ring.h"
 #include "soloud_checkpoint.h"
+
+// ###### flutter_soloud local patch (published voice state) ######
+// The mixer holds the audio mutex for a whole mix block, and a block runs
+// every voice's getAudio(): file reads and decoding for streamed sources.
+// getVolume(), getPan(), getPause(), getStreamPosition(),
+// isValidVoiceHandle(), getFadeOutTimeLeft(), isVoiceGroup() and
+// getEngineTime() took that mutex too, so a read made from the UI thread
+// waited for the rest of the block. They read a copy of each voice slot
+// instead (PublishedVoiceState), which every release of the audio mutex
+// refreshes, and isVoiceGroup() takes a mutex of the voice groups' own. They
+// return what the locked read would have returned when the mutex was last
+// released:
+// - a call that changes a voice publishes the change before it returns, so
+//   a read after it is exact;
+// - while the mixer mixes a block, a read returns the state from before that
+//   block, as a locked read made just before the block would have;
+// - with the render-ahead ring, the state is the mixer's, at the write head
+//   of the ring, up to the ring's depth ahead of what is heard
+//   (getPlayheadTime()), as the locked reads returned it.
+// A source that changes its voice inside getAudio() and tells another thread
+// about it before the block ends publishes the voice first
+// (publishVoiceStateOf_internal()).
+//
+// Not on the web: there the engine runs on the browser's main thread, or
+// mixes on an AudioWorklet with a recursive mutex that code running inside
+// the mix re-enters (see soloud_thread.cpp), and a read made there must see
+// the state being mixed. The reads keep taking the audio mutex there.
+#if defined(__EMSCRIPTEN__)
+#define SOLOUD_PUBLISHED_VOICE_STATE 0
+#else
+#define SOLOUD_PUBLISHED_VOICE_STATE 1
+#endif
+
 namespace SoLoud
 {
+	// ###### flutter_soloud local patch (published voice state) ######
+	// One voice slot as it was when the audio mutex was last released.
+	// Seqlock: written only with the audio mutex held (mSeq odd while it is
+	// written), read without it. Every field is atomic, so a reader never
+	// races on plain data, and the handle is read in the same window as the
+	// rest: a handle whose voice ended, or whose slot holds another voice
+	// now, reads as no voice, never as the other voice.
+	struct PublishedVoiceState
+	{
+		std::atomic<unsigned int> mSeq;
+		// Handle of the voice in the slot, 0 when it is empty.
+		std::atomic<unsigned int> mHandle;
+		// mSetVolume, mPan and mStreamPosition.
+		std::atomic<float> mVolume;
+		std::atomic<float> mPan;
+		std::atomic<double> mPosition;
+		// What getPause() answers: paused, or fading to a pause
+		// (DECLICK_PAUSE, DECLICK_STARVED).
+		std::atomic<unsigned int> mPaused;
+		// What getFadeOutTimeLeft() answers for the voice alone, in seconds.
+		std::atomic<double> mFadeOutTimeLeft;
+	};
+
+	// A consistent read of a PublishedVoiceState.
+	struct PublishedVoiceValues
+	{
+		float mVolume;
+		float mPan;
+		double mPosition;
+		bool mPaused;
+		double mFadeOutTimeLeft;
+	};
+
 	// ###### flutter_soloud local patch (render-ahead worker) ######
 	// Render worker thread state (soloud.cpp).
 	struct RenderWorker;
@@ -239,24 +324,44 @@ namespace SoLoud
 		// strand the audio mutex and wedge every later SoLoud call, including
 		// deinit(). Ended voices are queued instead and dispatched by
 		// unlockAudioMutex_internal() once the mutex is released.
-		std::atomic<void (*)(unsigned int*)> _voiceEndedCallback{nullptr};
-		void setVoiceEndedCallback(void (*voiceEndedCallback)(unsigned int*)) {
+		//
+		// The second argument is the position the voice ended at, in seconds:
+		// getStreamPosition() gives 0 for its handle by then.
+		std::atomic<void (*)(unsigned int*, double)> _voiceEndedCallback{nullptr};
+		void setVoiceEndedCallback(void (*voiceEndedCallback)(unsigned int*, double)) {
 			_voiceEndedCallback.store(voiceEndedCallback,
 				std::memory_order_release);
 		}
 
 		// Called after a mix cycle in which a voice stopped or became paused.
 		// The callback runs after the audio mutex has been released.
-		std::atomic<void (*)()> _voiceInactiveCallback{nullptr};
+		// ###### flutter_soloud local patch (non-blocking idle request) ######
+		// It runs on the mixing thread, so it must not wait for a lock. It
+		// returns false when it could not act without waiting; the mixer then
+		// calls it again after its next mix (mVoiceInactiveCallbackRetry),
+		// until it returns true or no callback is set.
+		std::atomic<bool (*)()> _voiceInactiveCallback{nullptr};
 		bool mVoiceInactiveCallbackPending = false;
-		void setVoiceInactiveCallback(void (*voiceInactiveCallback)()) {
+		std::atomic<bool> mVoiceInactiveCallbackRetry{false};
+		void setVoiceInactiveCallback(bool (*voiceInactiveCallback)()) {
 			_voiceInactiveCallback.store(voiceInactiveCallback,
 				std::memory_order_release);
 		}
+		// Call the voice-inactive callback if [aDue], or if an earlier call
+		// could not act; remember to call it again if this one cannot. Audio
+		// mutex not held.
+		void reportVoiceInactive_internal(bool aDue);
 
-		// Handles of voices that ended while the audio mutex was held, pending
-		// dispatch. All three members are only touched with the audio mutex held.
-		unsigned int mEndedVoiceQueue[VOICE_COUNT];
+		// ###### flutter_soloud local patch (position of an ended voice) ######
+		// A voice that ended, and where (see endedPosition_internal()).
+		struct EndedVoice
+		{
+			unsigned int mHandle;
+			time mPosition;
+		};
+		// Voices that ended while the audio mutex was held, pending dispatch.
+		// All three members are only touched with the audio mutex held.
+		EndedVoice mEndedVoiceQueue[VOICE_COUNT];
 		unsigned int mEndedVoiceCount = 0;
 		// True while a thread is draining mEndedVoiceQueue. A callback that
 		// stops another voice re-enters SoLoud and would otherwise start a
@@ -460,9 +565,11 @@ namespace SoLoud
 		time getHardwareOutputLatency();
 		// Start playing a sound at an absolute engine time (see getEngineTime), with sample accuracy. Unlike playClocked there is no anchor and no re-anchor guard, so sounds can be scheduled arbitrarily far in the future. A time in the past plays as soon as possible. Negative volume means to use default.
 		// aLoopStartOffset / aLoopEndOffset: optional exact frame offsets (-1 = inactive / use aLoopPoint/aLoopEndPoint).
-		handle playScheduled(time aEngineTime, AudioSource &aSound, float aVolume = -1.0f, float aPan = 0.0f, unsigned int aBus = 0, float aScale = 1.0f, bool aLooping = false, time aLoopPoint = 0.0, time aLoopEndPoint = 0.0, long long aLoopStartOffset = -1, long long aLoopEndOffset = -1, time aRepeatEvery = 0.0);
+		// ###### flutter_soloud local patch (fade in) ######
+		// aFadeIn (here and in play3dScheduled): if greater than zero, the voice starts from silence and reaches its gain over that many seconds, counted from its first sample. The ramp is the declick gain of the voice, not its volume.
+		handle playScheduled(time aEngineTime, AudioSource &aSound, float aVolume = -1.0f, float aPan = 0.0f, unsigned int aBus = 0, float aScale = 1.0f, bool aLooping = false, time aLoopPoint = 0.0, time aLoopEndPoint = 0.0, long long aLoopStartOffset = -1, long long aLoopEndOffset = -1, time aRepeatEvery = 0.0, time aFadeIn = 0.0);
 		// Start playing a 3d audio source at an absolute engine time (see getEngineTime), with sample accuracy.
-		handle play3dScheduled(time aEngineTime, AudioSource &aSound, float aPosX, float aPosY, float aPosZ, float aVelX = 0.0f, float aVelY = 0.0f, float aVelZ = 0.0f, float aVolume = 1.0f, unsigned int aBus = 0, float aScale = 1.0f, bool aLooping = false, time aLoopPoint = 0.0, time aLoopEndPoint = 0.0, long long aLoopStartOffset = -1, long long aLoopEndOffset = -1, time aRepeatEvery = 0.0);
+		handle play3dScheduled(time aEngineTime, AudioSource &aSound, float aPosX, float aPosY, float aPosZ, float aVelX = 0.0f, float aVelY = 0.0f, float aVelZ = 0.0f, float aVolume = 1.0f, unsigned int aBus = 0, float aScale = 1.0f, bool aLooping = false, time aLoopPoint = 0.0, time aLoopEndPoint = 0.0, long long aLoopStartOffset = -1, long long aLoopEndOffset = -1, time aRepeatEvery = 0.0, time aFadeIn = 0.0);
 		// Calculate the delay in samples for a scheduled play call. Maps an absolute engine time to the output sample timeline. Used internally by playScheduled and play3dScheduled.
 		unsigned int getScheduledDelaySamples(time aEngineTime);
 		// Start playing a sound without any panning. It will be played at full volume.
@@ -488,6 +595,20 @@ namespace SoLoud
 		float getFilterParameter(handle aVoiceHandle, unsigned int aFilterId, unsigned int aAttributeId);
 		// Fade a live filter parameter. Use 0 for the global filters.
 		void fadeFilterParameter(handle aVoiceHandle, unsigned int aFilterId, unsigned int aAttributeId, float aTo, time aTime);
+		// ###### flutter_soloud local patch (filter fade) ######
+		// Fade the live filter in slot aFilterId in (aOn) or out, over aTime
+		// seconds for the whole way: the mixer crossfades what goes into the
+		// filter with what comes out of it, sample by sample (see
+		// FilterInstance::mFadeGain). Use 0 for the global filters. A filter
+		// that has faded out is no longer run, and is left in its slot. The
+		// fade of a voice's filter starts with the audio mixed next, and
+		// advances only while the voice is mixed.
+		void fadeFilter(handle aVoiceHandle, unsigned int aFilterId, bool aOn, time aTime);
+		// Whether no fade of the filter in slot aFilterId is still to be
+		// heard: every instance is where its fade ends, or belongs to a voice
+		// that is not being mixed (paused, inaudible, waiting to start). Use
+		// 0 for the global filters.
+		bool isFilterFadeDone(handle aVoiceHandle, unsigned int aFilterId);
 		// Oscillate a live filter parameter. Use 0 for the global filters.
 		void oscillateFilterParameter(handle aVoiceHandle, unsigned int aFilterId, unsigned int aAttributeId, float aFrom, float aTo, time aTime);
 		// Delete the live filter instance at aFilterId from a voice and shift the
@@ -499,14 +620,59 @@ namespace SoLoud
 		// Create a live instance of aFilter at aFilterId for a voice. Voices
 		// snapshot the source filters only at play time, so this is needed to
 		// make a filter added to a sound affect its already playing voices.
-		void addVoiceFilter(handle aVoiceHandle, unsigned int aFilterId, Filter *aFilter);
+		// ###### flutter_soloud local patch (filter fade) ######
+		// With aFadeTime greater than 0 the instance fades in from the
+		// unfiltered sound over that time (see fadeFilter); the same in
+		// insertVoiceFilter, setGlobalFilter and insertGlobalFilter.
+		void addVoiceFilter(handle aVoiceHandle, unsigned int aFilterId, Filter *aFilter, time aFadeTime = 0);
+		// ###### flutter_soloud local patch (filter order) ######
+		// Create a live instance of aFilter at aSlot for a voice and move the
+		// instances from aSlot up by one slot, in one hold of the audio mutex.
+		// Does nothing when the last slot of the voice is taken.
+		void insertVoiceFilter(handle aVoiceHandle, unsigned int aSlot, Filter *aFilter, time aFadeTime = 0);
+		// Move the live filter instance of a voice at aFromSlot to aToSlot, and
+		// the ones between by one slot toward aFromSlot, in one hold of the
+		// audio mutex. The instances keep their parameters and fades.
+		void reorderVoiceFilter(handle aVoiceHandle, unsigned int aFromSlot, unsigned int aToSlot);
+		// ###### flutter_soloud local patch (source filters) ######
+		// Change the filter pointers of aSound and, the same way, the live
+		// instances of every voice playing it, in one hold of the audio
+		// mutex: addVoiceFilter, insertVoiceFilter, removeVoiceFilter and
+		// reorderVoiceFilter for each of those voices. A play reads the
+		// source's filters under that mutex when it starts a voice, and the
+		// caller may not know that voice's handle yet. After
+		// removeSourceFilter, no voice holds an instance of the filter that
+		// was in aFilterId: it can be deleted.
+		void addSourceFilter(AudioSource &aSound, unsigned int aFilterId, Filter *aFilter, time aFadeTime = 0);
+		void insertSourceFilter(AudioSource &aSound, unsigned int aSlot, Filter *aFilter, time aFadeTime = 0);
+		void removeSourceFilter(AudioSource &aSound, unsigned int aFilterId);
+		void reorderSourceFilter(AudioSource &aSound, unsigned int aFromSlot, unsigned int aToSlot);
 
 		// Get current play time, in seconds.
 		time getStreamTime(handle aVoiceHandle);
+		// ###### flutter_soloud local patch (published voice state) ######
+		// getStreamPosition, getPause, getVolume, getPan and
+		// isValidVoiceHandle do not take the audio mutex: they return the
+		// state published when it was last released (see
+		// PublishedVoiceState).
 		// Get current sample position, in seconds.
 		time getStreamPosition(handle aVoiceHandle);
+		// ###### flutter_soloud local patch (exact position read) ######
+		// getStreamPosition() under the audio mutex, as it was before the
+		// published voice state: it waits for the mix block under way, and
+		// reads where that block leaves the voice. For the buffering check
+		// of buffer streams, which reads the pause the same way
+		// (getPauseLocked()). Never from the audio thread.
+		time getStreamPositionLocked(handle aVoiceHandle);
 		// Get current pause state.
 		bool getPause(handle aVoiceHandle);
+		// ###### flutter_soloud local patch (exact pause read) ######
+		// getPause() under the audio mutex, as it was before the published
+		// voice state: it waits for the mix block under way, and sees what
+		// that block changed, such as a voice that paused itself to wait for
+		// data. For the buffering checks of the streams. Never from the audio
+		// thread.
+		bool getPauseLocked(handle aVoiceHandle);
 		// Get current volume.
 		float getVolume(handle aVoiceHandle);
 		// Get current overall volume (set volume * 3d volume)
@@ -555,6 +721,15 @@ namespace SoLoud
 		// value applies from the next gap; zero also ends a running one at the
 		// next source refill. seek and setLooping(false) end it too.
 		void setLoopGap(handle aVoiceHandle, time aLoopGap);
+		// ###### flutter_soloud local patch (loop fade) ######
+		// Fade the voice out for aFadeTime before the end of its loop region
+		// and in for as long after it wraps to the loop point, so that a
+		// region cut at any point does not click. Applies only with a loop
+		// end point; zero keeps the wrap sample-exact, as sample instruments
+		// with prepared loop points need.
+		void setLoopFadeTime(handle aVoiceHandle, time aFadeTime);
+		// ###### flutter_soloud local patch (loop fade) ######
+		time getLoopFadeTime(handle aVoiceHandle);
 		// Set voice's loop state
 		void setLooping(handle aVoiceHandle, bool aLooping);
 		// Set whether sound should auto-stop when it ends
@@ -601,11 +776,41 @@ namespace SoLoud
 		// Schedule a stream to pause
 		void schedulePause(handle aVoiceHandle, time aTime);
 		// Schedule a stream to stop
-		void scheduleStop(handle aVoiceHandle, time aTime);
+		// ###### flutter_soloud local patch (stop fade) ######
+		// With aFadeTime the voice fades to silence over that time before
+		// the stop, and is stopped on the sample the fade ends at (without
+		// it, at the end of the mix buffer the time falls in).
+		void scheduleStop(handle aVoiceHandle, time aTime, time aFadeTime = 0);
 		// Schedule a stream to stop at an absolute engine time (see getEngineTime). A time in the past stops immediately.
-		void scheduleStopAt(handle aVoiceHandle, time aEngineTime);
+		// ###### flutter_soloud local patch (stop fade) ######
+		// With aFadeTime the voice fades to silence over that time before
+		// the stop: the fade ends at aEngineTime. It takes the time there is
+		// when the stop is nearer than aFadeTime.
+		void scheduleStopAt(handle aVoiceHandle, time aEngineTime, time aFadeTime = 0);
 		// Schedule a volume fade to start at an absolute engine time (see getEngineTime), fading from the current volume to aTo over aFadeTime seconds. If aThenStop is true, the voice is stopped when the fade ends.
 		void scheduleFadeAt(handle aVoiceHandle, time aEngineTime, float aTo, time aFadeTime, bool aThenStop);
+		// ###### flutter_soloud local patch (stop with fade out) ######
+		// Stop a voice at the end of a volume fade to 0 of aFadeTime seconds. A voice that is not being heard (paused, held by a paused bus, not started yet, inaudible or silent) and any voice when aFadeTime is 0 or less are stopped at once, as stop() does.
+		void stopWithFade(handle aVoiceHandle, time aFadeTime);
+		// ###### flutter_soloud local patch (declick) ######
+		// stopWithFade() for every voice, as stopAll(), and for every voice
+		// of a sound, as stopAudioSource(). With aFadeTime <= 0 they are
+		// stopAll() and stopAudioSource().
+		void stopAllWithFade(time aFadeTime);
+		void stopAudioSourceWithFade(AudioSource &aSound, time aFadeTime);
+		// ###### flutter_soloud local patch (declick) ######
+		// Pause at the end of a fade to silence, or resume with a fade in
+		// from silence. With aFadeTime <= 0 this is setPause().
+		void setPauseWithFade(handle aVoiceHandle, bool aPause, time aFadeTime);
+		// Fade the voices that are being heard to silence and keep them
+		// there, playing on, for a seek and a fadeIn() to follow.
+		void fadeOutAndHold(handle aVoiceHandle, time aFadeTime);
+		// Seconds until the voices fading to a hold or to a pause are
+		// silent. 0 when none is.
+		time getFadeOutTimeLeft(handle aVoiceHandle);
+		// Bring the voices fadeOutAndHold() silenced back to full gain. A
+		// paused voice starts from silence when it resumes.
+		void fadeIn(handle aVoiceHandle, time aFadeTime);
 
 		// Set up volume oscillator
 		void oscillateVolume(handle aVoiceHandle, float aFrom, float aTo, time aTime);
@@ -617,11 +822,20 @@ namespace SoLoud
 		void oscillateGlobalVolume(float aFrom, float aTo, time aTime);
 
 		// Set global filters. Set to NULL to clear the filter.
-		void setGlobalFilter(unsigned int aFilterId, Filter *aFilter);
+		void setGlobalFilter(unsigned int aFilterId, Filter *aFilter, time aFadeTime = 0);
 		// Move the global filter and its live instance from aFromSlot to aToSlot,
 		// leaving aFromSlot empty. Unlike setGlobalFilter, the live instance is
 		// moved as-is, preserving its current parameter values.
 		void moveGlobalFilter(unsigned int aFromSlot, unsigned int aToSlot);
+		// ###### flutter_soloud local patch (filter order) ######
+		// Set aFilter at aSlot and move the global filters from aSlot up by one
+		// slot, live instances included, in one hold of the audio mutex. Does
+		// nothing when the last slot is taken.
+		void insertGlobalFilter(unsigned int aSlot, Filter *aFilter, time aFadeTime = 0);
+		// Move the global filter at aFromSlot to aToSlot, and the ones between
+		// by one slot toward aFromSlot, live instances included, in one hold of
+		// the audio mutex. The instances keep their parameters and fades.
+		void reorderGlobalFilter(unsigned int aFromSlot, unsigned int aToSlot);
 
 		// Enable or disable visualization data gathering
 		void setVisualizationEnable(bool aEnable);
@@ -651,6 +865,16 @@ namespace SoLoud
 		// prepared member of a voice group. Failures leave all voices and the
 		// group unchanged.
 		VoiceGroupStartResult scheduleVoiceGroupStartAt(handle aVoiceGroupHandle, handle aRequiredMainHandle, int aExpectedMemberCount, time aEngineDeadline);
+		// fork: under one lock hold, pause the outgoing voices at the end of a
+		// fade to silence and release the paused incoming ones with a fade in
+		// of the same length. Both start with the same mixed block; they line
+		// up in the output when both sides play through the same active buses.
+		// An outgoing voice that is already paused counts and stays paused.
+		// With audio rendered ahead both sides change at the write head, also
+		// with a fade of 0. Anything but success leaves every voice as it was.
+		// aFadeOut false pauses the outgoing voices at once, for a device that
+		// mixes nothing (soloud_core_voicegroup_handoff.cpp).
+		VoiceGroupHandoffResult handoffVoiceGroups(const handle *aOutgoing, unsigned int aOutgoingCount, const handle *aIncoming, unsigned int aIncomingCount, time aFadeTime, bool aFadeOut = true);
 		// fork: under one lock hold, where each voice's next unread source
 		// frame is heard on the engine timeline. aValues gets
 		// PLAYBACK_ANCHOR_VALUES doubles per handle, aStates one
@@ -722,11 +946,13 @@ namespace SoLoud
 		// ###### flutter_soloud local patch (device-thread callbacks) ######
 		// Set by renderRingTopUpNoWait_internal() when a quantum it mixed on
 		// the device callback ended voices or made the voice-inactive
-		// callback due: it leaves both to the render worker, which delivers
-		// them in renderRingDeliverDeferred_internal().
+		// callback due, or while one that could not act waits to be made
+		// again (mVoiceInactiveCallbackRetry): it leaves them to the render
+		// worker, which delivers them in renderRingDeliverDeferred_internal().
 		std::atomic<bool> mRenderRingCallbacksDeferred{false};
 		// Render worker: dispatch the ended voices and call the
-		// voice-inactive callback the device callback left behind, if any.
+		// voice-inactive callback the device callback left behind, if any,
+		// and make again one that could not act.
 		void renderRingDeliverDeferred_internal();
 		// The render worker: a thread that keeps the ring topped up so the
 		// device callback only copies frames out. A device backend sets
@@ -803,6 +1029,17 @@ namespace SoLoud
 		// Engine time of the sample currently reaching the device. Caller
 		// must hold the audio mutex.
 		time playheadTimeLocked_internal();
+		// ###### flutter_soloud local patch (per-bus visualization) ######
+		// The engine frame, on the mix clock, at the end of what the device
+		// has read from the render-ahead ring, or -1 without the ring. Takes
+		// no lock, for the device callback: the frames of BusAudioTap blocks
+		// count on the same clock.
+		long long ringPlayheadFrame_internal() const;
+		// The engine frame the block being mixed starts at, for the bus
+		// taps: the quantum's first frame, moved by the output offset of
+		// each bus voice block read while a bus mixes its voices. Audio
+		// mutex held.
+		long long mMixBlockFrame;
 #if defined(SOLOUD_RETRO_TEST_HOOKS)
 		// ###### flutter_soloud local patch (retroactive re-mix) ######
 		// Test builds only: called by playheadTimeLocked_internal() before
@@ -837,7 +1074,16 @@ namespace SoLoud
 		// clamps to the playhead). Returns false when the gate declines and
 		// the caller must fall back to the legacy path. Caller must hold the
 		// audio mutex.
-		bool retroactiveStopVoiceAt_internal(unsigned int aSlot, time aEngineTime);
+		// ###### flutter_soloud local patch (stop fade) ######
+		// With aFadeTime the voice fades out before the stop, from where the
+		// fade starts or from the playhead when that is later: the re-mix
+		// starts there.
+		bool retroactiveStopVoiceAt_internal(unsigned int aSlot, time aEngineTime, time aFadeTime = 0);
+		// ###### flutter_soloud local patch (stop fade) ######
+		// Set the countdown of a scheduled stop of the voice, aSamples
+		// output samples from the next one mixed, with a fade of aFadeSamples
+		// before it (at most aSamples). Caller must hold the audio mutex.
+		void setStopCountdown_internal(unsigned int aVoice, long long aSamples, time aEngineTime, long long aFadeSamples);
 		// Try to apply a parameter change (RetroJournalEntry::PARAM_*) to the
 		// voice at aSlot retroactively at aEventTime, as a scheduled fader of
 		// aDuration seconds (0 = step change) taking effect at that time
@@ -889,7 +1135,7 @@ namespace SoLoud
 		// retroactive parameter change.
 		void journalBirth_internal(unsigned int aSlot, time aBirthTime);
 		void journalDeath_internal(unsigned int aSlot, unsigned int aPlayIndex);
-		void journalParam_internal(unsigned int aSlot, unsigned int aPlayIndex, int aParam, float aValue, time aTime, time aDuration);
+		void journalParam_internal(unsigned int aSlot, unsigned int aPlayIndex, int aParam, float aValue, time aTime, time aDuration, int aDeclickAction = 0);
 		// A voice's state changed outside the event journal (loop region,
 		// flags, channel volumes, sample rate, delay, seek, unpause, its
 		// filters or their parameters). A rollback restores checkpointed
@@ -914,9 +1160,11 @@ namespace SoLoud
 		// keep the live values: re-applies what update3dAudio() derived for
 		// each 3d voice after a restore put older values back.
 		void reapply3dVoices_internal();
-		// Re-apply journal entries with time > aFromTime onto freshly
-		// restored checkpoint state.
-		void replayJournal_internal(time aFromTime);
+		// Re-apply journal entries with time >= that of aCheckpoint onto its
+		// freshly restored state.
+		// ###### flutter_soloud local patch (held voice replay) ######
+		// A voice the checkpoint holds as a birth made it is not born again.
+		void replayJournal_internal(const MixCheckpoint &aCheckpoint);
 		// One full mix quantum for the re-mix loop: like mix(), but the
 		// caller holds the audio mutex for the whole re-mix (the native audio
 		// mutex is not recursive, so mix()/mix_internal() cannot be called
@@ -930,12 +1178,53 @@ namespace SoLoud
 		void mixVoicesLocked_internal(unsigned int aSamples, unsigned int aStride);
 
 		// Update list of active voices
-		void calcActiveVoices_internal();
+		// ###### flutter_soloud local patch (voice limit carry) ######
+		void calcActiveVoices_internal(bool aMapBuffers = true);
 		// ###### flutter_soloud local patch (paused bus position) ######
 		// Whether a bus aVoice plays through, at any depth, is paused or gone: nothing mixes the voice then, although the voice itself is not paused.
 		bool isHeldByBus_internal(unsigned int aVoice);
+		// ###### flutter_soloud local patch (declick) ######
+		// True if the voice is being mixed at an audible level: a fade
+		// would be heard, and would advance.
+		bool isVoiceHeard_internal(unsigned int aVoice);
+		// Output samples of a ramp of the declick gain of the voice to
+		// aTarget, at the slope of a full ramp of aFadeTime.
+		time declickSamples_internal(unsigned int aVoice, float aTarget, time aFadeTime);
+		// Start a ramp of the declick gain of the voice, followed by
+		// aAction (AudioSourceInstance::DECLICK_ACTION).
+		void declickRamp_internal(unsigned int aVoice, float aTarget, time aSamples, int aAction);
+		// fork: setPauseWithFade() for one voice. aGroupSamples is the group's
+		// ramp when the voice must tick along with it, or 0. aRetroactive
+		// lets a pause at once reach back to the playhead when audio is
+		// rendered ahead; without it the pause lands at the write head.
+		void setVoicePauseWithFade_internal(unsigned int aVoice, bool aPause, time aFadeTime, time aGroupSamples, bool aRetroactive);
+		// stopWithFade() for one voice. aFadeTime is greater than 0.
+		void stopVoiceWithFade_internal(unsigned int aVoice, time aFadeTime);
+		// The voice is silent and waits there: arm its way back.
+		void declickHold_internal(unsigned int aVoice);
+		// ###### flutter_soloud local patch (starved voice) ######
+		// For a source that waits for its data, from its getAudio() in the
+		// mixer, when it has none left: pause its voice, once it has played
+		// what its filters still hold. The source is not read meanwhile.
+		// False when there is nothing to do: the voice is paused, or ending.
+		bool pauseStarvedVoice_internal(AudioSourceInstance *aVoice);
+		// ###### flutter_soloud local patch (filter tail) ######
+		// For the mixer, after each pass of a voice whose source has ended:
+		// stop it, once the last block of the source has been output
+		// (aPlayed) and its filters have given what they hold.
+		void endVoice_internal(unsigned int aVoice, bool aPlayed);
+		// ###### flutter_soloud local patch (fade in) ######
+		// Make a voice that has just been created, is still paused and whose
+		// birth is not journaled yet start from silence and reach its gain
+		// in aFadeTime seconds, counted from its first sample. Nothing with
+		// a time that is not greater than 0.
+		void armFadeIn_internal(unsigned int aVoice, time aFadeTime);
 		// Map resample buffers to active voices
 		void mapResampleBuffers_internal();
+		// ###### flutter_soloud local patch (seek drops the block) ######
+		// Makes the voice read a new block with the next sample mixed,
+		// leaving what it has not played of the block it is in.
+		void dropResampleBlock_internal(AudioSourceInstance *aVoice);
 		// Perform mixing for a specific bus
 		void mixBus_internal(float *aBuffer, unsigned int aSamplesToRead, unsigned int aBufferSize, float *aScratch, unsigned int aBus, float aSamplerate, unsigned int aChannels, unsigned int aResampler);
 		// Fill a source block while enforcing its optional loop end point.
@@ -948,6 +1237,10 @@ namespace SoLoud
 		handle getHandleFromVoice_internal(unsigned int aVoice) const;
 		// Stop voice (not handle).
 		void stopVoice_internal(unsigned int aVoice);
+		// ###### flutter_soloud local patch (position of an ended voice) ######
+		// The position [aVoice] ended at, in seconds. Its stream position
+		// advances by whole blocks, so at the end of the source it is past it.
+		time endedPosition_internal(const AudioSourceInstance *aVoice) const;
 		// Set voice (not handle) pan.
 		void setVoicePan_internal(unsigned int aVoice, float aPan);
 		// Set voice (not handle) relative play speed.
@@ -976,8 +1269,30 @@ namespace SoLoud
 
 		// Lock audio thread mutex.
 		void lockAudioMutex_internal();
-		// Unlock audio thread mutex.
+		// Unlock audio thread mutex. Publishes the voice states first (see
+		// PublishedVoiceState).
 		void unlockAudioMutex_internal();
+		// ###### flutter_soloud local patch (published voice state) ######
+		// Refresh mPublishedVoice and mPublishedEngineTime. Caller holds the
+		// audio mutex and is about to release it.
+		void publishVoiceStates_internal();
+		// Refresh the published state of the slot holding aVoice, if any:
+		// for a source that changes its own voice inside getAudio() and tells
+		// another thread before the mix block ends. Caller holds the audio
+		// mutex.
+		void publishVoiceStateOf_internal(const AudioSourceInstance *aVoice);
+		void publishVoiceSlot_internal(unsigned int aSlot);
+		// Lock-free reads for the getters. readPublishedVoice_internal()
+		// resolves a voice group handle to its first voice, as
+		// getVoiceFromHandle_internal() does; readPublishedSlot_internal()
+		// takes a voice handle only. Both return false when the handle names
+		// no voice. A thread that holds the audio mutex reads the state from
+		// before its hold, not its own changes: it reads mVoice instead.
+		bool readPublishedVoice_internal(handle aVoiceHandle, PublishedVoiceValues &aValues);
+		bool readPublishedSlot_internal(handle aVoiceHandle, PublishedVoiceValues &aValues) const;
+		// mVoiceGroupMutex, a no-op where the reads take the audio mutex.
+		void lockVoiceGroups_internal();
+		void unlockVoiceGroups_internal();
 		// Slow path of unlockAudioMutex_internal(): drains mEndedVoiceQueue.
 		// Kept out of line so the common (empty queue) path does not carry the
 		// snapshot buffer in its stack frame.
@@ -985,6 +1300,10 @@ namespace SoLoud
 
 		// Max. number of active voices. Busses and tickable inaudibles also count against this.
 		unsigned int mMaxActiveVoices;
+		// ###### flutter_soloud local patch (voice limit reads) ######
+		// mMaxActiveVoices, stored with it under the audio mutex:
+		// getMaxActiveVoiceCount() reads it without waiting for a mix block.
+		std::atomic<unsigned int> mPublishedMaxActiveVoices;
 		// Highest voice in use so far
 		unsigned int mHighestVoice;
 		// Scratch buffer, used for resampling.
@@ -993,6 +1312,11 @@ namespace SoLoud
 		unsigned int mScratchSize;
 		// Output scratch buffer, used in mix_().
 		AlignedFloatBuffer mOutputScratch;
+		// ###### flutter_soloud local patch (filter fade) ######
+		// Where the input of a filter that is fading is kept while the filter
+		// runs (FilterInstance::filterFaded): for the filters the mixer runs
+		// under the audio mutex.
+		AlignedFloatBuffer mFilterFadeScratch;
 		// Pointers to resampler buffers, two per active voice.
 		float **mResampleData;
 		// Actual allocated memory for resampler buffers
@@ -1031,6 +1355,10 @@ namespace SoLoud
 		// Scratch buffer for de-interleaving frames read from mRenderRing
 		// when applying global filters and clipping post-ring at the playhead.
 		AlignedFloatBuffer mPostRingScratch;
+		// ###### flutter_soloud local patch (filter fade) ######
+		// As mFilterFadeScratch, for the global filters the device callback
+		// runs after the ring, without the audio mutex.
+		AlignedFloatBuffer mPostRingFilterFadeScratch;
 		// True while renderRingTopUp_internal() is mixing into mRenderRing so
 		// mixVoicesLocked_internal() defers global filters to
 		// postProcessRenderRing_internal().
@@ -1072,6 +1400,10 @@ namespace SoLoud
 		// Monotonic capture counter; together with MixCheckpoint::mSerial it
 		// decides which pool slots still hold valid data.
 		unsigned long long mCheckpointCounter;
+		// ###### flutter_soloud local patch (held voice replay) ######
+		// Every capture, re-captures in a re-mix included (see
+		// MixCheckpoint::mCaptureStamp). Never reset.
+		unsigned long long mCheckpointCaptures;
 		// ###### flutter_soloud local patch (retroactive re-mix) ######
 		// In-window event journal (see soloud_checkpoint.h): births and deaths
 		// that landed after the oldest retained checkpoint, kept sorted by
@@ -1138,6 +1470,17 @@ namespace SoLoud
 		unsigned int mFlags;
 		// Global volume. Applied before clipping.
 		float mGlobalVolume;
+		// ###### flutter_soloud local patch (worklet global volume) ######
+		// mGlobalVolume as last written: every write goes through
+		// storeGlobalVolume_internal(). The web's getGlobalVolume() reads it
+		// without the audio mutex, which an AudioWorklet callback that finds
+		// it held outputs a block of silence for.
+		std::atomic<float> mGlobalVolumeNow;
+		void storeGlobalVolume_internal(float aVolume)
+		{
+			mGlobalVolume = aVolume;
+			mGlobalVolumeNow.store(aVolume, std::memory_order_relaxed);
+		}
 		// Post-clip scaler. Applied after clipping.
 		// ###### flutter_soloud local patch ######
 		// Atomic: clip_internal() runs on the audio thread *after*
@@ -1196,8 +1539,26 @@ namespace SoLoud
 		AudioSourceInstance3dData m3dData[VOICE_COUNT];
 
 		// For each voice group, first int is number of ints alocated.
+		// ###### flutter_soloud local patch (published voice state) ######
+		// Changed with both the audio mutex and mVoiceGroupMutex held (in
+		// that order), so code holding either one may read them: the mixer
+		// and the locking calls under the audio mutex, the reads that do not
+		// take it (isVoiceGroup() and the getters given a group) under
+		// mVoiceGroupMutex alone. The audio thread never takes it.
 		unsigned int **mVoiceGroup;
 		unsigned int mVoiceGroupCount;
+		std::mutex mVoiceGroupMutex;
+
+		// ###### flutter_soloud local patch (published voice state) ######
+		// See PublishedVoiceState. Slots at or past mPublishedVoiceCount are
+		// published empty; it is only touched with the audio mutex held.
+		PublishedVoiceState mPublishedVoice[VOICE_COUNT];
+		unsigned int mPublishedVoiceCount;
+		// mStreamTime when the audio mutex was last released: getEngineTime().
+		std::atomic<double> mPublishedEngineTime;
+		// mGlobalVolume when the audio mutex was last released:
+		// getGlobalVolume(). The mixer writes mGlobalVolume during a fade.
+		std::atomic<float> mPublishedGlobalVolume;
 
 		// List of currently active voices
 		unsigned int mActiveVoice[VOICE_COUNT];

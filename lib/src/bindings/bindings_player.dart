@@ -22,6 +22,9 @@ typedef OnBufferingCallbackTFunction =
 /// Callback set in `setBufferStream` for the `onMetadata` closure.
 typedef OnMetadataCallbackTFunction = void Function(dynamic metadata);
 
+/// A voice that ended: its handle and the position it ended at.
+typedef VoiceEndedEvent = ({int handle, Duration position});
+
 /// Callback set in `setPullBufferStream` for the `onAudioDuration` closure.
 typedef OnAudioDurationCallbackTFunction = void Function(double duration);
 
@@ -71,11 +74,12 @@ List<Uint8List> splitStoppedMixerOutput(Uint8List bytes, int chunkBytes) {
 // fork: _FlutterSoLoudForkApi holds the fork's code.
 abstract class FlutterSoLoud with _FlutterSoLoudForkApi {
   /// Controller to listen to voice ended events.
-  late final StreamController<int> voiceEndedEventController =
+  late final StreamController<VoiceEndedEvent> voiceEndedEventController =
       StreamController.broadcast();
 
   /// Listener for voices ended.
-  Stream<int> get voiceEndedEvents => voiceEndedEventController.stream;
+  Stream<VoiceEndedEvent> get voiceEndedEvents =>
+      voiceEndedEventController.stream;
 
   /// Controller to listen to file loaded events.
   /// Not used on the web.
@@ -322,6 +326,15 @@ abstract class FlutterSoLoud with _FlutterSoLoudForkApi {
   /// List available playback devices.
   List<PlaybackDevice> listPlaybackDevices();
 
+  /// The sample rate, in Hz, the playback device [deviceId] works at now, or
+  /// 0 when it is not known. -1 is the default OS output device.
+  ///
+  /// Reading the rate can open the device, which on Android takes more than
+  /// 100 ms, so native implementations run the call off the UI isolate. On
+  /// the web it waits for the engine operations in flight (see [initEngine]).
+  @mustBeOverridden
+  Future<int> getPlaybackDeviceSampleRate(int deviceId);
+
   /// Must be called when the player is no more needed or when closing the app.
   @mustBeOverridden
   void deinit();
@@ -524,15 +537,16 @@ abstract class FlutterSoLoud with _FlutterSoLoudForkApi {
   ///
   /// [hash] the hash of the sound.
   /// [audioChunk] the audio data to add.
-  /// [offset] the byte offset of this chunk in the original stream, or 0 for
-  /// the next sequential chunk.
+  /// [offset] the byte offset of this chunk in the original stream, 0
+  /// included, or null for the next sequential chunk wherever the feed
+  /// stands (UINT64_MAX in C).
   ///
   /// Returns [PlayerErrors.noError] if success.
   @mustBeOverridden
   PlayerErrors addPullBufferDataStream(
     int hash,
     Uint8List audioChunk, {
-    int offset = 0,
+    int? offset,
   });
 
   /// Get the decoded time range of the pull buffer stream.
@@ -617,13 +631,22 @@ abstract class FlutterSoLoud with _FlutterSoLoudForkApi {
   ///
   /// [handle] the sound handle.
   /// [pause] the new state.
+  /// [fade] if greater than zero, a voice that is being heard fades to
+  /// silence over this time before it is paused, and a paused one fades in
+  /// from silence when it resumes. A voice that is not heard, and every
+  /// voice while the audio device is not running, is paused at once.
   /// Returns [PlayerErrors.noError] if success,
   /// [PlayerErrors.backendNotInited] if the engine is not initialized,
+  /// [PlayerErrors.invalidParameter] if [fade] is negative,
   /// [PlayerErrors.soundHandleNotFound] if [handle] is not valid.
   /// Unpausing posts an asynchronous device start, so this never reports
   /// [PlayerErrors.audioDeviceFailedToStart].
   @mustBeOverridden
-  PlayerErrors setPause(SoundHandle handle, int pause);
+  PlayerErrors setPause(
+    SoundHandle handle,
+    int pause, {
+    Duration fade = Duration.zero,
+  });
 
   /// Gets the pause state.
   ///
@@ -673,6 +696,8 @@ abstract class FlutterSoLoud with _FlutterSoLoudForkApi {
   /// the start of the stream. The loop start point can be set with this
   /// parameter. [loopingEndAt] optionally sets the exclusive end of the loop;
   /// when it is `null`, the stream's natural end is used.
+  /// [fadeIn] if greater than zero, the sound goes from silence to its
+  /// volume over that time, counted from its first sample.
   /// Return the error if any and a new `newHandle` of this sound.
   @mustBeOverridden
   ({PlayerErrors error, SoundHandle newHandle}) play(
@@ -685,6 +710,7 @@ abstract class FlutterSoLoud with _FlutterSoLoudForkApi {
     Duration loopingStartAt = Duration.zero,
     Duration? loopingEndAt,
     double scale = 1,
+    Duration fadeIn = Duration.zero,
   });
 
   /// Variant of [play] that takes an additional parameter, the time offset
@@ -832,8 +858,14 @@ abstract class FlutterSoLoud with _FlutterSoLoudForkApi {
   ///
   /// [handle] the sound handle.
   /// [atTime] the absolute engine time at which the sound should stop.
+  /// [fadeOut] if greater than zero, the sound fades to silence over that
+  /// time before the stop: the fade ends at [atTime].
   @mustBeOverridden
-  void stopScheduled(SoundHandle handle, Duration atTime);
+  void stopScheduled(
+    SoundHandle handle,
+    Duration atTime, {
+    Duration fadeOut = Duration.zero,
+  });
 
   /// Make a repeating voice (started with `repeatEvery`) start no further
   /// pass: the passes that sound play to their end, and the voice ends with
@@ -868,27 +900,41 @@ abstract class FlutterSoLoud with _FlutterSoLoudForkApi {
   /// Stop already loaded sound identified by [handle] and clear it.
   ///
   /// [handle] the sound handle.
+  /// [fadeOut] if greater than zero, the voices that are being heard fade to
+  /// silence over this time and stop at the end of the fade, instead of
+  /// being cut. A voice that is not heard (paused, under a paused bus, not
+  /// started yet, silent) stops at once, and so does every voice while the
+  /// audio device is not running.
   /// Returns [PlayerErrors.noError] if success,
   /// [PlayerErrors.backendNotInited] if the engine is not initialized,
+  /// [PlayerErrors.invalidParameter] if [fadeOut] is negative,
   /// [PlayerErrors.soundHandleNotFound] if [handle] is not valid (for
   /// example the voice has already ended).
   @mustBeOverridden
-  PlayerErrors stop(SoundHandle handle);
+  PlayerErrors stop(SoundHandle handle, {Duration fadeOut = Duration.zero});
 
   /// Stop all playing voices without disposing the loaded sounds.
   ///
   /// Every stopped voice emits a voice-ended event, like calling [stop]
   /// on each playing handle.
+  ///
+  /// With [fadeOut] greater than zero the voices that are being heard fade
+  /// to silence over that time and stop at the end of the fade, as with
+  /// [stop].
   @mustBeOverridden
-  void stopAll();
+  void stopAll({Duration fadeOut = Duration.zero});
 
   /// Stop all voices playing the already loaded sound identified by
   /// [soundHash] without disposing the sound.
   ///
   /// Every stopped voice emits a voice-ended event, like calling [stop]
   /// on each of the sound's handles.
+  ///
+  /// With [fadeOut] greater than zero the voices that are being heard fade
+  /// to silence over that time and stop at the end of the fade, as with
+  /// [stop].
   @mustBeOverridden
-  void stopAudioSource(SoundHash soundHash);
+  void stopAudioSource(SoundHash soundHash, {Duration fadeOut = Duration.zero});
 
   /// Stop all handles of the already loaded sound identified
   /// by [soundHash] and dispose it.
@@ -946,6 +992,16 @@ abstract class FlutterSoLoud with _FlutterSoLoudForkApi {
   @mustBeOverridden
   void setLoopEndPoint(SoundHandle handle, Duration? timestamp);
 
+  /// Get how long the sound fades at the wrap of its loop region.
+  @mustBeOverridden
+  Duration getLoopFadeTime(SoundHandle handle);
+
+  /// Set how long the sound fades out before the end of its loop region and
+  /// in after it wraps to the loop point, [Duration.zero] for a
+  /// sample-exact wrap.
+  @mustBeOverridden
+  void setLoopFadeTime(SoundHandle handle, Duration time);
+
   /// Enable or disable audio visualization.
   ///
   /// [enabled] whether visualization is enabled.
@@ -969,9 +1025,10 @@ abstract class FlutterSoLoud with _FlutterSoLoudForkApi {
 
   /// Smooth FFT data, of the engine output and of every bus.
   ///
-  /// [smooth] must be in the [0.0 ~ 1.0] range.
+  /// [smooth] is the factor for a bin that falls and [attack] the factor
+  /// for a bin that rises, both in the [0.0 ~ 1.0] range.
   @mustBeOverridden
-  void setFftSmoothing(double smooth);
+  void setFftSmoothing(double smooth, double attack);
 
   /// Sets the decibel range for FFT magnitude normalization, of the engine
   /// output and of every bus.
@@ -999,19 +1056,33 @@ abstract class FlutterSoLoud with _FlutterSoLoudForkApi {
   /// [time] the time position to seek to.
   /// [handle] the sound handle.
   /// Returns [PlayerErrors.noError] if success.
-  ///
-  /// NOTE: when seeking an MP3 file loaded using `mode`=`LoadMode.disk` the
-  /// seek operation is performed but there will be delays. This occurs because
-  /// the MP3 codec must compute each frame length to gain a new position.
-  /// The problem is explained in souloud_wavstream.cpp
-  /// in `WavStreamInstance::seek` function.
-  ///
-  /// This mode is useful ie for background music, not for a music player
-  /// where a seek slider for MP3s is a must.
-  /// If you need to seek MP3s without lags, please, use
-  /// `mode`=`LoadMode.memory` instead or other supported audio formats!
   @mustBeOverridden
   int seek(SoundHandle handle, Duration time);
+
+  /// The first half of a seek with a fade: the voices of [handle] that are
+  /// being heard fade to silence over [fade] and play on there, so that the
+  /// [seek] that follows cuts nothing that is heard. The caller waits until
+  /// [getFadeOutTimeLeft] is zero, calls [seek] and then [seekFadeIn].
+  ///
+  /// With [fade] zero, or while the audio device is not running, nothing
+  /// fades; the checks are made all the same.
+  /// Returns what [seek] would return for [handle] before seeking it.
+  @mustBeOverridden
+  PlayerErrors seekFadeOut(SoundHandle handle, Duration fade);
+
+  /// The audio still to be mixed before the voices of [handle] that are
+  /// fading to silence, for a seek ([seekFadeOut]) or for a pause with a
+  /// fade ([setPause]), are silent. Zero when none is.
+  @mustBeOverridden
+  Duration getFadeOutTimeLeft(SoundHandle handle);
+
+  /// The second half of a seek with a fade: the voices of [handle] that
+  /// [seekFadeOut] silenced go back to full gain over [fade]. A paused voice
+  /// starts from silence when it resumes.
+  /// Returns [PlayerErrors.noError] if success,
+  /// [PlayerErrors.backendNotInited] if the engine is not initialized.
+  @mustBeOverridden
+  PlayerErrors seekFadeIn(SoundHandle handle, Duration fade);
 
   /// Get current sound position..
   ///
@@ -1204,8 +1275,15 @@ abstract class FlutterSoLoud with _FlutterSoLoudForkApi {
   PlayerErrors schedulePause(SoundHandle handle, Duration duration);
 
   /// After specified time, stop the channel.
+  ///
+  /// With [fadeOut] greater than zero the sound fades to silence over that
+  /// time before the stop: the fade ends when [duration] has passed.
   @mustBeOverridden
-  PlayerErrors scheduleStop(SoundHandle handle, Duration duration);
+  PlayerErrors scheduleStop(
+    SoundHandle handle,
+    Duration duration, {
+    Duration fadeOut = Duration.zero,
+  });
 
   /// Set fader to oscillate the volume at specified frequency.
   @mustBeOverridden
@@ -1306,6 +1384,8 @@ abstract class FlutterSoLoud with _FlutterSoLoudForkApi {
   /// Add the filter [filterType].
   ///
   /// [filterType] filter to add.
+  /// [index] where to add it in the stack, `0` first: the filters from there
+  /// move up by one. `-1` adds it last.
   /// Returns:
   /// [PlayerErrors.noError] if no errors.
   /// [PlayerErrors.filterNotFound] if the [filterType] does not exits.
@@ -1313,11 +1393,64 @@ abstract class FlutterSoLoud with _FlutterSoLoudForkApi {
   /// added filter.
   /// [PlayerErrors.maxNumberOfFiltersReached] when the maximum number of
   /// filters has been reached (default is 8).
+  /// [PlayerErrors.invalidParameter] when [index] is past the stack.
+  ///
+  /// With [fade] greater than zero the filter fades in over that time on
+  /// what is playing. A filter that is fading out (see [fadeOutFilter]) is
+  /// not added again: it fades back in, or is back at once without [fade].
   @mustBeOverridden
   PlayerErrors addFilter(
     FilterType filterType, {
     SoundHash? soundHash,
     int? busId,
+    int index = -1,
+    Duration fade = Duration.zero,
+  });
+
+  /// Start the fade out of the active filter [filterType] (the custom
+  /// filter slot [customFilterId] for [FilterType.customFilter]) over
+  /// [fade], before it is removed: what is playing fades to the unfiltered
+  /// sound. The filter stays active: remove it when [getFilterFadeOutState]
+  /// no longer reports that it is fading out.
+  /// Returns:
+  /// [PlayerErrors.noError] if no errors.
+  /// [PlayerErrors.filterNotFound] if the filter is not active.
+  @mustBeOverridden
+  PlayerErrors fadeOutFilter(
+    FilterType filterType,
+    Duration fade, {
+    SoundHash? soundHash,
+    int? busId,
+    int customFilterId = 0,
+  });
+
+  /// Where the fade out started by [fadeOutFilter] is. `state` is 0 when
+  /// the filter is not fading out (it is not active, or it was added again
+  /// meanwhile), 1 while the fade is being mixed and 2 when it is over.
+  @mustBeOverridden
+  ({PlayerErrors error, int state}) getFilterFadeOutState(
+    FilterType filterType, {
+    SoundHash? soundHash,
+    int? busId,
+    int customFilterId = 0,
+  });
+
+  /// Move the active filter [filterType] (the custom filter slot
+  /// [customFilterId] for [FilterType.customFilter]) to [index] in its
+  /// stack, `0` first. The filters between move by one, and every filter
+  /// keeps its parameter values, fades and oscillations.
+  /// Returns:
+  /// [PlayerErrors.noError] if no errors.
+  /// [PlayerErrors.filterNotFound] if the filter is not active.
+  /// [PlayerErrors.invalidParameter] if [index] is not the index of an
+  /// active filter.
+  @mustBeOverridden
+  PlayerErrors moveFilter(
+    FilterType filterType,
+    int index, {
+    SoundHash? soundHash,
+    int? busId,
+    int customFilterId = 0,
   });
 
   /// Remove the filter [filterType].
@@ -1374,6 +1507,8 @@ abstract class FlutterSoLoud with _FlutterSoLoudForkApi {
   /// the start of the stream. The loop start point can be set with this
   /// parameter. [loopingEndAt] optionally sets the exclusive end of the loop;
   /// when it is `null`, the stream's natural end is used.
+  /// [fadeIn] if greater than zero, the sound goes from silence to its
+  /// volume over that time, counted from its first sample.
   /// Returns the handle of the sound, 0 if error.
   @mustBeOverridden
   ({PlayerErrors error, SoundHandle newHandle}) play3d(
@@ -1393,6 +1528,7 @@ abstract class FlutterSoLoud with _FlutterSoLoudForkApi {
     int? loopingStartOffsetAt,
     int? loopingEndOffsetAt,
     double scale = 1,
+    Duration fadeIn = Duration.zero,
   });
 
   /// play3dClocked() is the 3d version of the [playClocked] call.
@@ -1721,6 +1857,20 @@ abstract class FlutterSoLoud with _FlutterSoLoudForkApi {
   @mustBeOverridden
   bool busGetVisualizationEnabled(int busId);
 
+  /// Smooth the FFT data of this bus with factors of its own, in place of
+  /// the ones of [setFftSmoothing].
+  ///
+  /// [busId] the bus ID.
+  /// [smooth] the factor for a bin that falls, [attack] for one that rises.
+  @mustBeOverridden
+  void busSetFftSmoothing(int busId, double smooth, double attack);
+
+  /// Make the FFT data of this bus follow [setFftSmoothing] again.
+  ///
+  /// [busId] the bus ID.
+  @mustBeOverridden
+  void busResetFftSmoothing(int busId);
+
   /// Get the approximate output volume for a specific channel of this bus:
   /// the peak of the channel over the latest window analyzed by the bus
   /// visualization, which must be enabled.
@@ -1894,12 +2044,15 @@ abstract class FlutterSoLoud with _FlutterSoLoudForkApi {
     bool singleInstance = false,
   });
 
-  /// Add a custom filter slot (`0..7`) to global, bus, or single-sound scope.
+  /// Add a custom filter slot (`0..7`) to global, bus, or single-sound scope,
+  /// at [index] in the stack, with a fade in of [fade] (see [addFilter]).
   @mustBeOverridden
   PlayerErrors addCustomFilter(
     int customFilterId, {
     SoundHash? soundHash,
     int? busId,
+    int index = -1,
+    Duration fade = Duration.zero,
   });
 
   /// Remove a custom filter slot (`0..7`).

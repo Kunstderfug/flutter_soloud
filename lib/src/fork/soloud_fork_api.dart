@@ -1,6 +1,6 @@
 // fork: the code of GPhil's additions to `SoLoud`: native capture, the
-// domain idle stop, atomic voice-group start, playback anchors, the
-// loaded-source loudness measurement and the engine session counter.
+// domain idle stop, atomic voice-group start and handoff, playback anchors,
+// the loaded-source loudness measurement and the engine session counter.
 // The public members, with their docs, are declared in soloud.dart (the block
 // between `// fork: begin` and `// fork: end`) and forward here, so upstream
 // merges touch only that block and the other `// fork:` hook lines.
@@ -10,6 +10,10 @@ part of '../soloud.dart';
 /// The most handles one [SoLoud.getPlaybackAnchors] call takes; the same
 /// limit as SoLoud's `PLAYBACK_ANCHOR_MAX_HANDLES`.
 const int _maxPlaybackAnchorHandles = 64;
+
+/// The most voices each side of [SoLoud.handoffVoiceGroups] takes; the same
+/// limit as SoLoud's `VOICE_GROUP_HANDOFF_MAX_HANDLES`.
+const int _maxVoiceGroupHandoffHandles = 64;
 
 /// The state and code behind the fork's members of [SoLoud].
 ///
@@ -253,6 +257,50 @@ mixin _SoLoudForkApi {
       expectedMemberCount,
       engineDeadline,
     );
+  }
+
+  void _forkHandoffVoiceGroups(
+    List<SoundHandle> outgoing,
+    List<SoundHandle> incoming,
+    Duration fade,
+  ) {
+    if (!_soloud.isInitialized) {
+      throw const SoLoudNotInitializedException();
+    }
+    final seen = <SoundHandle>{};
+    void check(List<SoundHandle> handles, String name) {
+      if (handles.isEmpty || handles.length > _maxVoiceGroupHandoffHandles) {
+        throw ArgumentError.value(
+          handles.length,
+          '$name.length',
+          'Must be 1 to $_maxVoiceGroupHandoffHandles',
+        );
+      }
+      for (final handle in handles) {
+        if (!seen.add(handle)) {
+          throw ArgumentError.value(
+            handle,
+            name,
+            'A voice can be listed only once, on one side',
+          );
+        }
+      }
+    }
+
+    check(outgoing, 'outgoing');
+    check(incoming, 'incoming');
+    if (fade.isNegative) {
+      throw ArgumentError.value(fade, 'fade', 'Must not be negative');
+    }
+    final error = _soloud._controller.soLoudFFI.handoffVoiceGroups(
+      outgoing,
+      incoming,
+      fade,
+    );
+    _soloud._logPlayerError(error, from: 'handoffVoiceGroups() result');
+    if (error != PlayerErrors.noError) {
+      throw SoLoudCppException.fromPlayerError(error);
+    }
   }
 
   PlaybackAnchors _forkGetPlaybackAnchors(List<SoundHandle> handles) {

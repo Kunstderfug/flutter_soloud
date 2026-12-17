@@ -1,8 +1,8 @@
 // fork: the web side of GPhil's additions to the bindings. Capture, the
 // domain idle stop and playback anchors are not available on the web; atomic
-// voice-group start and the loaded-source loudness measurement call the WASM
-// exports, seekPrecise calls seek, and setLoopGap does nothing. See
-// FORK_MAINTENANCE.md.
+// voice-group start and handoff and the loaded-source loudness measurement
+// call the WASM exports, seekPrecise calls seek, and setLoopGap does nothing.
+// See FORK_MAINTENANCE.md.
 part of '../bindings/bindings_player_web.dart';
 
 /// The fork's overrides of [FlutterSoLoud] for the web.
@@ -29,6 +29,34 @@ mixin _FlutterSoLoudWebFork on FlutterSoLoud {
       engineDeadline.toDouble(),
     );
     return VoiceGroupStartResult.fromValue(result);
+  }
+
+  @override
+  PlayerErrors handoffVoiceGroups(
+    List<SoundHandle> outgoing,
+    List<SoundHandle> incoming,
+    Duration fade,
+  ) {
+    // One block for both lists: the outgoing ids, then the incoming ones.
+    final ids = [...outgoing, ...incoming];
+    final ptr = wasmMalloc(ids.length * 4);
+    if (ptr == 0) {
+      return PlayerErrors.outOfMemory;
+    }
+    try {
+      for (var i = 0; i < ids.length; i++) {
+        wasmSetValue(ptr + i * 4, ids[i].id, 'i32');
+      }
+      return PlayerErrors.values[wasmHandoffVoiceGroups(
+        ptr,
+        outgoing.length,
+        ptr + outgoing.length * 4,
+        incoming.length,
+        fade.toDouble(),
+      )];
+    } finally {
+      wasmFree(ptr);
+    }
   }
 
   @override

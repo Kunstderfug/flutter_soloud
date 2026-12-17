@@ -29,6 +29,17 @@ freely, subject to the following restrictions:
 
 namespace SoLoud
 {
+	// ###### flutter_soloud local patch (source engine pointer) ######
+	// Bus::createInstance needs the engine before it can stop its previous
+	// voice. That voice can still be mixing and reading this pointer.
+	inline void bindSourceEngine_internal(Soloud &aEngine, AudioSource &aSound)
+	{
+		aEngine.lockAudioMutex_internal();
+		if (aSound.mSoloud != &aEngine)
+			aSound.mSoloud = &aEngine;
+		aEngine.unlockAudioMutex_internal();
+	}
+
 	// SDL1 back-end initialization call
 	result sdl1_init(SoLoud::Soloud *aSoloud, unsigned int aFlags = Soloud::CLIP_ROUNDOFF, unsigned int aSamplerate = 44100, unsigned int aBuffer = 2048, unsigned int aChannels = 2);
 
@@ -123,6 +134,28 @@ namespace SoLoud
 
 	// Convert to 16-bit and interlace samples in a buffer. From 11112222 to 12121212
 	void interlace_samples_s16(const float *aSourceBuffer, short *aDestBuffer, unsigned int aSamples, unsigned int aChannels, unsigned int aStride);
+
+	// ###### flutter_soloud local patch (filter order) ######
+	// Moves the entry at aFrom to aTo, and the entries between them by one
+	// slot toward aFrom. Used on a filter array and on its live instances,
+	// so the instances move as they are, with their parameters and fades.
+	template <typename T>
+	inline void rotateSlots_internal(T *aSlots, unsigned int aFrom, unsigned int aTo)
+	{
+		T moved = aSlots[aFrom];
+		unsigned int i;
+		if (aFrom < aTo)
+		{
+			for (i = aFrom; i < aTo; i++)
+				aSlots[i] = aSlots[i + 1];
+		}
+		else
+		{
+			for (i = aFrom; i > aTo; i--)
+				aSlots[i] = aSlots[i - 1];
+		}
+		aSlots[aTo] = moved;
+	}
 };
 
 #define FOR_ALL_VOICES_PRE \

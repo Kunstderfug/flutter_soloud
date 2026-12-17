@@ -32,13 +32,13 @@ class _Slot implements CustomFilterSlot {
   int get index => active ? 0 : -1;
 
   @override
-  void activate() {
+  void activate({int? index, Duration fade = Duration.zero}) {
     active = true;
     calls.add('activate');
   }
 
   @override
-  void deactivate() {
+  Future<void> deactivate({Duration fade = Duration.zero}) async {
     active = false;
     calls.add('deactivate');
   }

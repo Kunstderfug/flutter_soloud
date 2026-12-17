@@ -73,6 +73,8 @@ set (CORE_SOURCES
 	${CORE_PATH}/soloud_core_voicegroup.cpp
 	# fork: Soloud::scheduleVoiceGroupStartAt
 	${CORE_PATH}/soloud_core_voicegroup_start.cpp
+	# fork: Soloud::handoffVoiceGroups
+	${CORE_PATH}/soloud_core_voicegroup_handoff.cpp
 	# fork: Soloud::getPlaybackAnchors
 	${CORE_PATH}/soloud_core_playback_anchor.cpp
 	${CORE_PATH}/soloud_core_voiceops.cpp

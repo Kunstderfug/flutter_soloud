@@ -62,20 +62,10 @@ PlayerErrors Player::seekPrecise(SoLoud::handle handle, double seconds)
     if (seconds < 0)
         seconds = 0;
 
-    // The same checks as Player::seek.
-    ActiveSound *sound = findByHandle(handle);
-    bool isGroupHandle = soloud.isVoiceGroup(handle);
-
-    if ((sound == nullptr || sound->soundType == TYPE_SYNTH) && !isGroupHandle)
-        return invalidParameter;
-
-    // A BufferStream using `release` buffer type cannot use seek.
-    if (sound != nullptr && sound->soundType == SoundType::TYPE_BUFFER_STREAM &&
-        static_cast<SoLoud::BufferStream *>(sound->sound.get())
-                ->getBufferingType() == BufferingType::RELEASED)
-    {
-        return bufferStreamWithReleasedBufferTypeCannotBeSeeked;
-    }
+    // Share upstream's pinned sound lookup and seekability checks.
+    const PlayerErrors error = canSeek(handle);
+    if (error != noError)
+        return error;
 
     SoLoud::result result = soloud.seek(handle, seconds);
     switch (result)

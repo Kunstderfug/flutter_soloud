@@ -14,7 +14,7 @@ export 'src/filters/classical_leveler_filter.dart'; // fork:
 export 'src/filters/compressor.dart';
 export 'src/filters/custom_filter.dart';
 export 'src/filters/echo_filter.dart';
-export 'src/filters/filters.dart';
+export 'src/filters/filters.dart' hide deactivateFilter;
 export 'src/filters/flanger_filter.dart';
 export 'src/filters/freeverb_filter.dart';
 export 'src/filters/limiter.dart';

@@ -34,8 +34,8 @@ namespace
 
 #if defined(SOLOUD_LIFECYCLE_TEST_HOOKS)
   /// Dispose calls these through soloud_fork::onDispose*, inert unless a test
-  /// arms them: the first while it holds player_lifetime_mutex exclusively,
-  /// the second where it shuts the plugin hosts down after releasing it.
+  /// arms them: the first while Player pins are excluded, the second where
+  /// it shuts the plugin hosts down after accepting pins again.
   std::atomic<void (*)()> gDisposeUnderLifetimeLockHook{nullptr};
   std::atomic<void (*)()> gDisposePluginShutdownHook{nullptr};
 
@@ -450,6 +450,26 @@ extern "C"
         engineDeadline);
   }
 
+  FFI_PLUGIN_EXPORT enum PlayerErrors handoffVoiceGroups(
+      const unsigned int *outgoing, int outgoingCount,
+      const unsigned int *incoming, int incomingCount, double fadeSeconds)
+  {
+    if (outgoing == nullptr || incoming == nullptr)
+      return nullPointer;
+    if (outgoingCount <= 0 || incomingCount <= 0)
+      return invalidParameter;
+    auto handoff = [&](Player &pinned)
+    {
+      return pinned.handoffVoiceGroups(
+          outgoing, static_cast<unsigned int>(outgoingCount), incoming,
+          static_cast<unsigned int>(incomingCount), fadeSeconds);
+    };
+    return soloud_fork::withPlayerOperation(
+        [](Player &pinned, void *context)
+        { return (*static_cast<decltype(handoff) *>(context))(pinned); },
+        &handoff);
+  }
+
   /////////////////////////////////////////
   /// Playback anchors
   /////////////////////////////////////////
@@ -624,25 +644,25 @@ extern "C"
 #if defined(SOLOUD_ENABLE_VST3) || defined(SOLOUD_ENABLE_CLAP)
   /// Audio-thread barrier for plugin unloading (VST3 and CLAP): returns once
   /// no mix that may have loaded a plugin pointer from a lookup table is
-  /// still running. Holds the lifetime lock only for the barrier itself,
+  /// still running. Pins the Player only for the barrier itself,
   /// never across plugin shutdown (which can close editor windows).
   ///
   /// Deliberately not a PlayerLease: a lease gives up while a teardown is
   /// pending, and a barrier must never give up -- the device may still be
-  /// mixing until the teardown actually stops it. Taking the shared lock
-  /// unconditionally guarantees one of two outcomes: either this runs before
+  /// mixing until the teardown actually stops it. Waiting for the pin
+  /// guarantees one of two outcomes: either this runs before
   /// the teardown and synchronizes with the live mixer, or it waits for the
   /// teardown to finish, by which point the device is stopped and the new
   /// Player is not initialized, so nothing is mixing.
   void soloud_pluginAudioThreadBarrier(void * /*userData*/)
   {
-    soloud_fork::PlayerLifetimeSharedLock lifetime;
-    if (gPlayer && gPlayer->isInited())
-    {
-      // Mixing (render worker or device callback) and the post-ring global
-      // filters (device callback) each run under their own lock.
-      gPlayer->soloud.audioThreadBarrier_internal();
-    }
+    soloud_fork::withPlayerLifetimePin([](Player *p) {
+      if (p != nullptr && p->isInited())
+      {
+        // Mixing and the post-ring filters each run under their own lock.
+        p->soloud.audioThreadBarrier_internal();
+      }
+    });
   }
 #endif
 

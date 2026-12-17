@@ -36,7 +36,8 @@ enable_testing()
 
 if(MSVC)
   add_compile_options(/W0 /bigobj /utf-8)
-  add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX)
+  # fork: expose M_PI and related constants to the Xiph tests on MSVC.
+  add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX _USE_MATH_DEFINES)
 else()
   add_compile_options(-w)
 endif()
@@ -45,6 +46,10 @@ set(SOLOUD_TEST_SANITIZE "" CACHE STRING "address, thread or empty")
 if(SOLOUD_TEST_SANITIZE STREQUAL "address")
   if(MSVC)
     add_compile_options(/fsanitize=address)
+    # The 8 MB main-thread stack of Linux and macOS: with ASan's redzones a
+    # test that keeps a SoLoud::Soloud (about 200 KB) on the stack overflows
+    # Windows' default 1 MB.
+    add_link_options(/STACK:8388608)
   else()
     add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
     add_link_options(-fsanitize=address,undefined)
@@ -83,7 +88,7 @@ elseif(WIN32)
   set(SOLOUD_OS_DECODER_SOURCE "${REPO_ROOT}/src/native_decoder/os_decoder_windows.cpp"
     "${REPO_ROOT}/src/native_stream/m4a_gapless.cpp")
   set(SOLOUD_AAC_DECODER_SOURCE "${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_windows.cpp")
-  set(SOLOUD_PLATFORM_LIBS mfplat mfreadwrite mfuuid ole32 propsys shlwapi winmm)
+  set(SOLOUD_PLATFORM_LIBS mfuuid ole32 propsys shlwapi winmm)
   set(SOLOUD_M_LIB "")
 else()
   set(SOLOUD_OS_DECODER_SOURCE "${REPO_ROOT}/src/native_decoder/os_decoder_linux.cpp")
@@ -144,6 +149,7 @@ add_executable(adsr_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -193,6 +199,7 @@ add_executable(analyzer_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -279,6 +286,7 @@ if(NOT WIN32)
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -325,6 +333,8 @@ if(NOT WIN32)
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
     ${REPO_ROOT}/src/fork/fork_bindings.cpp
     ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
+    ${REPO_ROOT}/src/fork/peak_job.cpp
+    ${REPO_ROOT}/src/fork/peak_reducer.cpp
     ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
     ${REPO_ROOT}/src/fork/player_voice_group.cpp
     ${REPO_ROOT}/src/capture/capture_mirror.cpp
@@ -412,6 +422,7 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -458,6 +469,8 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
     ${REPO_ROOT}/src/fork/fork_bindings.cpp
     ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
+    ${REPO_ROOT}/src/fork/peak_job.cpp
+    ${REPO_ROOT}/src/fork/peak_reducer.cpp
     ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
     ${REPO_ROOT}/src/fork/player_voice_group.cpp
     ${REPO_ROOT}/src/capture/capture_mirror.cpp
@@ -545,6 +558,7 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -591,6 +605,8 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
     ${REPO_ROOT}/src/fork/fork_bindings.cpp
     ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
+    ${REPO_ROOT}/src/fork/peak_job.cpp
+    ${REPO_ROOT}/src/fork/peak_reducer.cpp
     ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
     ${REPO_ROOT}/src/fork/player_voice_group.cpp
     ${REPO_ROOT}/src/capture/capture_mirror.cpp
@@ -627,6 +643,7 @@ add_executable(bus_annex_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -672,6 +689,7 @@ add_executable(bus_destroy_filter_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -719,6 +737,7 @@ add_executable(bus_pause_position_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -818,6 +837,7 @@ add_executable(bus_samplerate_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -864,6 +884,8 @@ add_executable(bus_samplerate_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
   ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
+  ${REPO_ROOT}/src/fork/peak_job.cpp
+  ${REPO_ROOT}/src/fork/peak_reducer.cpp
   ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
@@ -911,6 +933,7 @@ add_executable(bus_visualization_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -958,6 +981,7 @@ add_executable(checkpoint_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -1003,6 +1027,7 @@ add_executable(compressor_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -1050,6 +1075,7 @@ add_executable(custom_filter_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -1098,6 +1124,7 @@ add_executable(custom_source_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -1159,6 +1186,7 @@ add_executable(dc_removal_eq_filter_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -1188,6 +1216,41 @@ target_include_directories(dc_removal_eq_filter_test PRIVATE ${REPO_ROOT}/src ${
 target_link_libraries(dc_removal_eq_filter_test PRIVATE Threads::Threads ${SOLOUD_PLATFORM_LIBS})
 add_test(NAME dc_removal_eq_filter_test COMMAND dc_removal_eq_filter_test WORKING_DIRECTORY ${REPO_ROOT})
 set_tests_properties(dc_removal_eq_filter_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
+
+# ---- test/common/declick_test.sh
+add_executable(declick_test
+  ${REPO_ROOT}/test/common/declick_test.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_audiosource.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_bus.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_checkpoint.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_3d.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_basicops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_faderops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_fft.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_fft_lut.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_file.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_filter.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_misc.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_queue.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_thread.cpp
+  ${REPO_ROOT}/src/soloud/src/backend/null/soloud_null.cpp
+)
+target_compile_definitions(declick_test PRIVATE WITH_NULL)
+target_include_directories(declick_test PRIVATE ${REPO_ROOT}/src ${REPO_ROOT}/src/soloud/include)
+target_link_libraries(declick_test PRIVATE Threads::Threads ${SOLOUD_PLATFORM_LIBS})
+add_test(NAME declick_test COMMAND declick_test WORKING_DIRECTORY ${REPO_ROOT})
+set_tests_properties(declick_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
 
 # ---- test/common/device_coordinator_test.sh
 add_library(device_coordinator_test_obj0 OBJECT ${REPO_ROOT}/src/pffft/pffft.c)
@@ -1255,6 +1318,7 @@ add_executable(device_coordinator_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -1301,6 +1365,8 @@ add_executable(device_coordinator_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
   ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
+  ${REPO_ROOT}/src/fork/peak_job.cpp
+  ${REPO_ROOT}/src/fork/peak_reducer.cpp
   ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
@@ -1386,6 +1452,7 @@ add_executable(device_list_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -1432,6 +1499,8 @@ add_executable(device_list_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
   ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
+  ${REPO_ROOT}/src/fork/peak_job.cpp
+  ${REPO_ROOT}/src/fork/peak_reducer.cpp
   ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
@@ -1450,6 +1519,14 @@ target_include_directories(device_list_test PRIVATE ${REPO_ROOT}/src/soloud/incl
 target_link_libraries(device_list_test PRIVATE ${CMAKE_DL_LIBS} ${SOLOUD_M_LIB} Threads::Threads ${SOLOUD_PLATFORM_LIBS})
 add_test(NAME device_list_test COMMAND device_list_test WORKING_DIRECTORY ${REPO_ROOT})
 set_tests_properties(device_list_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
+
+# ---- test/common/device_resampler_test.sh
+add_executable(device_resampler_test
+  ${REPO_ROOT}/test/common/device_resampler_test.cpp
+)
+target_link_libraries(device_resampler_test PRIVATE ${CMAKE_DL_LIBS} ${SOLOUD_M_LIB} Threads::Threads ${SOLOUD_PLATFORM_LIBS})
+add_test(NAME device_resampler_test COMMAND device_resampler_test WORKING_DIRECTORY ${REPO_ROOT})
+set_tests_properties(device_resampler_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
 
 # ---- test/common/engine_lifecycle_test.sh
 add_library(engine_lifecycle_test_obj0 OBJECT ${REPO_ROOT}/src/pffft/pffft.c)
@@ -1517,6 +1594,7 @@ add_executable(engine_lifecycle_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -1563,6 +1641,8 @@ add_executable(engine_lifecycle_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
   ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
+  ${REPO_ROOT}/src/fork/peak_job.cpp
+  ${REPO_ROOT}/src/fork/peak_reducer.cpp
   ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
@@ -1603,6 +1683,7 @@ add_executable(fader_ops_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -1639,6 +1720,7 @@ add_executable(fft_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -1657,6 +1739,67 @@ target_include_directories(fft_test PRIVATE ${REPO_ROOT}/src ${REPO_ROOT}/src/so
 target_link_libraries(fft_test PRIVATE Threads::Threads ${SOLOUD_PLATFORM_LIBS})
 add_test(NAME fft_test COMMAND fft_test WORKING_DIRECTORY ${REPO_ROOT})
 set_tests_properties(fft_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
+
+# ---- test/common/filter_fade_test.sh
+add_library(filter_fade_test_obj0 OBJECT ${REPO_ROOT}/src/pffft/pffft.c)
+target_include_directories(filter_fade_test_obj0 PRIVATE ${REPO_ROOT}/src/pffft)
+add_executable(filter_fade_test
+  ${REPO_ROOT}/test/common/filter_fade_test.cpp
+  ${REPO_ROOT}/src/synth/custom_source.cpp
+  ${REPO_ROOT}/src/analyzer.cpp
+  ${REPO_ROOT}/src/filters/amplitude_modulator_filter.cpp
+  ${REPO_ROOT}/src/filters/classical_leveler_filter.cpp
+  ${REPO_ROOT}/src/filters/classical_leveler_processor.cpp
+  ${REPO_ROOT}/src/filters/compressor.cpp
+  ${REPO_ROOT}/src/filters/custom_filter.cpp
+  ${REPO_ROOT}/src/filters/filters.cpp
+  ${REPO_ROOT}/src/filters/limiter.cpp
+  ${REPO_ROOT}/src/filters/parametric_eq_filter.cpp
+  ${REPO_ROOT}/src/filters/pitch_shift_filter.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_audiosource.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_bus.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_checkpoint.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_3d.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_basicops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_faderops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_fft.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_fft_lut.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_file.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_filter.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_misc.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_queue.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_thread.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_bassboostfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_biquadresonantfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_dcremovalfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_duckfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_echofilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_eqfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_fftfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_flangerfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_freeverbfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_lofifilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_robotizefilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_waveshaperfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/backend/null/soloud_null.cpp
+  $<TARGET_OBJECTS:filter_fade_test_obj0>
+)
+target_compile_definitions(filter_fade_test PRIVATE WITH_NULL)
+target_include_directories(filter_fade_test PRIVATE ${REPO_ROOT}/src ${REPO_ROOT}/src/soloud/include)
+target_link_libraries(filter_fade_test PRIVATE Threads::Threads ${SOLOUD_PLATFORM_LIBS})
+add_test(NAME filter_fade_test COMMAND filter_fade_test WORKING_DIRECTORY ${REPO_ROOT})
+set_tests_properties(filter_fade_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
 
 # ---- test/common/filter_ops_test.sh
 add_library(filter_ops_test_obj0 OBJECT ${REPO_ROOT}/src/pffft/pffft.c)
@@ -1684,6 +1827,7 @@ add_executable(filter_ops_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -1714,6 +1858,67 @@ target_include_directories(filter_ops_test PRIVATE ${REPO_ROOT}/src ${REPO_ROOT}
 target_link_libraries(filter_ops_test PRIVATE Threads::Threads ${SOLOUD_PLATFORM_LIBS})
 add_test(NAME filter_ops_test COMMAND filter_ops_test WORKING_DIRECTORY ${REPO_ROOT})
 set_tests_properties(filter_ops_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
+
+# ---- test/common/filter_order_test.sh
+add_library(filter_order_test_obj0 OBJECT ${REPO_ROOT}/src/pffft/pffft.c)
+target_include_directories(filter_order_test_obj0 PRIVATE ${REPO_ROOT}/src/pffft)
+add_executable(filter_order_test
+  ${REPO_ROOT}/test/common/filter_order_test.cpp
+  ${REPO_ROOT}/src/synth/custom_source.cpp
+  ${REPO_ROOT}/src/analyzer.cpp
+  ${REPO_ROOT}/src/filters/amplitude_modulator_filter.cpp
+  ${REPO_ROOT}/src/filters/classical_leveler_filter.cpp
+  ${REPO_ROOT}/src/filters/classical_leveler_processor.cpp
+  ${REPO_ROOT}/src/filters/compressor.cpp
+  ${REPO_ROOT}/src/filters/custom_filter.cpp
+  ${REPO_ROOT}/src/filters/filters.cpp
+  ${REPO_ROOT}/src/filters/limiter.cpp
+  ${REPO_ROOT}/src/filters/parametric_eq_filter.cpp
+  ${REPO_ROOT}/src/filters/pitch_shift_filter.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_audiosource.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_bus.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_checkpoint.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_3d.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_basicops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_faderops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_fft.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_fft_lut.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_file.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_filter.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_misc.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_queue.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_thread.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_bassboostfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_biquadresonantfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_dcremovalfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_duckfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_echofilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_eqfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_fftfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_flangerfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_freeverbfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_lofifilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_robotizefilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_waveshaperfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/backend/null/soloud_null.cpp
+  $<TARGET_OBJECTS:filter_order_test_obj0>
+)
+target_compile_definitions(filter_order_test PRIVATE WITH_NULL)
+target_include_directories(filter_order_test PRIVATE ${REPO_ROOT}/src ${REPO_ROOT}/src/soloud/include)
+target_link_libraries(filter_order_test PRIVATE Threads::Threads ${SOLOUD_PLATFORM_LIBS})
+add_test(NAME filter_order_test COMMAND filter_order_test WORKING_DIRECTORY ${REPO_ROOT})
+set_tests_properties(filter_order_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
 
 # ---- test/common/filter_params_test.sh
 add_library(filter_params_test_obj0 OBJECT ${REPO_ROOT}/src/pffft/pffft.c)
@@ -1781,6 +1986,7 @@ add_executable(filter_params_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -1827,6 +2033,8 @@ add_executable(filter_params_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
   ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
+  ${REPO_ROOT}/src/fork/peak_job.cpp
+  ${REPO_ROOT}/src/fork/peak_reducer.cpp
   ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
@@ -1974,6 +2182,7 @@ add_executable(load_mem_ownership_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -2020,6 +2229,8 @@ add_executable(load_mem_ownership_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
   ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
+  ${REPO_ROOT}/src/fork/peak_job.cpp
+  ${REPO_ROOT}/src/fork/peak_reducer.cpp
   ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
@@ -2039,6 +2250,140 @@ target_link_libraries(load_mem_ownership_test PRIVATE ${CMAKE_DL_LIBS} ${SOLOUD_
 add_test(NAME load_mem_ownership_test COMMAND load_mem_ownership_test WORKING_DIRECTORY ${REPO_ROOT})
 set_tests_properties(load_mem_ownership_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
 
+# ---- test/common/lock_wait_test.sh
+add_library(lock_wait_test_obj0 OBJECT ${REPO_ROOT}/src/pffft/pffft.c)
+target_include_directories(lock_wait_test_obj0 PRIVATE ${REPO_ROOT}/src/pffft)
+add_executable(lock_wait_test
+  ${REPO_ROOT}/test/common/lock_wait_test.cpp
+  ${REPO_ROOT}/src/soloud_common.cpp
+  ${REPO_ROOT}/src/device_lifecycle_test_hooks.cpp
+  ${REPO_ROOT}/src/bindings.cpp
+  ${REPO_ROOT}/src/player.cpp
+  ${REPO_ROOT}/src/analyzer.cpp
+  ${REPO_ROOT}/src/synth/basic_wave.cpp
+  ${REPO_ROOT}/src/synth/custom_source.cpp
+  ${REPO_ROOT}/src/waveform/waveform.cpp
+  ${REPO_ROOT}/src/waveform/miniaudio_libvorbis.cpp
+  ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder.cpp
+  ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_android.cpp
+  ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_linux.cpp
+  ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_web.cpp
+  ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_windows.cpp
+  ${REPO_ROOT}/src/audiobuffer/audiobuffer.cpp
+  ${REPO_ROOT}/src/audiobuffer/circular_float_buffer.cpp
+  ${REPO_ROOT}/src/audiobuffer/flac_stream_decoder.cpp
+  ${REPO_ROOT}/src/audiobuffer/m4a_metadata.cpp
+  ${REPO_ROOT}/src/audiobuffer/mp3_stream_decoder.cpp
+  ${REPO_ROOT}/src/audiobuffer/ogg_flac_stream_decoder.cpp
+  ${REPO_ROOT}/src/audiobuffer/opus_stream_decoder.cpp
+  ${REPO_ROOT}/src/audiobuffer/pull_buffer_stream.cpp
+  ${REPO_ROOT}/src/audiobuffer/realtime_stream.cpp
+  ${REPO_ROOT}/src/audiobuffer/stream_decoder.cpp
+  ${REPO_ROOT}/src/audiobuffer/vorbis_stream_decoder.cpp
+  ${REPO_ROOT}/src/audiobuffer/wav_stream_decoder.cpp
+  ${REPO_ROOT}/src/native_stream/m4a_gapless.cpp
+  ${REPO_ROOT}/src/native_stream/native_stream_decoder_android.cpp
+  ${REPO_ROOT}/src/native_stream/native_stream_decoder_apple.cpp
+  ${REPO_ROOT}/src/native_stream/native_stream_source.cpp
+  ${REPO_ROOT}/src/native_decoder/native_audio_decoder.cpp
+  ${REPO_ROOT}/src/filters/amplitude_modulator_filter.cpp
+  ${REPO_ROOT}/src/filters/classical_leveler_filter.cpp
+  ${REPO_ROOT}/src/filters/classical_leveler_processor.cpp
+  ${REPO_ROOT}/src/filters/compressor.cpp
+  ${REPO_ROOT}/src/filters/custom_filter.cpp
+  ${REPO_ROOT}/src/filters/filters.cpp
+  ${REPO_ROOT}/src/filters/limiter.cpp
+  ${REPO_ROOT}/src/filters/parametric_eq_filter.cpp
+  ${REPO_ROOT}/src/filters/pitch_shift_filter.cpp
+  ${REPO_ROOT}/src/mixeroutput/flac_output_encoder.cpp
+  ${REPO_ROOT}/src/mixeroutput/mixer_output.cpp
+  ${REPO_ROOT}/src/mixeroutput/mixer_output_encoder.cpp
+  ${REPO_ROOT}/src/mixeroutput/opus_output_encoder.cpp
+  ${REPO_ROOT}/src/mixeroutput/pcm_converter.cpp
+  ${REPO_ROOT}/src/mixeroutput/pcm_queue.cpp
+  ${REPO_ROOT}/src/mixeroutput/vorbis_output_encoder.cpp
+  ${REPO_ROOT}/src/mixeroutput/wav_output_encoder.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_audiosource.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_bus.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_checkpoint.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_3d.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_basicops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_faderops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_fft.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_fft_lut.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_file.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_filter.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_misc.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_queue.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_thread.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_bassboostfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_biquadresonantfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_dcremovalfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_duckfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_echofilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_eqfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_fftfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_flangerfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_freeverbfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_lofifilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_robotizefilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_waveshaperfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/ay/chipplayer.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/ay/sndbuffer.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/ay/sndchip.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/ay/sndrender.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/ay/soloud_ay.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/monotone/soloud_monotone.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/noise/soloud_noise.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/sfxr/soloud_sfxr.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/speech/darray.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/speech/klatt.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/speech/resonator.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/speech/soloud_speech.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/speech/tts.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/tedsid/sid.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/tedsid/soloud_tedsid.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/tedsid/ted.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/vic/soloud_vic.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/vizsn/soloud_vizsn.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/wav/dr_impl.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/wav/mb_ogg.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
+  ${REPO_ROOT}/src/fork/fork_bindings.cpp
+  ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
+  ${REPO_ROOT}/src/fork/peak_job.cpp
+  ${REPO_ROOT}/src/fork/peak_reducer.cpp
+  ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
+  ${REPO_ROOT}/src/fork/player_voice_group.cpp
+  ${REPO_ROOT}/src/capture/capture_mirror.cpp
+  ${REPO_ROOT}/src/capture/capture_processing.cpp
+  ${REPO_ROOT}/src/capture/capture_session.cpp
+  ${REPO_ROOT}/src/capture/capture_writer.cpp
+  ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
+  ${REPO_ROOT}/src/clap_bindings.cpp
+  ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
+  ${SOLOUD_AAC_DECODER_SOURCE}
+  ${SOLOUD_OS_DECODER_SOURCE}
+  $<TARGET_OBJECTS:lock_wait_test_obj0>
+)
+target_compile_definitions(lock_wait_test PRIVATE WITH_MINIAUDIO MA_ENABLE_ONLY_SPECIFIC_BACKENDS MA_ENABLE_NULL NO_XIPH_LIBS SOLOUD_LIFECYCLE_TEST_HOOKS NO_WAVPACK_LIBS)
+target_include_directories(lock_wait_test PRIVATE ${REPO_ROOT}/src/soloud/include ${REPO_ROOT}/src/soloud/src ${REPO_ROOT}/src/pffft ${REPO_ROOT}/src ${REPO_ROOT}/src/native_decoder)
+target_link_libraries(lock_wait_test PRIVATE ${CMAKE_DL_LIBS} ${SOLOUD_M_LIB} Threads::Threads ${SOLOUD_PLATFORM_LIBS})
+add_test(NAME lock_wait_test COMMAND lock_wait_test WORKING_DIRECTORY ${REPO_ROOT})
+set_tests_properties(lock_wait_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
+
 # ---- test/common/loop_end_point_test.sh
 add_executable(loop_end_point_test
   ${REPO_ROOT}/test/common/loop_end_point_test.cpp
@@ -2055,6 +2400,7 @@ add_executable(loop_end_point_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -2072,6 +2418,41 @@ target_include_directories(loop_end_point_test PRIVATE ${REPO_ROOT}/src/soloud/i
 target_link_libraries(loop_end_point_test PRIVATE Threads::Threads ${SOLOUD_PLATFORM_LIBS})
 add_test(NAME loop_end_point_test COMMAND loop_end_point_test WORKING_DIRECTORY ${REPO_ROOT})
 set_tests_properties(loop_end_point_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
+
+# ---- test/common/loop_fade_test.sh
+add_executable(loop_fade_test
+  ${REPO_ROOT}/test/common/loop_fade_test.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_audiosource.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_bus.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_checkpoint.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_3d.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_basicops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_faderops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_fft.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_fft_lut.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_file.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_filter.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_misc.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_queue.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_thread.cpp
+  ${REPO_ROOT}/src/soloud/src/backend/null/soloud_null.cpp
+)
+target_compile_definitions(loop_fade_test PRIVATE WITH_NULL)
+target_include_directories(loop_fade_test PRIVATE ${REPO_ROOT}/src/soloud/include)
+target_link_libraries(loop_fade_test PRIVATE Threads::Threads ${SOLOUD_PLATFORM_LIBS})
+add_test(NAME loop_fade_test COMMAND loop_fade_test WORKING_DIRECTORY ${REPO_ROOT})
+set_tests_properties(loop_fade_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
 
 # ---- test/common/m4a_gapless_test.sh
 add_executable(m4a_gapless_test
@@ -2254,6 +2635,7 @@ add_executable(native_stream_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -2291,6 +2673,7 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -2459,6 +2842,7 @@ if(NOT WIN32)
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -2505,6 +2889,8 @@ if(NOT WIN32)
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
     ${REPO_ROOT}/src/fork/fork_bindings.cpp
     ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
+    ${REPO_ROOT}/src/fork/peak_job.cpp
+    ${REPO_ROOT}/src/fork/peak_reducer.cpp
     ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
     ${REPO_ROOT}/src/fork/player_voice_group.cpp
     ${REPO_ROOT}/src/capture/capture_mirror.cpp
@@ -2560,6 +2946,7 @@ add_executable(parametric_eq_filter_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -2616,6 +3003,7 @@ add_executable(pitch_shift_filter_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -2633,6 +3021,274 @@ target_include_directories(pitch_shift_filter_test PRIVATE ${REPO_ROOT}/src ${RE
 target_link_libraries(pitch_shift_filter_test PRIVATE Threads::Threads ${SOLOUD_PLATFORM_LIBS})
 add_test(NAME pitch_shift_filter_test COMMAND pitch_shift_filter_test WORKING_DIRECTORY ${REPO_ROOT})
 set_tests_properties(pitch_shift_filter_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
+
+# ---- test/common/play_dispose_race_test.sh
+add_library(play_dispose_race_test_obj0 OBJECT ${REPO_ROOT}/src/pffft/pffft.c)
+target_include_directories(play_dispose_race_test_obj0 PRIVATE ${REPO_ROOT}/src/pffft)
+add_executable(play_dispose_race_test
+  ${REPO_ROOT}/test/common/play_dispose_race_test.cpp
+  ${REPO_ROOT}/src/soloud_common.cpp
+  ${REPO_ROOT}/src/device_lifecycle_test_hooks.cpp
+  ${REPO_ROOT}/src/bindings.cpp
+  ${REPO_ROOT}/src/player.cpp
+  ${REPO_ROOT}/src/analyzer.cpp
+  ${REPO_ROOT}/src/synth/basic_wave.cpp
+  ${REPO_ROOT}/src/synth/custom_source.cpp
+  ${REPO_ROOT}/src/waveform/waveform.cpp
+  ${REPO_ROOT}/src/waveform/miniaudio_libvorbis.cpp
+  ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder.cpp
+  ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_android.cpp
+  ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_linux.cpp
+  ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_web.cpp
+  ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_windows.cpp
+  ${REPO_ROOT}/src/audiobuffer/audiobuffer.cpp
+  ${REPO_ROOT}/src/audiobuffer/circular_float_buffer.cpp
+  ${REPO_ROOT}/src/audiobuffer/flac_stream_decoder.cpp
+  ${REPO_ROOT}/src/audiobuffer/m4a_metadata.cpp
+  ${REPO_ROOT}/src/audiobuffer/mp3_stream_decoder.cpp
+  ${REPO_ROOT}/src/audiobuffer/ogg_flac_stream_decoder.cpp
+  ${REPO_ROOT}/src/audiobuffer/opus_stream_decoder.cpp
+  ${REPO_ROOT}/src/audiobuffer/pull_buffer_stream.cpp
+  ${REPO_ROOT}/src/audiobuffer/realtime_stream.cpp
+  ${REPO_ROOT}/src/audiobuffer/stream_decoder.cpp
+  ${REPO_ROOT}/src/audiobuffer/vorbis_stream_decoder.cpp
+  ${REPO_ROOT}/src/audiobuffer/wav_stream_decoder.cpp
+  ${REPO_ROOT}/src/native_stream/m4a_gapless.cpp
+  ${REPO_ROOT}/src/native_stream/native_stream_decoder_android.cpp
+  ${REPO_ROOT}/src/native_stream/native_stream_decoder_apple.cpp
+  ${REPO_ROOT}/src/native_stream/native_stream_source.cpp
+  ${REPO_ROOT}/src/native_decoder/native_audio_decoder.cpp
+  ${REPO_ROOT}/src/filters/amplitude_modulator_filter.cpp
+  ${REPO_ROOT}/src/filters/classical_leveler_filter.cpp
+  ${REPO_ROOT}/src/filters/classical_leveler_processor.cpp
+  ${REPO_ROOT}/src/filters/compressor.cpp
+  ${REPO_ROOT}/src/filters/custom_filter.cpp
+  ${REPO_ROOT}/src/filters/filters.cpp
+  ${REPO_ROOT}/src/filters/limiter.cpp
+  ${REPO_ROOT}/src/filters/parametric_eq_filter.cpp
+  ${REPO_ROOT}/src/filters/pitch_shift_filter.cpp
+  ${REPO_ROOT}/src/mixeroutput/flac_output_encoder.cpp
+  ${REPO_ROOT}/src/mixeroutput/mixer_output.cpp
+  ${REPO_ROOT}/src/mixeroutput/mixer_output_encoder.cpp
+  ${REPO_ROOT}/src/mixeroutput/opus_output_encoder.cpp
+  ${REPO_ROOT}/src/mixeroutput/pcm_converter.cpp
+  ${REPO_ROOT}/src/mixeroutput/pcm_queue.cpp
+  ${REPO_ROOT}/src/mixeroutput/vorbis_output_encoder.cpp
+  ${REPO_ROOT}/src/mixeroutput/wav_output_encoder.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_audiosource.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_bus.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_checkpoint.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_3d.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_basicops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_faderops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_fft.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_fft_lut.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_file.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_filter.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_misc.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_queue.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_thread.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_bassboostfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_biquadresonantfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_dcremovalfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_duckfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_echofilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_eqfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_fftfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_flangerfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_freeverbfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_lofifilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_robotizefilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_waveshaperfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/ay/chipplayer.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/ay/sndbuffer.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/ay/sndchip.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/ay/sndrender.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/ay/soloud_ay.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/monotone/soloud_monotone.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/noise/soloud_noise.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/sfxr/soloud_sfxr.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/speech/darray.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/speech/klatt.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/speech/resonator.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/speech/soloud_speech.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/speech/tts.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/tedsid/sid.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/tedsid/soloud_tedsid.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/tedsid/ted.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/vic/soloud_vic.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/vizsn/soloud_vizsn.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/wav/dr_impl.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/wav/mb_ogg.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
+  ${REPO_ROOT}/src/fork/fork_bindings.cpp
+  ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
+  ${REPO_ROOT}/src/fork/peak_job.cpp
+  ${REPO_ROOT}/src/fork/peak_reducer.cpp
+  ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
+  ${REPO_ROOT}/src/fork/player_voice_group.cpp
+  ${REPO_ROOT}/src/capture/capture_mirror.cpp
+  ${REPO_ROOT}/src/capture/capture_processing.cpp
+  ${REPO_ROOT}/src/capture/capture_session.cpp
+  ${REPO_ROOT}/src/capture/capture_writer.cpp
+  ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
+  ${REPO_ROOT}/src/clap_bindings.cpp
+  ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
+  ${SOLOUD_AAC_DECODER_SOURCE}
+  ${SOLOUD_OS_DECODER_SOURCE}
+  $<TARGET_OBJECTS:play_dispose_race_test_obj0>
+)
+target_compile_definitions(play_dispose_race_test PRIVATE WITH_MINIAUDIO MA_ENABLE_ONLY_SPECIFIC_BACKENDS MA_ENABLE_NULL NO_XIPH_LIBS SOLOUD_LIFECYCLE_TEST_HOOKS NO_WAVPACK_LIBS)
+target_include_directories(play_dispose_race_test PRIVATE ${REPO_ROOT}/src/soloud/include ${REPO_ROOT}/src/soloud/src ${REPO_ROOT}/src/pffft ${REPO_ROOT}/src ${REPO_ROOT}/src/native_decoder)
+target_link_libraries(play_dispose_race_test PRIVATE ${CMAKE_DL_LIBS} ${SOLOUD_M_LIB} Threads::Threads ${SOLOUD_PLATFORM_LIBS})
+add_test(NAME play_dispose_race_test COMMAND play_dispose_race_test WORKING_DIRECTORY ${REPO_ROOT})
+set_tests_properties(play_dispose_race_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
+
+# ---- test/common/play_filter_race_test.sh
+add_library(play_filter_race_test_obj0 OBJECT ${REPO_ROOT}/src/pffft/pffft.c)
+target_include_directories(play_filter_race_test_obj0 PRIVATE ${REPO_ROOT}/src/pffft)
+add_executable(play_filter_race_test
+  ${REPO_ROOT}/test/common/play_filter_race_test.cpp
+  ${REPO_ROOT}/src/soloud_common.cpp
+  ${REPO_ROOT}/src/device_lifecycle_test_hooks.cpp
+  ${REPO_ROOT}/src/bindings.cpp
+  ${REPO_ROOT}/src/player.cpp
+  ${REPO_ROOT}/src/analyzer.cpp
+  ${REPO_ROOT}/src/synth/basic_wave.cpp
+  ${REPO_ROOT}/src/synth/custom_source.cpp
+  ${REPO_ROOT}/src/waveform/waveform.cpp
+  ${REPO_ROOT}/src/waveform/miniaudio_libvorbis.cpp
+  ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder.cpp
+  ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_android.cpp
+  ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_linux.cpp
+  ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_web.cpp
+  ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_windows.cpp
+  ${REPO_ROOT}/src/audiobuffer/audiobuffer.cpp
+  ${REPO_ROOT}/src/audiobuffer/circular_float_buffer.cpp
+  ${REPO_ROOT}/src/audiobuffer/flac_stream_decoder.cpp
+  ${REPO_ROOT}/src/audiobuffer/m4a_metadata.cpp
+  ${REPO_ROOT}/src/audiobuffer/mp3_stream_decoder.cpp
+  ${REPO_ROOT}/src/audiobuffer/ogg_flac_stream_decoder.cpp
+  ${REPO_ROOT}/src/audiobuffer/opus_stream_decoder.cpp
+  ${REPO_ROOT}/src/audiobuffer/pull_buffer_stream.cpp
+  ${REPO_ROOT}/src/audiobuffer/realtime_stream.cpp
+  ${REPO_ROOT}/src/audiobuffer/stream_decoder.cpp
+  ${REPO_ROOT}/src/audiobuffer/vorbis_stream_decoder.cpp
+  ${REPO_ROOT}/src/audiobuffer/wav_stream_decoder.cpp
+  ${REPO_ROOT}/src/native_stream/m4a_gapless.cpp
+  ${REPO_ROOT}/src/native_stream/native_stream_decoder_android.cpp
+  ${REPO_ROOT}/src/native_stream/native_stream_decoder_apple.cpp
+  ${REPO_ROOT}/src/native_stream/native_stream_source.cpp
+  ${REPO_ROOT}/src/native_decoder/native_audio_decoder.cpp
+  ${REPO_ROOT}/src/filters/amplitude_modulator_filter.cpp
+  ${REPO_ROOT}/src/filters/classical_leveler_filter.cpp
+  ${REPO_ROOT}/src/filters/classical_leveler_processor.cpp
+  ${REPO_ROOT}/src/filters/compressor.cpp
+  ${REPO_ROOT}/src/filters/custom_filter.cpp
+  ${REPO_ROOT}/src/filters/filters.cpp
+  ${REPO_ROOT}/src/filters/limiter.cpp
+  ${REPO_ROOT}/src/filters/parametric_eq_filter.cpp
+  ${REPO_ROOT}/src/filters/pitch_shift_filter.cpp
+  ${REPO_ROOT}/src/mixeroutput/flac_output_encoder.cpp
+  ${REPO_ROOT}/src/mixeroutput/mixer_output.cpp
+  ${REPO_ROOT}/src/mixeroutput/mixer_output_encoder.cpp
+  ${REPO_ROOT}/src/mixeroutput/opus_output_encoder.cpp
+  ${REPO_ROOT}/src/mixeroutput/pcm_converter.cpp
+  ${REPO_ROOT}/src/mixeroutput/pcm_queue.cpp
+  ${REPO_ROOT}/src/mixeroutput/vorbis_output_encoder.cpp
+  ${REPO_ROOT}/src/mixeroutput/wav_output_encoder.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_audiosource.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_bus.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_checkpoint.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_3d.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_basicops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_faderops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_fft.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_fft_lut.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_file.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_filter.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_misc.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_queue.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_thread.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_bassboostfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_biquadresonantfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_dcremovalfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_duckfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_echofilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_eqfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_fftfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_flangerfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_freeverbfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_lofifilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_robotizefilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_waveshaperfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/ay/chipplayer.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/ay/sndbuffer.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/ay/sndchip.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/ay/sndrender.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/ay/soloud_ay.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/monotone/soloud_monotone.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/noise/soloud_noise.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/sfxr/soloud_sfxr.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/speech/darray.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/speech/klatt.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/speech/resonator.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/speech/soloud_speech.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/speech/tts.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/tedsid/sid.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/tedsid/soloud_tedsid.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/tedsid/ted.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/vic/soloud_vic.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/vizsn/soloud_vizsn.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/wav/dr_impl.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/wav/mb_ogg.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
+  ${REPO_ROOT}/src/fork/fork_bindings.cpp
+  ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
+  ${REPO_ROOT}/src/fork/peak_job.cpp
+  ${REPO_ROOT}/src/fork/peak_reducer.cpp
+  ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
+  ${REPO_ROOT}/src/fork/player_voice_group.cpp
+  ${REPO_ROOT}/src/capture/capture_mirror.cpp
+  ${REPO_ROOT}/src/capture/capture_processing.cpp
+  ${REPO_ROOT}/src/capture/capture_session.cpp
+  ${REPO_ROOT}/src/capture/capture_writer.cpp
+  ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
+  ${REPO_ROOT}/src/clap_bindings.cpp
+  ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
+  ${SOLOUD_AAC_DECODER_SOURCE}
+  ${SOLOUD_OS_DECODER_SOURCE}
+  $<TARGET_OBJECTS:play_filter_race_test_obj0>
+)
+target_compile_definitions(play_filter_race_test PRIVATE WITH_MINIAUDIO MA_ENABLE_ONLY_SPECIFIC_BACKENDS MA_ENABLE_NULL NO_XIPH_LIBS SOLOUD_LIFECYCLE_TEST_HOOKS NO_WAVPACK_LIBS)
+target_include_directories(play_filter_race_test PRIVATE ${REPO_ROOT}/src/soloud/include ${REPO_ROOT}/src/soloud/src ${REPO_ROOT}/src/pffft ${REPO_ROOT}/src ${REPO_ROOT}/src/native_decoder)
+target_link_libraries(play_filter_race_test PRIVATE ${CMAKE_DL_LIBS} ${SOLOUD_M_LIB} Threads::Threads ${SOLOUD_PLATFORM_LIBS})
+add_test(NAME play_filter_race_test COMMAND play_filter_race_test WORKING_DIRECTORY ${REPO_ROOT})
+set_tests_properties(play_filter_race_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
 
 # ---- test/common/play_missing_file_test.sh
 add_library(play_missing_file_test_obj0 OBJECT ${REPO_ROOT}/src/pffft/pffft.c)
@@ -2700,6 +3356,7 @@ add_executable(play_missing_file_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -2746,6 +3403,8 @@ add_executable(play_missing_file_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
   ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
+  ${REPO_ROOT}/src/fork/peak_job.cpp
+  ${REPO_ROOT}/src/fork/peak_reducer.cpp
   ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
@@ -2831,6 +3490,7 @@ add_executable(player_concurrency_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -2877,6 +3537,8 @@ add_executable(player_concurrency_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
   ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
+  ${REPO_ROOT}/src/fork/peak_job.cpp
+  ${REPO_ROOT}/src/fork/peak_reducer.cpp
   ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
@@ -2895,6 +3557,141 @@ target_include_directories(player_concurrency_test PRIVATE ${REPO_ROOT}/src/solo
 target_link_libraries(player_concurrency_test PRIVATE ${CMAKE_DL_LIBS} ${SOLOUD_M_LIB} Threads::Threads ${SOLOUD_PLATFORM_LIBS})
 add_test(NAME player_concurrency_test COMMAND player_concurrency_test WORKING_DIRECTORY ${REPO_ROOT})
 set_tests_properties(player_concurrency_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
+
+# ---- test/common/published_voice_state_test.sh
+add_library(published_voice_state_test_obj0 OBJECT ${REPO_ROOT}/src/pffft/pffft.c)
+target_include_directories(published_voice_state_test_obj0 PRIVATE ${REPO_ROOT}/src/pffft)
+add_executable(published_voice_state_test
+  ${REPO_ROOT}/test/common/published_voice_state_test.cpp
+  ${REPO_ROOT}/src/soloud_common.cpp
+  ${REPO_ROOT}/src/device_lifecycle_test_hooks.cpp
+  ${REPO_ROOT}/src/bindings.cpp
+  ${REPO_ROOT}/src/player.cpp
+  ${REPO_ROOT}/src/analyzer.cpp
+  ${REPO_ROOT}/src/synth/basic_wave.cpp
+  ${REPO_ROOT}/src/synth/custom_source.cpp
+  ${REPO_ROOT}/src/waveform/waveform.cpp
+  ${REPO_ROOT}/src/waveform/miniaudio_libvorbis.cpp
+  ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder.cpp
+  ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_android.cpp
+  ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_linux.cpp
+  ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_web.cpp
+  ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_windows.cpp
+  ${REPO_ROOT}/src/audiobuffer/audiobuffer.cpp
+  ${REPO_ROOT}/src/audiobuffer/circular_float_buffer.cpp
+  ${REPO_ROOT}/src/audiobuffer/flac_stream_decoder.cpp
+  ${REPO_ROOT}/src/audiobuffer/m4a_metadata.cpp
+  ${REPO_ROOT}/src/audiobuffer/mp3_stream_decoder.cpp
+  ${REPO_ROOT}/src/audiobuffer/ogg_flac_stream_decoder.cpp
+  ${REPO_ROOT}/src/audiobuffer/opus_stream_decoder.cpp
+  ${REPO_ROOT}/src/audiobuffer/pull_buffer_stream.cpp
+  ${REPO_ROOT}/src/audiobuffer/realtime_stream.cpp
+  ${REPO_ROOT}/src/audiobuffer/stream_decoder.cpp
+  ${REPO_ROOT}/src/audiobuffer/vorbis_stream_decoder.cpp
+  ${REPO_ROOT}/src/audiobuffer/wav_stream_decoder.cpp
+  ${REPO_ROOT}/src/native_stream/m4a_gapless.cpp
+  ${REPO_ROOT}/src/native_stream/native_stream_decoder_android.cpp
+  ${REPO_ROOT}/src/native_stream/native_stream_decoder_apple.cpp
+  ${REPO_ROOT}/src/native_stream/native_stream_source.cpp
+  ${REPO_ROOT}/src/native_decoder/native_audio_decoder.cpp
+  ${REPO_ROOT}/src/filters/amplitude_modulator_filter.cpp
+  ${REPO_ROOT}/src/filters/classical_leveler_filter.cpp
+  ${REPO_ROOT}/src/filters/classical_leveler_processor.cpp
+  ${REPO_ROOT}/src/filters/compressor.cpp
+  ${REPO_ROOT}/src/filters/custom_filter.cpp
+  ${REPO_ROOT}/src/filters/filters.cpp
+  ${REPO_ROOT}/src/filters/limiter.cpp
+  ${REPO_ROOT}/src/filters/parametric_eq_filter.cpp
+  ${REPO_ROOT}/src/filters/pitch_shift_filter.cpp
+  ${REPO_ROOT}/src/mixeroutput/flac_output_encoder.cpp
+  ${REPO_ROOT}/src/mixeroutput/mixer_output.cpp
+  ${REPO_ROOT}/src/mixeroutput/mixer_output_encoder.cpp
+  ${REPO_ROOT}/src/mixeroutput/opus_output_encoder.cpp
+  ${REPO_ROOT}/src/mixeroutput/pcm_converter.cpp
+  ${REPO_ROOT}/src/mixeroutput/pcm_queue.cpp
+  ${REPO_ROOT}/src/mixeroutput/vorbis_output_encoder.cpp
+  ${REPO_ROOT}/src/mixeroutput/wav_output_encoder.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_audiosource.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_bus.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_checkpoint.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_3d.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_basicops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_faderops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_fft.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_fft_lut.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_file.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_filter.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_misc.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_queue.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_thread.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_bassboostfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_biquadresonantfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_dcremovalfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_duckfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_echofilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_eqfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_fftfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_flangerfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_freeverbfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_lofifilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_robotizefilter.cpp
+  ${REPO_ROOT}/src/soloud/src/filter/soloud_waveshaperfilter.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/ay/chipplayer.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/ay/sndbuffer.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/ay/sndchip.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/ay/sndrender.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/ay/soloud_ay.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/monotone/soloud_monotone.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/noise/soloud_noise.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/sfxr/soloud_sfxr.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/speech/darray.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/speech/klatt.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/speech/resonator.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/speech/soloud_speech.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/speech/tts.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/tedsid/sid.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/tedsid/soloud_tedsid.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/tedsid/ted.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/vic/soloud_vic.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/vizsn/soloud_vizsn.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/wav/dr_impl.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/wav/mb_ogg.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
+  ${REPO_ROOT}/src/fork/fork_bindings.cpp
+  ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
+  ${REPO_ROOT}/src/fork/peak_job.cpp
+  ${REPO_ROOT}/src/fork/peak_reducer.cpp
+  ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
+  ${REPO_ROOT}/src/fork/player_voice_group.cpp
+  ${REPO_ROOT}/src/capture/capture_mirror.cpp
+  ${REPO_ROOT}/src/capture/capture_processing.cpp
+  ${REPO_ROOT}/src/capture/capture_session.cpp
+  ${REPO_ROOT}/src/capture/capture_writer.cpp
+  ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
+  ${REPO_ROOT}/src/clap_bindings.cpp
+  ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
+  ${REPO_ROOT}/src/soloud/src/backend/null/soloud_null.cpp
+  ${SOLOUD_AAC_DECODER_SOURCE}
+  ${SOLOUD_OS_DECODER_SOURCE}
+  $<TARGET_OBJECTS:published_voice_state_test_obj0>
+)
+target_compile_definitions(published_voice_state_test PRIVATE WITH_NULL WITH_MINIAUDIO MA_ENABLE_ONLY_SPECIFIC_BACKENDS MA_ENABLE_NULL NO_XIPH_LIBS SOLOUD_LIFECYCLE_TEST_HOOKS NO_WAVPACK_LIBS)
+target_include_directories(published_voice_state_test PRIVATE ${REPO_ROOT}/src/soloud/include ${REPO_ROOT}/src/soloud/src ${REPO_ROOT}/src/pffft ${REPO_ROOT}/src ${REPO_ROOT}/src/native_decoder)
+target_link_libraries(published_voice_state_test PRIVATE Threads::Threads ${SOLOUD_PLATFORM_LIBS})
+add_test(NAME published_voice_state_test COMMAND published_voice_state_test WORKING_DIRECTORY ${REPO_ROOT})
+set_tests_properties(published_voice_state_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
 
 # ---- test/common/pull_buffer_stream_test.sh
 if(SOLOUD_XIPH_FOUND)
@@ -2963,6 +3760,7 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -3009,6 +3807,8 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
     ${REPO_ROOT}/src/fork/fork_bindings.cpp
     ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
+    ${REPO_ROOT}/src/fork/peak_job.cpp
+    ${REPO_ROOT}/src/fork/peak_reducer.cpp
     ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
     ${REPO_ROOT}/src/fork/player_voice_group.cpp
     ${REPO_ROOT}/src/capture/capture_mirror.cpp
@@ -3102,6 +3902,7 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -3148,6 +3949,8 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
     ${REPO_ROOT}/src/fork/fork_bindings.cpp
     ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
+    ${REPO_ROOT}/src/fork/peak_job.cpp
+    ${REPO_ROOT}/src/fork/peak_reducer.cpp
     ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
     ${REPO_ROOT}/src/fork/player_voice_group.cpp
     ${REPO_ROOT}/src/capture/capture_mirror.cpp
@@ -3166,6 +3969,142 @@ if(SOLOUD_XIPH_FOUND)
   target_link_libraries(pull_ogg_seek_test PRIVATE ${XIPH_VORBISFILE_LIB} ${XIPH_VORBISENC_LIB} ${XIPH_VORBIS_LIB} ${XIPH_OGG_LIB} ${XIPH_OPUS_LIB} ${XIPH_FLAC_LIB} ${CMAKE_DL_LIBS} ${SOLOUD_M_LIB} Threads::Threads ${SOLOUD_PLATFORM_LIBS})
  add_test(NAME pull_ogg_seek_test COMMAND pull_ogg_seek_test WORKING_DIRECTORY ${REPO_ROOT})
   set_tests_properties(pull_ogg_seek_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
+endif()
+
+# ---- test/common/pull_stream_early_seek_test.sh
+if(SOLOUD_XIPH_FOUND)
+  add_library(pull_stream_early_seek_test_obj0 OBJECT ${REPO_ROOT}/src/pffft/pffft.c)
+  target_include_directories(pull_stream_early_seek_test_obj0 PRIVATE ${REPO_ROOT}/src/pffft)
+  add_executable(pull_stream_early_seek_test
+    ${REPO_ROOT}/test/common/pull_stream_early_seek_test.cpp
+    ${REPO_ROOT}/src/soloud_common.cpp
+    ${REPO_ROOT}/src/device_lifecycle_test_hooks.cpp
+    ${REPO_ROOT}/src/bindings.cpp
+    ${REPO_ROOT}/src/player.cpp
+    ${REPO_ROOT}/src/analyzer.cpp
+    ${REPO_ROOT}/src/synth/basic_wave.cpp
+    ${REPO_ROOT}/src/synth/custom_source.cpp
+    ${REPO_ROOT}/src/waveform/waveform.cpp
+    ${REPO_ROOT}/src/waveform/miniaudio_libvorbis.cpp
+    ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_android.cpp
+    ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_linux.cpp
+    ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_web.cpp
+    ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_windows.cpp
+    ${REPO_ROOT}/src/audiobuffer/audiobuffer.cpp
+    ${REPO_ROOT}/src/audiobuffer/circular_float_buffer.cpp
+    ${REPO_ROOT}/src/audiobuffer/flac_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/m4a_metadata.cpp
+    ${REPO_ROOT}/src/audiobuffer/mp3_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/ogg_flac_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/opus_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/pull_buffer_stream.cpp
+    ${REPO_ROOT}/src/audiobuffer/realtime_stream.cpp
+    ${REPO_ROOT}/src/audiobuffer/stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/vorbis_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/wav_stream_decoder.cpp
+    ${REPO_ROOT}/src/native_stream/m4a_gapless.cpp
+    ${REPO_ROOT}/src/native_stream/native_stream_decoder_android.cpp
+    ${REPO_ROOT}/src/native_stream/native_stream_decoder_apple.cpp
+    ${REPO_ROOT}/src/native_stream/native_stream_source.cpp
+    ${REPO_ROOT}/src/native_decoder/native_audio_decoder.cpp
+    ${REPO_ROOT}/src/filters/amplitude_modulator_filter.cpp
+    ${REPO_ROOT}/src/filters/classical_leveler_filter.cpp
+    ${REPO_ROOT}/src/filters/classical_leveler_processor.cpp
+    ${REPO_ROOT}/src/filters/compressor.cpp
+    ${REPO_ROOT}/src/filters/custom_filter.cpp
+    ${REPO_ROOT}/src/filters/filters.cpp
+    ${REPO_ROOT}/src/filters/limiter.cpp
+    ${REPO_ROOT}/src/filters/parametric_eq_filter.cpp
+    ${REPO_ROOT}/src/filters/pitch_shift_filter.cpp
+    ${REPO_ROOT}/src/mixeroutput/flac_output_encoder.cpp
+    ${REPO_ROOT}/src/mixeroutput/mixer_output.cpp
+    ${REPO_ROOT}/src/mixeroutput/mixer_output_encoder.cpp
+    ${REPO_ROOT}/src/mixeroutput/opus_output_encoder.cpp
+    ${REPO_ROOT}/src/mixeroutput/pcm_converter.cpp
+    ${REPO_ROOT}/src/mixeroutput/pcm_queue.cpp
+    ${REPO_ROOT}/src/mixeroutput/vorbis_output_encoder.cpp
+    ${REPO_ROOT}/src/mixeroutput/wav_output_encoder.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_audiosource.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_bus.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_checkpoint.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_3d.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_basicops.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_faderops.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_fft.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_fft_lut.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_file.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_filter.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_misc.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_queue.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_thread.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_bassboostfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_biquadresonantfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_dcremovalfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_duckfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_echofilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_eqfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_fftfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_flangerfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_freeverbfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_lofifilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_robotizefilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_waveshaperfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/ay/chipplayer.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/ay/sndbuffer.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/ay/sndchip.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/ay/sndrender.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/ay/soloud_ay.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/monotone/soloud_monotone.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/noise/soloud_noise.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/sfxr/soloud_sfxr.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/speech/darray.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/speech/klatt.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/speech/resonator.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/speech/soloud_speech.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/speech/tts.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/tedsid/sid.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/tedsid/soloud_tedsid.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/tedsid/ted.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/vic/soloud_vic.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/vizsn/soloud_vizsn.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/wav/dr_impl.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/wav/mb_ogg.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
+    ${REPO_ROOT}/src/fork/fork_bindings.cpp
+    ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
+    ${REPO_ROOT}/src/fork/peak_job.cpp
+    ${REPO_ROOT}/src/fork/peak_reducer.cpp
+    ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
+    ${REPO_ROOT}/src/fork/player_voice_group.cpp
+    ${REPO_ROOT}/src/capture/capture_mirror.cpp
+    ${REPO_ROOT}/src/capture/capture_processing.cpp
+    ${REPO_ROOT}/src/capture/capture_session.cpp
+    ${REPO_ROOT}/src/capture/capture_writer.cpp
+    ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
+    ${REPO_ROOT}/src/clap_bindings.cpp
+    ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
+    ${SOLOUD_AAC_DECODER_SOURCE}
+    ${SOLOUD_OS_DECODER_SOURCE}
+    $<TARGET_OBJECTS:pull_stream_early_seek_test_obj0>
+  )
+  target_compile_definitions(pull_stream_early_seek_test PRIVATE WITH_MINIAUDIO MA_ENABLE_ONLY_SPECIFIC_BACKENDS MA_ENABLE_NULL NO_WAVPACK_LIBS)
+  target_include_directories(pull_stream_early_seek_test PRIVATE ${XIPH_INCLUDE_DIR} ${REPO_ROOT}/src/soloud/include ${REPO_ROOT}/src/soloud/src ${REPO_ROOT}/src/pffft ${REPO_ROOT}/src ${REPO_ROOT}/src/native_decoder)
+  target_link_libraries(pull_stream_early_seek_test PRIVATE ${XIPH_VORBISFILE_LIB} ${XIPH_VORBISENC_LIB} ${XIPH_VORBIS_LIB} ${XIPH_OGG_LIB} ${XIPH_OPUS_LIB} ${XIPH_FLAC_LIB} ${CMAKE_DL_LIBS} ${SOLOUD_M_LIB} Threads::Threads ${SOLOUD_PLATFORM_LIBS})
+ add_test(NAME pull_stream_early_seek_test COMMAND pull_stream_early_seek_test WORKING_DIRECTORY ${REPO_ROOT})
+  set_tests_properties(pull_stream_early_seek_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
 endif()
 
 # ---- test/common/pull_stream_race_test.sh
@@ -3235,6 +4174,7 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -3281,6 +4221,8 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
     ${REPO_ROOT}/src/fork/fork_bindings.cpp
     ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
+    ${REPO_ROOT}/src/fork/peak_job.cpp
+    ${REPO_ROOT}/src/fork/peak_reducer.cpp
     ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
     ${REPO_ROOT}/src/fork/player_voice_group.cpp
     ${REPO_ROOT}/src/capture/capture_mirror.cpp
@@ -3299,6 +4241,278 @@ if(SOLOUD_XIPH_FOUND)
   target_link_libraries(pull_stream_race_test PRIVATE ${XIPH_VORBISFILE_LIB} ${XIPH_VORBISENC_LIB} ${XIPH_VORBIS_LIB} ${XIPH_OGG_LIB} ${XIPH_OPUS_LIB} ${XIPH_FLAC_LIB} ${CMAKE_DL_LIBS} ${SOLOUD_M_LIB} Threads::Threads ${SOLOUD_PLATFORM_LIBS})
  add_test(NAME pull_stream_race_test COMMAND pull_stream_race_test WORKING_DIRECTORY ${REPO_ROOT})
   set_tests_properties(pull_stream_race_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
+endif()
+
+# ---- test/common/pull_stream_speed_test.sh
+if(SOLOUD_XIPH_FOUND)
+  add_library(pull_stream_speed_test_obj0 OBJECT ${REPO_ROOT}/src/pffft/pffft.c)
+  target_include_directories(pull_stream_speed_test_obj0 PRIVATE ${REPO_ROOT}/src/pffft)
+  add_executable(pull_stream_speed_test
+    ${REPO_ROOT}/test/common/pull_stream_speed_test.cpp
+    ${REPO_ROOT}/src/soloud_common.cpp
+    ${REPO_ROOT}/src/device_lifecycle_test_hooks.cpp
+    ${REPO_ROOT}/src/bindings.cpp
+    ${REPO_ROOT}/src/player.cpp
+    ${REPO_ROOT}/src/analyzer.cpp
+    ${REPO_ROOT}/src/synth/basic_wave.cpp
+    ${REPO_ROOT}/src/synth/custom_source.cpp
+    ${REPO_ROOT}/src/waveform/waveform.cpp
+    ${REPO_ROOT}/src/waveform/miniaudio_libvorbis.cpp
+    ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_android.cpp
+    ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_linux.cpp
+    ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_web.cpp
+    ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_windows.cpp
+    ${REPO_ROOT}/src/audiobuffer/audiobuffer.cpp
+    ${REPO_ROOT}/src/audiobuffer/circular_float_buffer.cpp
+    ${REPO_ROOT}/src/audiobuffer/flac_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/m4a_metadata.cpp
+    ${REPO_ROOT}/src/audiobuffer/mp3_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/ogg_flac_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/opus_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/pull_buffer_stream.cpp
+    ${REPO_ROOT}/src/audiobuffer/realtime_stream.cpp
+    ${REPO_ROOT}/src/audiobuffer/stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/vorbis_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/wav_stream_decoder.cpp
+    ${REPO_ROOT}/src/native_stream/m4a_gapless.cpp
+    ${REPO_ROOT}/src/native_stream/native_stream_decoder_android.cpp
+    ${REPO_ROOT}/src/native_stream/native_stream_decoder_apple.cpp
+    ${REPO_ROOT}/src/native_stream/native_stream_source.cpp
+    ${REPO_ROOT}/src/native_decoder/native_audio_decoder.cpp
+    ${REPO_ROOT}/src/filters/amplitude_modulator_filter.cpp
+    ${REPO_ROOT}/src/filters/classical_leveler_filter.cpp
+    ${REPO_ROOT}/src/filters/classical_leveler_processor.cpp
+    ${REPO_ROOT}/src/filters/compressor.cpp
+    ${REPO_ROOT}/src/filters/custom_filter.cpp
+    ${REPO_ROOT}/src/filters/filters.cpp
+    ${REPO_ROOT}/src/filters/limiter.cpp
+    ${REPO_ROOT}/src/filters/parametric_eq_filter.cpp
+    ${REPO_ROOT}/src/filters/pitch_shift_filter.cpp
+    ${REPO_ROOT}/src/mixeroutput/flac_output_encoder.cpp
+    ${REPO_ROOT}/src/mixeroutput/mixer_output.cpp
+    ${REPO_ROOT}/src/mixeroutput/mixer_output_encoder.cpp
+    ${REPO_ROOT}/src/mixeroutput/opus_output_encoder.cpp
+    ${REPO_ROOT}/src/mixeroutput/pcm_converter.cpp
+    ${REPO_ROOT}/src/mixeroutput/pcm_queue.cpp
+    ${REPO_ROOT}/src/mixeroutput/vorbis_output_encoder.cpp
+    ${REPO_ROOT}/src/mixeroutput/wav_output_encoder.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_audiosource.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_bus.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_checkpoint.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_3d.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_basicops.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_faderops.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_fft.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_fft_lut.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_file.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_filter.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_misc.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_queue.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_thread.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_bassboostfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_biquadresonantfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_dcremovalfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_duckfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_echofilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_eqfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_fftfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_flangerfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_freeverbfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_lofifilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_robotizefilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_waveshaperfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/ay/chipplayer.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/ay/sndbuffer.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/ay/sndchip.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/ay/sndrender.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/ay/soloud_ay.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/monotone/soloud_monotone.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/noise/soloud_noise.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/sfxr/soloud_sfxr.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/speech/darray.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/speech/klatt.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/speech/resonator.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/speech/soloud_speech.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/speech/tts.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/tedsid/sid.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/tedsid/soloud_tedsid.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/tedsid/ted.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/vic/soloud_vic.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/vizsn/soloud_vizsn.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/wav/dr_impl.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/wav/mb_ogg.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
+    ${REPO_ROOT}/src/fork/fork_bindings.cpp
+    ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
+    ${REPO_ROOT}/src/fork/peak_job.cpp
+    ${REPO_ROOT}/src/fork/peak_reducer.cpp
+    ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
+    ${REPO_ROOT}/src/fork/player_voice_group.cpp
+    ${REPO_ROOT}/src/capture/capture_mirror.cpp
+    ${REPO_ROOT}/src/capture/capture_processing.cpp
+    ${REPO_ROOT}/src/capture/capture_session.cpp
+    ${REPO_ROOT}/src/capture/capture_writer.cpp
+    ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
+    ${REPO_ROOT}/src/clap_bindings.cpp
+    ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
+    ${SOLOUD_AAC_DECODER_SOURCE}
+    ${SOLOUD_OS_DECODER_SOURCE}
+    $<TARGET_OBJECTS:pull_stream_speed_test_obj0>
+  )
+  target_compile_definitions(pull_stream_speed_test PRIVATE WITH_MINIAUDIO MA_ENABLE_ONLY_SPECIFIC_BACKENDS MA_ENABLE_NULL NO_WAVPACK_LIBS)
+  target_include_directories(pull_stream_speed_test PRIVATE ${XIPH_INCLUDE_DIR} ${REPO_ROOT}/src/soloud/include ${REPO_ROOT}/src/soloud/src ${REPO_ROOT}/src/pffft ${REPO_ROOT}/src ${REPO_ROOT}/src/native_decoder)
+  target_link_libraries(pull_stream_speed_test PRIVATE ${XIPH_VORBISFILE_LIB} ${XIPH_VORBISENC_LIB} ${XIPH_VORBIS_LIB} ${XIPH_OGG_LIB} ${XIPH_OPUS_LIB} ${XIPH_FLAC_LIB} ${CMAKE_DL_LIBS} ${SOLOUD_M_LIB} Threads::Threads ${SOLOUD_PLATFORM_LIBS})
+ add_test(NAME pull_stream_speed_test COMMAND pull_stream_speed_test WORKING_DIRECTORY ${REPO_ROOT})
+  set_tests_properties(pull_stream_speed_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
+endif()
+
+# ---- test/common/pull_stream_starvation_test.sh
+if(SOLOUD_XIPH_FOUND)
+  add_library(pull_stream_starvation_test_obj0 OBJECT ${REPO_ROOT}/src/pffft/pffft.c)
+  target_include_directories(pull_stream_starvation_test_obj0 PRIVATE ${REPO_ROOT}/src/pffft)
+  add_executable(pull_stream_starvation_test
+    ${REPO_ROOT}/test/common/pull_stream_starvation_test.cpp
+    ${REPO_ROOT}/src/soloud_common.cpp
+    ${REPO_ROOT}/src/device_lifecycle_test_hooks.cpp
+    ${REPO_ROOT}/src/bindings.cpp
+    ${REPO_ROOT}/src/player.cpp
+    ${REPO_ROOT}/src/analyzer.cpp
+    ${REPO_ROOT}/src/synth/basic_wave.cpp
+    ${REPO_ROOT}/src/synth/custom_source.cpp
+    ${REPO_ROOT}/src/waveform/waveform.cpp
+    ${REPO_ROOT}/src/waveform/miniaudio_libvorbis.cpp
+    ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_android.cpp
+    ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_linux.cpp
+    ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_web.cpp
+    ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_windows.cpp
+    ${REPO_ROOT}/src/audiobuffer/audiobuffer.cpp
+    ${REPO_ROOT}/src/audiobuffer/circular_float_buffer.cpp
+    ${REPO_ROOT}/src/audiobuffer/flac_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/m4a_metadata.cpp
+    ${REPO_ROOT}/src/audiobuffer/mp3_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/ogg_flac_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/opus_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/pull_buffer_stream.cpp
+    ${REPO_ROOT}/src/audiobuffer/realtime_stream.cpp
+    ${REPO_ROOT}/src/audiobuffer/stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/vorbis_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/wav_stream_decoder.cpp
+    ${REPO_ROOT}/src/native_stream/m4a_gapless.cpp
+    ${REPO_ROOT}/src/native_stream/native_stream_decoder_android.cpp
+    ${REPO_ROOT}/src/native_stream/native_stream_decoder_apple.cpp
+    ${REPO_ROOT}/src/native_stream/native_stream_source.cpp
+    ${REPO_ROOT}/src/native_decoder/native_audio_decoder.cpp
+    ${REPO_ROOT}/src/filters/amplitude_modulator_filter.cpp
+    ${REPO_ROOT}/src/filters/classical_leveler_filter.cpp
+    ${REPO_ROOT}/src/filters/classical_leveler_processor.cpp
+    ${REPO_ROOT}/src/filters/compressor.cpp
+    ${REPO_ROOT}/src/filters/custom_filter.cpp
+    ${REPO_ROOT}/src/filters/filters.cpp
+    ${REPO_ROOT}/src/filters/limiter.cpp
+    ${REPO_ROOT}/src/filters/parametric_eq_filter.cpp
+    ${REPO_ROOT}/src/filters/pitch_shift_filter.cpp
+    ${REPO_ROOT}/src/mixeroutput/flac_output_encoder.cpp
+    ${REPO_ROOT}/src/mixeroutput/mixer_output.cpp
+    ${REPO_ROOT}/src/mixeroutput/mixer_output_encoder.cpp
+    ${REPO_ROOT}/src/mixeroutput/opus_output_encoder.cpp
+    ${REPO_ROOT}/src/mixeroutput/pcm_converter.cpp
+    ${REPO_ROOT}/src/mixeroutput/pcm_queue.cpp
+    ${REPO_ROOT}/src/mixeroutput/vorbis_output_encoder.cpp
+    ${REPO_ROOT}/src/mixeroutput/wav_output_encoder.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_audiosource.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_bus.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_checkpoint.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_3d.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_basicops.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_faderops.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_fft.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_fft_lut.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_file.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_filter.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_misc.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_queue.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_thread.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_bassboostfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_biquadresonantfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_dcremovalfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_duckfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_echofilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_eqfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_fftfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_flangerfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_freeverbfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_lofifilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_robotizefilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_waveshaperfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/ay/chipplayer.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/ay/sndbuffer.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/ay/sndchip.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/ay/sndrender.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/ay/soloud_ay.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/monotone/soloud_monotone.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/noise/soloud_noise.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/sfxr/soloud_sfxr.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/speech/darray.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/speech/klatt.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/speech/resonator.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/speech/soloud_speech.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/speech/tts.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/tedsid/sid.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/tedsid/soloud_tedsid.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/tedsid/ted.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/vic/soloud_vic.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/vizsn/soloud_vizsn.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/wav/dr_impl.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/wav/mb_ogg.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
+    ${REPO_ROOT}/src/fork/fork_bindings.cpp
+    ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
+    ${REPO_ROOT}/src/fork/peak_job.cpp
+    ${REPO_ROOT}/src/fork/peak_reducer.cpp
+    ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
+    ${REPO_ROOT}/src/fork/player_voice_group.cpp
+    ${REPO_ROOT}/src/capture/capture_mirror.cpp
+    ${REPO_ROOT}/src/capture/capture_processing.cpp
+    ${REPO_ROOT}/src/capture/capture_session.cpp
+    ${REPO_ROOT}/src/capture/capture_writer.cpp
+    ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
+    ${REPO_ROOT}/src/clap_bindings.cpp
+    ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
+    ${SOLOUD_AAC_DECODER_SOURCE}
+    ${SOLOUD_OS_DECODER_SOURCE}
+    $<TARGET_OBJECTS:pull_stream_starvation_test_obj0>
+  )
+  target_compile_definitions(pull_stream_starvation_test PRIVATE WITH_MINIAUDIO MA_ENABLE_ONLY_SPECIFIC_BACKENDS MA_ENABLE_NULL NO_WAVPACK_LIBS)
+  target_include_directories(pull_stream_starvation_test PRIVATE ${XIPH_INCLUDE_DIR} ${REPO_ROOT}/src/soloud/include ${REPO_ROOT}/src/soloud/src ${REPO_ROOT}/src/pffft ${REPO_ROOT}/src ${REPO_ROOT}/src/native_decoder)
+  target_link_libraries(pull_stream_starvation_test PRIVATE ${XIPH_VORBISFILE_LIB} ${XIPH_VORBISENC_LIB} ${XIPH_VORBIS_LIB} ${XIPH_OGG_LIB} ${XIPH_OPUS_LIB} ${XIPH_FLAC_LIB} ${CMAKE_DL_LIBS} ${SOLOUD_M_LIB} Threads::Threads ${SOLOUD_PLATFORM_LIBS})
+ add_test(NAME pull_stream_starvation_test COMMAND pull_stream_starvation_test WORKING_DIRECTORY ${REPO_ROOT})
+  set_tests_properties(pull_stream_starvation_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
 endif()
 
 # ---- test/common/realtime_and_custom_dsp_test.sh
@@ -3322,6 +4536,7 @@ add_executable(realtime_and_custom_dsp_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -3384,6 +4599,7 @@ add_executable(render_ring_device_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -3430,6 +4646,7 @@ set_tests_properties(render_ring_device_test PROPERTIES LABELS "common" SKIP_REG
 # ---- test/common/render_ring_test.sh
 add_executable(render_ring_test
   ${REPO_ROOT}/test/common/render_ring_test.cpp
+  ${REPO_ROOT}/src/device_lifecycle_test_hooks.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_audiosource.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_bus.cpp
@@ -3443,6 +4660,7 @@ add_executable(render_ring_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -3455,8 +4673,8 @@ add_executable(render_ring_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_thread.cpp
   ${REPO_ROOT}/src/soloud/src/backend/null/soloud_null.cpp
 )
-target_compile_definitions(render_ring_test PRIVATE WITH_NULL)
-target_include_directories(render_ring_test PRIVATE ${REPO_ROOT}/src/soloud/include)
+target_compile_definitions(render_ring_test PRIVATE WITH_NULL SOLOUD_LIFECYCLE_TEST_HOOKS)
+target_include_directories(render_ring_test PRIVATE ${REPO_ROOT}/src ${REPO_ROOT}/src/soloud/include)
 target_link_libraries(render_ring_test PRIVATE Threads::Threads ${SOLOUD_PLATFORM_LIBS})
 add_test(NAME render_ring_test COMMAND render_ring_test WORKING_DIRECTORY ${REPO_ROOT})
 set_tests_properties(render_ring_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
@@ -3477,6 +4695,7 @@ add_executable(repeat_voice_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -3510,6 +4729,142 @@ target_link_libraries(repeat_voice_test PRIVATE Threads::Threads ${SOLOUD_PLATFO
 add_test(NAME repeat_voice_test COMMAND repeat_voice_test WORKING_DIRECTORY ${REPO_ROOT})
 set_tests_properties(repeat_voice_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
 
+# ---- test/common/resample_slot_reuse_test.sh
+if(SOLOUD_XIPH_FOUND)
+  add_library(resample_slot_reuse_test_obj0 OBJECT ${REPO_ROOT}/src/pffft/pffft.c)
+  target_include_directories(resample_slot_reuse_test_obj0 PRIVATE ${REPO_ROOT}/src/pffft)
+  add_executable(resample_slot_reuse_test
+    ${REPO_ROOT}/test/common/resample_slot_reuse_test.cpp
+    ${REPO_ROOT}/src/soloud_common.cpp
+    ${REPO_ROOT}/src/device_lifecycle_test_hooks.cpp
+    ${REPO_ROOT}/src/bindings.cpp
+    ${REPO_ROOT}/src/player.cpp
+    ${REPO_ROOT}/src/analyzer.cpp
+    ${REPO_ROOT}/src/synth/basic_wave.cpp
+    ${REPO_ROOT}/src/synth/custom_source.cpp
+    ${REPO_ROOT}/src/waveform/waveform.cpp
+    ${REPO_ROOT}/src/waveform/miniaudio_libvorbis.cpp
+    ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_android.cpp
+    ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_linux.cpp
+    ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_web.cpp
+    ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_windows.cpp
+    ${REPO_ROOT}/src/audiobuffer/audiobuffer.cpp
+    ${REPO_ROOT}/src/audiobuffer/circular_float_buffer.cpp
+    ${REPO_ROOT}/src/audiobuffer/flac_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/m4a_metadata.cpp
+    ${REPO_ROOT}/src/audiobuffer/mp3_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/ogg_flac_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/opus_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/pull_buffer_stream.cpp
+    ${REPO_ROOT}/src/audiobuffer/realtime_stream.cpp
+    ${REPO_ROOT}/src/audiobuffer/stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/vorbis_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/wav_stream_decoder.cpp
+    ${REPO_ROOT}/src/native_stream/m4a_gapless.cpp
+    ${REPO_ROOT}/src/native_stream/native_stream_decoder_android.cpp
+    ${REPO_ROOT}/src/native_stream/native_stream_decoder_apple.cpp
+    ${REPO_ROOT}/src/native_stream/native_stream_source.cpp
+    ${REPO_ROOT}/src/native_decoder/native_audio_decoder.cpp
+    ${REPO_ROOT}/src/filters/amplitude_modulator_filter.cpp
+    ${REPO_ROOT}/src/filters/classical_leveler_filter.cpp
+    ${REPO_ROOT}/src/filters/classical_leveler_processor.cpp
+    ${REPO_ROOT}/src/filters/compressor.cpp
+    ${REPO_ROOT}/src/filters/custom_filter.cpp
+    ${REPO_ROOT}/src/filters/filters.cpp
+    ${REPO_ROOT}/src/filters/limiter.cpp
+    ${REPO_ROOT}/src/filters/parametric_eq_filter.cpp
+    ${REPO_ROOT}/src/filters/pitch_shift_filter.cpp
+    ${REPO_ROOT}/src/mixeroutput/flac_output_encoder.cpp
+    ${REPO_ROOT}/src/mixeroutput/mixer_output.cpp
+    ${REPO_ROOT}/src/mixeroutput/mixer_output_encoder.cpp
+    ${REPO_ROOT}/src/mixeroutput/opus_output_encoder.cpp
+    ${REPO_ROOT}/src/mixeroutput/pcm_converter.cpp
+    ${REPO_ROOT}/src/mixeroutput/pcm_queue.cpp
+    ${REPO_ROOT}/src/mixeroutput/vorbis_output_encoder.cpp
+    ${REPO_ROOT}/src/mixeroutput/wav_output_encoder.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_audiosource.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_bus.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_checkpoint.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_3d.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_basicops.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_faderops.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_fft.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_fft_lut.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_file.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_filter.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_misc.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_queue.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_thread.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_bassboostfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_biquadresonantfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_dcremovalfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_duckfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_echofilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_eqfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_fftfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_flangerfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_freeverbfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_lofifilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_robotizefilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_waveshaperfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/ay/chipplayer.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/ay/sndbuffer.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/ay/sndchip.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/ay/sndrender.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/ay/soloud_ay.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/monotone/soloud_monotone.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/noise/soloud_noise.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/sfxr/soloud_sfxr.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/speech/darray.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/speech/klatt.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/speech/resonator.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/speech/soloud_speech.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/speech/tts.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/tedsid/sid.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/tedsid/soloud_tedsid.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/tedsid/ted.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/vic/soloud_vic.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/vizsn/soloud_vizsn.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/wav/dr_impl.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/wav/mb_ogg.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
+    ${REPO_ROOT}/src/fork/fork_bindings.cpp
+    ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
+    ${REPO_ROOT}/src/fork/peak_job.cpp
+    ${REPO_ROOT}/src/fork/peak_reducer.cpp
+    ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
+    ${REPO_ROOT}/src/fork/player_voice_group.cpp
+    ${REPO_ROOT}/src/capture/capture_mirror.cpp
+    ${REPO_ROOT}/src/capture/capture_processing.cpp
+    ${REPO_ROOT}/src/capture/capture_session.cpp
+    ${REPO_ROOT}/src/capture/capture_writer.cpp
+    ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
+    ${REPO_ROOT}/src/clap_bindings.cpp
+    ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
+    ${SOLOUD_AAC_DECODER_SOURCE}
+    ${SOLOUD_OS_DECODER_SOURCE}
+    $<TARGET_OBJECTS:resample_slot_reuse_test_obj0>
+  )
+  target_compile_definitions(resample_slot_reuse_test PRIVATE WITH_MINIAUDIO MA_ENABLE_ONLY_SPECIFIC_BACKENDS MA_ENABLE_NULL NO_WAVPACK_LIBS)
+  target_include_directories(resample_slot_reuse_test PRIVATE ${XIPH_INCLUDE_DIR} ${REPO_ROOT}/src/soloud/include ${REPO_ROOT}/src/soloud/src ${REPO_ROOT}/src/pffft ${REPO_ROOT}/src ${REPO_ROOT}/src/native_decoder)
+  target_link_libraries(resample_slot_reuse_test PRIVATE ${XIPH_VORBISFILE_LIB} ${XIPH_VORBISENC_LIB} ${XIPH_VORBIS_LIB} ${XIPH_OGG_LIB} ${XIPH_OPUS_LIB} ${XIPH_FLAC_LIB} ${CMAKE_DL_LIBS} ${SOLOUD_M_LIB} Threads::Threads ${SOLOUD_PLATFORM_LIBS})
+ add_test(NAME resample_slot_reuse_test COMMAND resample_slot_reuse_test WORKING_DIRECTORY ${REPO_ROOT})
+  set_tests_properties(resample_slot_reuse_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
+endif()
+
 # ---- test/common/resampler_carry_test.sh
 add_executable(resampler_carry_test
   ${REPO_ROOT}/test/common/resampler_carry_test.cpp
@@ -3526,6 +4881,7 @@ add_executable(resampler_carry_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -3563,6 +4919,7 @@ add_executable(resampler_quality_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -3597,6 +4954,7 @@ add_executable(retroactive_remix_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -3629,6 +4987,142 @@ target_include_directories(retroactive_remix_test PRIVATE ${REPO_ROOT}/src ${REP
 target_link_libraries(retroactive_remix_test PRIVATE Threads::Threads ${SOLOUD_PLATFORM_LIBS})
 add_test(NAME retroactive_remix_test COMMAND retroactive_remix_test WORKING_DIRECTORY ${REPO_ROOT})
 set_tests_properties(retroactive_remix_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
+
+# ---- test/common/seek_filter_test.sh
+if(SOLOUD_XIPH_FOUND)
+  add_library(seek_filter_test_obj0 OBJECT ${REPO_ROOT}/src/pffft/pffft.c)
+  target_include_directories(seek_filter_test_obj0 PRIVATE ${REPO_ROOT}/src/pffft)
+  add_executable(seek_filter_test
+    ${REPO_ROOT}/test/common/seek_filter_test.cpp
+    ${REPO_ROOT}/src/soloud_common.cpp
+    ${REPO_ROOT}/src/device_lifecycle_test_hooks.cpp
+    ${REPO_ROOT}/src/bindings.cpp
+    ${REPO_ROOT}/src/player.cpp
+    ${REPO_ROOT}/src/analyzer.cpp
+    ${REPO_ROOT}/src/synth/basic_wave.cpp
+    ${REPO_ROOT}/src/synth/custom_source.cpp
+    ${REPO_ROOT}/src/waveform/waveform.cpp
+    ${REPO_ROOT}/src/waveform/miniaudio_libvorbis.cpp
+    ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_android.cpp
+    ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_linux.cpp
+    ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_web.cpp
+    ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_windows.cpp
+    ${REPO_ROOT}/src/audiobuffer/audiobuffer.cpp
+    ${REPO_ROOT}/src/audiobuffer/circular_float_buffer.cpp
+    ${REPO_ROOT}/src/audiobuffer/flac_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/m4a_metadata.cpp
+    ${REPO_ROOT}/src/audiobuffer/mp3_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/ogg_flac_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/opus_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/pull_buffer_stream.cpp
+    ${REPO_ROOT}/src/audiobuffer/realtime_stream.cpp
+    ${REPO_ROOT}/src/audiobuffer/stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/vorbis_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/wav_stream_decoder.cpp
+    ${REPO_ROOT}/src/native_stream/m4a_gapless.cpp
+    ${REPO_ROOT}/src/native_stream/native_stream_decoder_android.cpp
+    ${REPO_ROOT}/src/native_stream/native_stream_decoder_apple.cpp
+    ${REPO_ROOT}/src/native_stream/native_stream_source.cpp
+    ${REPO_ROOT}/src/native_decoder/native_audio_decoder.cpp
+    ${REPO_ROOT}/src/filters/amplitude_modulator_filter.cpp
+    ${REPO_ROOT}/src/filters/classical_leveler_filter.cpp
+    ${REPO_ROOT}/src/filters/classical_leveler_processor.cpp
+    ${REPO_ROOT}/src/filters/compressor.cpp
+    ${REPO_ROOT}/src/filters/custom_filter.cpp
+    ${REPO_ROOT}/src/filters/filters.cpp
+    ${REPO_ROOT}/src/filters/limiter.cpp
+    ${REPO_ROOT}/src/filters/parametric_eq_filter.cpp
+    ${REPO_ROOT}/src/filters/pitch_shift_filter.cpp
+    ${REPO_ROOT}/src/mixeroutput/flac_output_encoder.cpp
+    ${REPO_ROOT}/src/mixeroutput/mixer_output.cpp
+    ${REPO_ROOT}/src/mixeroutput/mixer_output_encoder.cpp
+    ${REPO_ROOT}/src/mixeroutput/opus_output_encoder.cpp
+    ${REPO_ROOT}/src/mixeroutput/pcm_converter.cpp
+    ${REPO_ROOT}/src/mixeroutput/pcm_queue.cpp
+    ${REPO_ROOT}/src/mixeroutput/vorbis_output_encoder.cpp
+    ${REPO_ROOT}/src/mixeroutput/wav_output_encoder.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_audiosource.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_bus.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_checkpoint.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_3d.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_basicops.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_faderops.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_fft.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_fft_lut.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_file.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_filter.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_misc.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_queue.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_thread.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_bassboostfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_biquadresonantfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_dcremovalfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_duckfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_echofilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_eqfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_fftfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_flangerfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_freeverbfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_lofifilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_robotizefilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_waveshaperfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/ay/chipplayer.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/ay/sndbuffer.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/ay/sndchip.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/ay/sndrender.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/ay/soloud_ay.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/monotone/soloud_monotone.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/noise/soloud_noise.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/sfxr/soloud_sfxr.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/speech/darray.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/speech/klatt.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/speech/resonator.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/speech/soloud_speech.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/speech/tts.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/tedsid/sid.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/tedsid/soloud_tedsid.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/tedsid/ted.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/vic/soloud_vic.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/vizsn/soloud_vizsn.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/wav/dr_impl.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/wav/mb_ogg.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
+    ${REPO_ROOT}/src/fork/fork_bindings.cpp
+    ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
+    ${REPO_ROOT}/src/fork/peak_job.cpp
+    ${REPO_ROOT}/src/fork/peak_reducer.cpp
+    ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
+    ${REPO_ROOT}/src/fork/player_voice_group.cpp
+    ${REPO_ROOT}/src/capture/capture_mirror.cpp
+    ${REPO_ROOT}/src/capture/capture_processing.cpp
+    ${REPO_ROOT}/src/capture/capture_session.cpp
+    ${REPO_ROOT}/src/capture/capture_writer.cpp
+    ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
+    ${REPO_ROOT}/src/clap_bindings.cpp
+    ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
+    ${SOLOUD_AAC_DECODER_SOURCE}
+    ${SOLOUD_OS_DECODER_SOURCE}
+    $<TARGET_OBJECTS:seek_filter_test_obj0>
+  )
+  target_compile_definitions(seek_filter_test PRIVATE WITH_MINIAUDIO MA_ENABLE_ONLY_SPECIFIC_BACKENDS MA_ENABLE_NULL NO_WAVPACK_LIBS)
+  target_include_directories(seek_filter_test PRIVATE ${XIPH_INCLUDE_DIR} ${REPO_ROOT}/src/soloud/include ${REPO_ROOT}/src/soloud/src ${REPO_ROOT}/src/pffft ${REPO_ROOT}/src ${REPO_ROOT}/src/native_decoder)
+  target_link_libraries(seek_filter_test PRIVATE ${XIPH_VORBISFILE_LIB} ${XIPH_VORBISENC_LIB} ${XIPH_VORBIS_LIB} ${XIPH_OGG_LIB} ${XIPH_OPUS_LIB} ${XIPH_FLAC_LIB} ${CMAKE_DL_LIBS} ${SOLOUD_M_LIB} Threads::Threads ${SOLOUD_PLATFORM_LIBS})
+ add_test(NAME seek_filter_test COMMAND seek_filter_test WORKING_DIRECTORY ${REPO_ROOT})
+  set_tests_properties(seek_filter_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
+endif()
 
 # ---- test/common/simd_fallback_test.sh
 if(NOT WIN32)
@@ -3675,6 +5169,7 @@ add_executable(soloud_filters_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -3721,6 +5216,7 @@ add_executable(soloud_queue_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -3756,6 +5252,7 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -3800,6 +5297,7 @@ add_executable(speech_source_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -3817,6 +5315,142 @@ target_include_directories(speech_source_test PRIVATE ${REPO_ROOT}/src ${REPO_RO
 target_link_libraries(speech_source_test PRIVATE Threads::Threads ${SOLOUD_PLATFORM_LIBS})
 add_test(NAME speech_source_test COMMAND speech_source_test WORKING_DIRECTORY ${REPO_ROOT})
 set_tests_properties(speech_source_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
+
+# ---- test/common/starved_filter_test.sh
+if(SOLOUD_XIPH_FOUND)
+  add_library(starved_filter_test_obj0 OBJECT ${REPO_ROOT}/src/pffft/pffft.c)
+  target_include_directories(starved_filter_test_obj0 PRIVATE ${REPO_ROOT}/src/pffft)
+  add_executable(starved_filter_test
+    ${REPO_ROOT}/test/common/starved_filter_test.cpp
+    ${REPO_ROOT}/src/soloud_common.cpp
+    ${REPO_ROOT}/src/device_lifecycle_test_hooks.cpp
+    ${REPO_ROOT}/src/bindings.cpp
+    ${REPO_ROOT}/src/player.cpp
+    ${REPO_ROOT}/src/analyzer.cpp
+    ${REPO_ROOT}/src/synth/basic_wave.cpp
+    ${REPO_ROOT}/src/synth/custom_source.cpp
+    ${REPO_ROOT}/src/waveform/waveform.cpp
+    ${REPO_ROOT}/src/waveform/miniaudio_libvorbis.cpp
+    ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_android.cpp
+    ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_linux.cpp
+    ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_web.cpp
+    ${REPO_ROOT}/src/audiobuffer/aac_stream_decoder_windows.cpp
+    ${REPO_ROOT}/src/audiobuffer/audiobuffer.cpp
+    ${REPO_ROOT}/src/audiobuffer/circular_float_buffer.cpp
+    ${REPO_ROOT}/src/audiobuffer/flac_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/m4a_metadata.cpp
+    ${REPO_ROOT}/src/audiobuffer/mp3_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/ogg_flac_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/opus_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/pull_buffer_stream.cpp
+    ${REPO_ROOT}/src/audiobuffer/realtime_stream.cpp
+    ${REPO_ROOT}/src/audiobuffer/stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/vorbis_stream_decoder.cpp
+    ${REPO_ROOT}/src/audiobuffer/wav_stream_decoder.cpp
+    ${REPO_ROOT}/src/native_stream/m4a_gapless.cpp
+    ${REPO_ROOT}/src/native_stream/native_stream_decoder_android.cpp
+    ${REPO_ROOT}/src/native_stream/native_stream_decoder_apple.cpp
+    ${REPO_ROOT}/src/native_stream/native_stream_source.cpp
+    ${REPO_ROOT}/src/native_decoder/native_audio_decoder.cpp
+    ${REPO_ROOT}/src/filters/amplitude_modulator_filter.cpp
+    ${REPO_ROOT}/src/filters/classical_leveler_filter.cpp
+    ${REPO_ROOT}/src/filters/classical_leveler_processor.cpp
+    ${REPO_ROOT}/src/filters/compressor.cpp
+    ${REPO_ROOT}/src/filters/custom_filter.cpp
+    ${REPO_ROOT}/src/filters/filters.cpp
+    ${REPO_ROOT}/src/filters/limiter.cpp
+    ${REPO_ROOT}/src/filters/parametric_eq_filter.cpp
+    ${REPO_ROOT}/src/filters/pitch_shift_filter.cpp
+    ${REPO_ROOT}/src/mixeroutput/flac_output_encoder.cpp
+    ${REPO_ROOT}/src/mixeroutput/mixer_output.cpp
+    ${REPO_ROOT}/src/mixeroutput/mixer_output_encoder.cpp
+    ${REPO_ROOT}/src/mixeroutput/opus_output_encoder.cpp
+    ${REPO_ROOT}/src/mixeroutput/pcm_converter.cpp
+    ${REPO_ROOT}/src/mixeroutput/pcm_queue.cpp
+    ${REPO_ROOT}/src/mixeroutput/vorbis_output_encoder.cpp
+    ${REPO_ROOT}/src/mixeroutput/wav_output_encoder.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_audiosource.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_bus.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_checkpoint.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_3d.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_basicops.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_faderops.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_fft.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_fft_lut.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_file.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_filter.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_misc.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_queue.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_thread.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_bassboostfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_biquadresonantfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_dcremovalfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_duckfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_echofilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_eqfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_fftfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_flangerfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_freeverbfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_lofifilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_robotizefilter.cpp
+    ${REPO_ROOT}/src/soloud/src/filter/soloud_waveshaperfilter.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/ay/chipplayer.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/ay/sndbuffer.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/ay/sndchip.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/ay/sndrender.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/ay/soloud_ay.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/monotone/soloud_monotone.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/noise/soloud_noise.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/sfxr/soloud_sfxr.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/speech/darray.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/speech/klatt.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/speech/resonator.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/speech/soloud_speech.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/speech/tts.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/tedsid/sid.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/tedsid/soloud_tedsid.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/tedsid/ted.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/vic/soloud_vic.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/vizsn/soloud_vizsn.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/wav/dr_impl.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/wav/mb_ogg.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
+    ${REPO_ROOT}/src/fork/fork_bindings.cpp
+    ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
+    ${REPO_ROOT}/src/fork/peak_job.cpp
+    ${REPO_ROOT}/src/fork/peak_reducer.cpp
+    ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
+    ${REPO_ROOT}/src/fork/player_voice_group.cpp
+    ${REPO_ROOT}/src/capture/capture_mirror.cpp
+    ${REPO_ROOT}/src/capture/capture_processing.cpp
+    ${REPO_ROOT}/src/capture/capture_session.cpp
+    ${REPO_ROOT}/src/capture/capture_writer.cpp
+    ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
+    ${REPO_ROOT}/src/clap_bindings.cpp
+    ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
+    ${SOLOUD_AAC_DECODER_SOURCE}
+    ${SOLOUD_OS_DECODER_SOURCE}
+    $<TARGET_OBJECTS:starved_filter_test_obj0>
+  )
+  target_compile_definitions(starved_filter_test PRIVATE WITH_MINIAUDIO MA_ENABLE_ONLY_SPECIFIC_BACKENDS MA_ENABLE_NULL NO_WAVPACK_LIBS)
+  target_include_directories(starved_filter_test PRIVATE ${XIPH_INCLUDE_DIR} ${REPO_ROOT}/src/soloud/include ${REPO_ROOT}/src/soloud/src ${REPO_ROOT}/src/pffft ${REPO_ROOT}/src ${REPO_ROOT}/src/native_decoder)
+  target_link_libraries(starved_filter_test PRIVATE ${XIPH_VORBISFILE_LIB} ${XIPH_VORBISENC_LIB} ${XIPH_VORBIS_LIB} ${XIPH_OGG_LIB} ${XIPH_OPUS_LIB} ${XIPH_FLAC_LIB} ${CMAKE_DL_LIBS} ${SOLOUD_M_LIB} Threads::Threads ${SOLOUD_PLATFORM_LIBS})
+ add_test(NAME starved_filter_test COMMAND starved_filter_test WORKING_DIRECTORY ${REPO_ROOT})
+  set_tests_properties(starved_filter_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
+endif()
 
 # ---- test/common/stream_decoders_fuzz_test.sh
 if(SOLOUD_XIPH_FOUND)
@@ -3906,6 +5540,7 @@ add_executable(stress_soak_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -3952,6 +5587,8 @@ add_executable(stress_soak_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
   ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
+  ${REPO_ROOT}/src/fork/peak_job.cpp
+  ${REPO_ROOT}/src/fork/peak_reducer.cpp
   ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
@@ -3987,6 +5624,7 @@ add_executable(voice_allocation_failure_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -4021,6 +5659,7 @@ add_executable(voice_ended_callback_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -4055,6 +5694,7 @@ add_executable(voice_tail_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -4089,6 +5729,7 @@ add_executable(voice_virtualization_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -4250,6 +5891,7 @@ add_executable(waveform_synth_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -4296,6 +5938,8 @@ add_executable(waveform_synth_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
   ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
+  ${REPO_ROOT}/src/fork/peak_job.cpp
+  ${REPO_ROOT}/src/fork/peak_reducer.cpp
   ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
@@ -4351,6 +5995,7 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
     ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -4374,6 +6019,48 @@ if(SOLOUD_XIPH_FOUND)
   set_tests_properties(wavstream_missing_file_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
 endif()
 
+# ---- test/common/wavstream_read_ahead_test.sh
+if(SOLOUD_XIPH_FOUND)
+  add_executable(wavstream_read_ahead_test
+    ${REPO_ROOT}/test/common/wavstream_read_ahead_test.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_audiosource.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_bus.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_checkpoint.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_3d.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_basicops.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_faderops.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_fft.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_fft_lut.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_file.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_filter.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_misc.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_queue.cpp
+    ${REPO_ROOT}/src/soloud/src/core/soloud_thread.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/wav/dr_impl.cpp
+    ${REPO_ROOT}/src/soloud/src/audiosource/wav/mb_ogg.cpp
+    ${REPO_ROOT}/src/audiobuffer/mp3_stream_decoder.cpp
+    ${REPO_ROOT}/src/soloud/src/backend/null/soloud_null.cpp
+    ${REPO_ROOT}/src/device_lifecycle_test_hooks.cpp
+  )
+  target_compile_definitions(wavstream_read_ahead_test PRIVATE WITH_NULL SOLOUD_LIFECYCLE_TEST_HOOKS)
+  target_include_directories(wavstream_read_ahead_test PRIVATE ${XIPH_INCLUDE_DIR} ${REPO_ROOT}/src/soloud/include ${REPO_ROOT}/src/soloud/src/audiosource/wav)
+  target_link_libraries(wavstream_read_ahead_test PRIVATE ${XIPH_VORBISFILE_LIB} ${XIPH_VORBIS_LIB} ${XIPH_OGG_LIB} ${XIPH_OPUS_LIB} ${XIPH_FLAC_LIB} Threads::Threads ${SOLOUD_PLATFORM_LIBS})
+ add_test(NAME wavstream_read_ahead_test COMMAND wavstream_read_ahead_test WORKING_DIRECTORY ${REPO_ROOT})
+  set_tests_properties(wavstream_read_ahead_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
+endif()
+
 # ---- test/common/wavstream_seek_test.sh
 add_executable(wavstream_seek_test
   ${REPO_ROOT}/test/common/wavstream_seek_test.cpp
@@ -4390,6 +6077,7 @@ add_executable(wavstream_seek_test
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
   ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
@@ -4410,6 +6098,44 @@ target_include_directories(wavstream_seek_test PRIVATE ${REPO_ROOT}/src/soloud/i
 target_link_libraries(wavstream_seek_test PRIVATE Threads::Threads ${SOLOUD_PLATFORM_LIBS})
 add_test(NAME wavstream_seek_test COMMAND wavstream_seek_test WORKING_DIRECTORY ${REPO_ROOT})
 set_tests_properties(wavstream_seek_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
+
+# ---- test/common/wavstream_trailing_data_test.sh
+add_executable(wavstream_trailing_data_test
+  ${REPO_ROOT}/test/common/wavstream_trailing_data_test.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_audiosource.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_bus.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_checkpoint.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_3d.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_basicops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_faderops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_filterops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_getters.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_looping.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_playback_anchor.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_setters.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_handoff.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voicegroup_start.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_core_voiceops.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_fader.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_fft.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_fft_lut.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_file.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_filter.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_misc.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_queue.cpp
+  ${REPO_ROOT}/src/soloud/src/core/soloud_thread.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
+  ${REPO_ROOT}/src/soloud/src/audiosource/wav/dr_impl.cpp
+  ${REPO_ROOT}/src/audiobuffer/mp3_stream_decoder.cpp
+  ${REPO_ROOT}/src/soloud/src/backend/null/soloud_null.cpp
+)
+target_compile_definitions(wavstream_trailing_data_test PRIVATE WITH_NULL NO_XIPH_LIBS)
+target_include_directories(wavstream_trailing_data_test PRIVATE ${REPO_ROOT}/src/soloud/include ${REPO_ROOT}/src/soloud/src/audiosource/wav)
+target_link_libraries(wavstream_trailing_data_test PRIVATE Threads::Threads ${SOLOUD_PLATFORM_LIBS})
+add_test(NAME wavstream_trailing_data_test COMMAND wavstream_trailing_data_test WORKING_DIRECTORY ${REPO_ROOT})
+set_tests_properties(wavstream_trailing_data_test PROPERTIES LABELS "common" SKIP_REGULAR_EXPRESSION "^SKIPPED: ;\nSKIPPED: " TIMEOUT 900)
 
 # Sanitizer runtime options for every test (see the header).
 if(SOLOUD_TEST_ENV)

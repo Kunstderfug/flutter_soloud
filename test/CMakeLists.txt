@@ -36,7 +36,8 @@ enable_testing()
 
 if(MSVC)
   add_compile_options(/W0 /bigobj /utf-8)
-  add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX)
+  # fork: expose M_PI and related constants to the Xiph tests on MSVC.
+  add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX _USE_MATH_DEFINES)
 else()
   add_compile_options(-w)
 endif()

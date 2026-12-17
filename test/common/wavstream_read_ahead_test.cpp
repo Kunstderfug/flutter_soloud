@@ -108,6 +108,30 @@ drflac_bool32 drflac_seek_func(void *pUserData, int offset, drflac_seek_origin o
 
 namespace {
 
+// fork: Windows can round each sub-millisecond sleep up to a full timer
+// tick. Use a private high-resolution timer for these short pacing waits.
+void paceRead(std::chrono::microseconds delay) {
+#if defined(_WIN32) && defined(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)
+    if (delay.count() > 0 && delay < std::chrono::milliseconds(1)) {
+        struct Timer {
+            HANDLE handle = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                                   TIMER_MODIFY_STATE | SYNCHRONIZE);
+            ~Timer() {
+                if (handle)
+                    CloseHandle(handle);
+            }
+        };
+        static thread_local Timer timer;
+        LARGE_INTEGER due;
+        due.QuadPart = -10 * delay.count(); // Relative time in 100 ns units.
+        if (timer.handle && SetWaitableTimer(timer.handle, &due, 0, nullptr, nullptr, FALSE) &&
+            WaitForSingleObject(timer.handle, INFINITE) == WAIT_OBJECT_0)
+            return;
+    }
+#endif
+    std::this_thread::sleep_for(delay);
+}
+
 namespace fs = std::filesystem;
 
 int gAssertions = 0;
@@ -356,7 +380,7 @@ void compareWithDiskFile(const Shape &shape, unsigned long long seed, int ops, b
                 ++mismatches;
         }
         if (pace && (op & 7) == 0)
-            std::this_thread::sleep_for(std::chrono::microseconds(50));
+            paceRead(std::chrono::microseconds(50));
     }
 }
 
@@ -583,7 +607,7 @@ void testGrowingFileReadAhead() {
         if (r == 0)
             break;
         n += r;
-        std::this_thread::sleep_for(std::chrono::microseconds(200));
+        paceRead(std::chrono::microseconds(200));
     }
     const std::vector<unsigned char> more = randomBytes(100 * 1024, 28);
     appendToFile(path, more);
@@ -824,7 +848,7 @@ unsigned long long pacedPass(SoLoud::ReadAheadFile &file, const std::vector<unsi
             break;
         }
         at += n;
-        std::this_thread::sleep_for(std::chrono::microseconds(paceUs));
+        paceRead(std::chrono::microseconds(paceUs));
     }
     CHECK(same && at == bytes.size(), "%s: read back %u of %zu bytes", what, at, bytes.size());
     return SoLoud::gWavStreamReadAheadMisses.load() - missesBefore;
@@ -910,7 +934,7 @@ unsigned long long burstPass(SoLoud::ReadAheadFile &file, const std::vector<unsi
             buffered += n;
         }
         buffered -= std::min(buffered, 4096u);
-        std::this_thread::sleep_for(std::chrono::microseconds(1000));
+        paceRead(std::chrono::microseconds(1000));
     }
     CHECK(same && at == bytes.size(), "%s: read back %u of %zu bytes", what, at, bytes.size());
     return SoLoud::gWavStreamReadAheadMisses.load() - missesBefore;
@@ -972,7 +996,7 @@ void testLifetime() {
             CHECK(std::memcmp(got.data(), bytes.data() + at, n) == 0, "lifetime %d: bytes", i);
         }
         if (rng.below(3) == 0)
-            std::this_thread::sleep_for(std::chrono::microseconds(rng.below(2000)));
+            paceRead(std::chrono::microseconds(rng.below(2000)));
     }
     waitForReaders("lifetime");
 }
@@ -1012,7 +1036,7 @@ std::vector<float> decode(const std::string &path, Mode mode, bool pace) {
                 for (unsigned int c = 0; c < channels; ++c)
                     out.push_back(block[c * kBlock + i]);
             if (pace)
-                std::this_thread::sleep_for(std::chrono::microseconds(200));
+                paceRead(std::chrono::microseconds(200));
             if (n < kBlock || inst->hasEnded())
                 break;
         }
@@ -1202,7 +1226,7 @@ void testTrailingTag(const std::string &path, Trailing trailing) {
         total += n;
         if (n < kBlock)
             break;
-        std::this_thread::sleep_for(std::chrono::microseconds(200));
+        paceRead(std::chrono::microseconds(200));
     }
     SoLoud::gWavStreamReadAheadTestDelayUs.store(0);
     const unsigned long long misses = SoLoud::gWavStreamReadAheadMisses.load() - before;
@@ -1290,7 +1314,7 @@ void testLoops(const std::string &path, unsigned int minAudioStart) {
     auto play = [&](unsigned int blocks) {
         for (unsigned int b = 0; b < blocks; ++b) {
             inst->getAudio(block.data(), kBlock, kBlock);
-            std::this_thread::sleep_for(std::chrono::microseconds(200));
+            paceRead(std::chrono::microseconds(200));
         }
     };
     play(1000);
@@ -1354,7 +1378,7 @@ struct MixRig {
             engine.mix(buffer.data(), kMixBlock);
             out.insert(out.end(), buffer.begin(), buffer.end());
             if (paceUs)
-                std::this_thread::sleep_for(std::chrono::microseconds(paceUs));
+                paceRead(std::chrono::microseconds(paceUs));
         }
     }
 };
@@ -1522,7 +1546,7 @@ void testRenderAhead(const std::string &path, const std::string &other) {
             out.insert(out.end(), frames.begin(), frames.begin() + n * 2);
             if (step == 20 || step == 40)
                 rig.engine.play(second, 0.5f);
-            std::this_thread::sleep_for(std::chrono::microseconds(300));
+            paceRead(std::chrono::microseconds(300));
         }
         rig.engine.stopAudioSource(second);
     }
@@ -1662,7 +1686,7 @@ void testVoiceEnds(const std::string &path) {
         rig.engine.seek(rig.voice, rig.stream.getLength() - 0.3);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (SoLoud::gWavStreamReadAheadTestDelaying.load() < 1 && std::chrono::steady_clock::now() < deadline)
-            std::this_thread::sleep_for(std::chrono::microseconds(200));
+            paceRead(std::chrono::microseconds(200));
         CHECK(SoLoud::gWavStreamReadAheadTestDelaying.load() == 1, "end in the mix: %d of 1 reader in a slow read",
               SoLoud::gWavStreamReadAheadTestDelaying.load());
         std::vector<float> out;
@@ -1696,7 +1720,7 @@ void testVoiceEnds(const std::string &path) {
             rig.engine.seek(voices[i], rig.stream.getLength() * (0.7 + 0.1 * i));
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (SoLoud::gWavStreamReadAheadTestDelaying.load() < 3 && std::chrono::steady_clock::now() < deadline)
-            std::this_thread::sleep_for(std::chrono::microseconds(200));
+            paceRead(std::chrono::microseconds(200));
         CHECK(SoLoud::gWavStreamReadAheadTestDelaying.load() == 3, "stop: %d of 3 readers in a slow read",
               SoLoud::gWavStreamReadAheadTestDelaying.load());
         auto start = std::chrono::steady_clock::now();
@@ -1730,7 +1754,7 @@ void testVoiceEnds(const std::string &path) {
             CHECK(reading == 4, "deinit: %d readers", reading);
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
             while (SoLoud::gWavStreamReadAheadTestDelaying.load() < 4 && std::chrono::steady_clock::now() < deadline)
-                std::this_thread::sleep_for(std::chrono::microseconds(200));
+                paceRead(std::chrono::microseconds(200));
             CHECK(SoLoud::gWavStreamReadAheadTestDelaying.load() == 4, "deinit: %d of 4 readers in a slow read",
                   SoLoud::gWavStreamReadAheadTestDelaying.load());
             const auto start = std::chrono::steady_clock::now();
@@ -1779,7 +1803,7 @@ void testDeleteAfterStop(const std::string &asset) {
         rig.engine.seek(rig.voice, rig.stream.getLength() * 0.7);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (SoLoud::gWavStreamReadAheadTestDelaying.load() < 1 && std::chrono::steady_clock::now() < deadline)
-            std::this_thread::sleep_for(std::chrono::microseconds(200));
+            paceRead(std::chrono::microseconds(200));
         CHECK(SoLoud::gWavStreamReadAheadTestDelaying.load() == 1, "delete after stop: the reader in a slow read");
         rig.engine.stop(rig.voice);
         std::error_code error;

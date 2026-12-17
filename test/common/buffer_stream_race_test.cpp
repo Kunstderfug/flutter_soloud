@@ -60,8 +60,6 @@
 #include "enums.h"
 #include "player.h"
 
-#include <unistd.h>
-
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -162,7 +160,7 @@ bool barrierReached(DeviceBarrier barrier, int ms) {
     EXPECT(false, "%s", what);
     std::printf("\n%d assertions, %d failures\n", gAssertions, gFailures);
     std::fflush(stdout);
-    _exit(1);
+    std::_Exit(1); // fork: exit without running teardown on a deadlocked thread, including on Windows.
 }
 
 unsigned int playVoice(unsigned int hash) {

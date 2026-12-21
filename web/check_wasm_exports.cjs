@@ -4,8 +4,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 async function main() {
-  const bindings = fs.readFileSync(
-    path.join(__dirname, '../lib/src/bindings/js_extension.dart'), 'utf8');
+  // fork: fork_stretch_js.dart holds the fork's time-stretch exports.
+  const bindings = ['bindings/js_extension.dart', 'fork/fork_stretch_js.dart']
+    .map(file => fs.readFileSync(path.join(__dirname, '../lib/src', file), 'utf8')).join('\n');
   const required = [...new Set([...bindings.matchAll(
     /@JS\('Module_soloud\.(_[^']+)'\)/g,
   )].map(match => match[1]))];

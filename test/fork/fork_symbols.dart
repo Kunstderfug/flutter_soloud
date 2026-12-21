@@ -8,6 +8,11 @@ import 'dart:io';
 
 import 'package:test/test.dart';
 
+/// The fork's web-only externs (time stretch, ABI v2), counted as bound by
+/// web_bindings_sync_test alongside js_extension.dart, as
+/// web/check_wasm_exports.cjs does.
+const forkStretchJsPath = 'lib/src/fork/fork_stretch_js.dart';
+
 /// Fork exports that the web build compiles but the web bindings do not
 /// call, with the reason (web export names, with the leading `_`).
 const forkNotBoundOnWeb = {

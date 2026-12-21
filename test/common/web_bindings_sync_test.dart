@@ -325,7 +325,10 @@ Set<String> _gluedExports(String js) => {
 
 void main() {
   final script = _readText(File(_compileScriptPath));
-  final bound = _boundFunctions(_readText(File(_jsExtensionPath)));
+  final bound = {
+    ..._boundFunctions(_readText(File(_jsExtensionPath))),
+    ..._boundFunctions(_readText(File(forkStretchJsPath))), // fork:
+  };
   final probed = _probedFunctions();
   final scriptExported = _scriptExportedFunctions(script);
   final sources = _scriptSources(script);

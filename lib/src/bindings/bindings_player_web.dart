@@ -573,7 +573,7 @@ class FlutterSoLoudWeb extends FlutterSoLoud with _FlutterSoLoudWebFork {
   @override
   Future<void> deinitAsync() async {
     _nativeCallSession++;
-    _streamIds.clear();
+    _forgetStreams(_streamIds); // fork: and their globalThis callbacks
     _deinitQueued = true;
     await _enqueueEngineOp(() async {
       _doDeinit();
@@ -714,7 +714,7 @@ class FlutterSoLoudWeb extends FlutterSoLoud with _FlutterSoLoudWebFork {
     // ASYNCIFY-suspended initEngine holds init_deinit_mutex, or a suspended
     // changeDevice the pin a teardown waits for (see [_engineOpQueue]).
     _nativeCallSession++;
-    _streamIds.clear();
+    _forgetStreams(_streamIds); // fork: and their globalThis callbacks
     if (_engineOpsInFlight == 0) {
       _doDeinit();
       return;
@@ -920,7 +920,10 @@ class FlutterSoLoudWeb extends FlutterSoLoud with _FlutterSoLoudWebFork {
   int _nextStreamId = 0;
 
   /// Registers the stream [hash] in [_streamIds] and returns its id.
-  int _addStream(int hash) => _streamIds[hash] = ++_nextStreamId;
+  int _addStream(int hash) {
+    _forgetStreamCallbacks(hash); // fork: no stale callback for a reused hash
+    return _streamIds[hash] = ++_nextStreamId;
+  }
 
   @override
   ({PlayerErrors error, SoundHash soundHash}) setBufferStream(
@@ -1639,6 +1642,7 @@ class FlutterSoLoudWeb extends FlutterSoLoud with _FlutterSoLoudWebFork {
   @override
   void disposeSound(SoundHash soundHash) {
     _streamIds.remove(soundHash.hash);
+    _forgetStreamCallbacks(soundHash.hash); // fork:
     try {
       wasmDisposeSound(soundHash.hash);
     } catch (e) {
@@ -1655,7 +1659,7 @@ class FlutterSoLoudWeb extends FlutterSoLoud with _FlutterSoLoudWebFork {
     // the idle check's pause (which leaves the device alone on the web): a
     // recursive mutex, which this thread holds already. During a suspended
     // initEngine the engine isn't initialized yet, and it disposes nothing.
-    _streamIds.clear();
+    _forgetStreams(_streamIds); // fork: and their globalThis callbacks
     try {
       wasmDisposeAllSound();
     } on Object catch (e) {

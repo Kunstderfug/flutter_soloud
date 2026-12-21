@@ -288,3 +288,30 @@ mixin _FlutterSoLoudWebFork on FlutterSoLoud {
     return (result: CaptureControlResult.notImplemented, info: null);
   }
 }
+
+/// The names a stream's callbacks are published under on `globalThis`
+/// (setBufferStream, setPullBufferStream), followed by the stream's hash.
+/// The C++ side (audiobuffer.cpp, pull_buffer_stream.cpp) calls one only
+/// when it is a function, so a deleted name makes a late event a no-op.
+const List<String> _streamCallbackPrefixes = [
+  'dartOnBufferingCallback_',
+  'dartOnMetadataCallback_',
+  'dartOnMoreDataIsNeededCallback_',
+  'dartOnAudioDurationCallback_',
+];
+
+/// Deletes the stream [hash]'s callbacks from `globalThis`. Without this the
+/// page keeps every disposed stream's Dart closures, and what they capture,
+/// for as long as it is open.
+void _forgetStreamCallbacks(int hash) {
+  for (final prefix in _streamCallbackPrefixes) {
+    globalThis.delete('$prefix$hash'.toJS);
+  }
+}
+
+/// Forgets every stream in [streamIds] (see [_forgetStreamCallbacks]) and
+/// clears it.
+void _forgetStreams(Map<int, int> streamIds) {
+  streamIds.keys.forEach(_forgetStreamCallbacks);
+  streamIds.clear();
+}

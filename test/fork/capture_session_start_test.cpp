@@ -5,6 +5,7 @@
 #include "../../src/bindings.h"
 #include "../../src/capture/studio_file.h"
 #include "../../src/fork/fork_bindings.h"
+#include "../../src/player.h"
 #include "../../src/soloud/src/backend/miniaudio/miniaudio.h"
 #include "../support/out_of_memory_allocator.h"
 
@@ -14,6 +15,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <sys/stat.h>
 #include <thread>
@@ -70,15 +72,44 @@ namespace
         }
         return result;
     }
+
+    Player *gPlayer = nullptr;
+    bool gVoiceVanishes = false;
+
+    // Called right before a voice prepared for a take is let go: it may have
+    // ended by then, and the real setPause() finds nothing to start.
+    unsigned int preparedVoice(Player &player, unsigned int handle)
+    {
+        gPlayer = &player;
+        if (gVoiceVanishes)
+            CHECK(player.stop(handle) == noError);
+        return handle;
+    }
 }
 
-// The session itself, with only these two calls answered by the test. The
-// script leaves capture_session.cpp out of the plugin's sources.
+// The session itself, with only these calls answered by the test. The script
+// leaves capture_session.cpp out of the plugin's sources.
+#define setPause(handle, pause) \
+    setPause(preparedVoice(mPlayer, handle), pause)
 #define ma_device_init fakeDeviceInit
 #define ma_device_get_info fakeDeviceGetInfo
 #include "../../src/capture/capture_session.cpp"
 #undef ma_device_init
 #undef ma_device_get_info
+#undef setPause
+
+// The player's own session, to put a new one in its place. An explicit
+// instantiation may name a private member.
+std::unique_ptr<CaptureSession> &sessionOf(Player &player);
+template <std::unique_ptr<CaptureSession> Player::*Member>
+struct SessionAccess
+{
+    friend std::unique_ptr<CaptureSession> &sessionOf(Player &player)
+    {
+        return player.*Member;
+    }
+};
+template struct SessionAccess<&Player::mCaptureSession>;
 
 namespace
 {
@@ -255,7 +286,9 @@ namespace
     }
 
     // Every allocation of a start fails once, from the first path copy to the
-    // playing voice.
+    // playing voice, each time in a session that has never recorded: one that
+    // has keeps its buffers and would skip those allocations. The same session
+    // then has to record a whole take.
     void testNoMemory(const Request &request)
     {
         removeTake();
@@ -265,6 +298,7 @@ namespace
         waitForInput();
         CHECK(cancelCapture() == noError);
         stopAll();
+        CHECK(gPlayer != nullptr);
         const int filesBefore = openFiles();
         const int threadsBefore = threads();
         int failures = 0, afterWav = 0, afterDevice = 0;
@@ -273,6 +307,7 @@ namespace
             CHECK(allocation < 2000);
             gFilesCreated = 0;
             gDevicesOpened = 0;
+            sessionOf(*gPlayer) = std::make_unique<CaptureSession>(*gPlayer);
             oom::arm(allocation);
             const PlayerErrors result = startTake(request);
             const bool injected = oom::disarm();
@@ -284,27 +319,29 @@ namespace
                 break;
             }
             ++failures;
-            afterWav += gFilesCreated > 0 && gDevicesOpened == 0;
-            afterDevice += gDevicesOpened > 0;
+            afterWav += gFilesCreated > 0;
+            afterDevice += gDevicesOpened > 0 && gFilesCreated == 0;
             if (result != outOfMemory)
                 std::cerr << "allocation " << allocation << " gave error "
                           << result << std::endl;
             CHECK(result == outOfMemory);
+            checkNothingLeft(filesBefore, threadsBefore);
+            bool mirrorOn = false;
+            CHECK(startTake(request, &mirrorOn) == noError);
+            CHECK(mirrorOn);
+            waitForInput();
+            stopTake(true);
+            stopAll();
+            removeTake();
             checkNothingLeft(filesBefore, threadsBefore);
         }
         // Both kinds of failure were really reached.
         CHECK(afterWav > 0);
         CHECK(afterDevice > 0);
         std::cout << "  " << failures << " allocations failed, " << afterWav
-                  << " with the WAV open, " << afterDevice
-                  << " with the device open\n";
+                  << " with the WAV made, " << afterDevice
+                  << " with only the device open\n";
         checkNothingLeft(filesBefore, threadsBefore);
-        // And a take after all that is whole.
-        CHECK(startTake(request) == noError);
-        waitForInput();
-        stopTake(true);
-        stopAll();
-        removeTake();
     }
 
     void testMirrorFailures(bool play)
@@ -374,7 +411,9 @@ namespace
                 request.play = play;
                 request.channels = 2;
                 gHardwareChannels = 1;
+                gFilesCreated = 0;
                 CHECK(startTake(request) == audioFormatNotSupported);
+                CHECK(gFilesCreated == 0);
                 CHECK(gStreamChannels == 2);
                 checkNothingLeft(filesBefore, threadsBefore);
                 request.channels = 1;
@@ -437,6 +476,65 @@ namespace
         remove((mirrorPath() + ".moved").c_str());
     }
 
+    // The files are deleted from the folder they were made in, wherever it is
+    // by now, and one deleted and made anew is not theirs.
+    void testMovedFolder()
+    {
+        const std::string wav = wavPath(), mirror = mirrorPath();
+        const std::string folder = gDir + "/folder";
+        const std::string moved = gDir + "/folder.moved";
+        gWavPath = folder + "/take.wav";
+        gMirrorPath = folder + "/take.wv";
+        const int filesBefore = openFiles();
+        CHECK(mkdir(folder.c_str(), 0755) == 0);
+        CHECK(startTake(Request{}) == noError);
+        waitForInput();
+        CHECK(rename(folder.c_str(), moved.c_str()) == 0);
+        CHECK(mkdir(folder.c_str(), 0755) == 0);
+        writeFile(wavPath(), "someone's wav");
+        writeFile(mirrorPath(), "someone's mirror");
+        CHECK(cancelCapture() == noError);
+        CHECK(readFile(wavPath()) == "someone's wav");
+        CHECK(readFile(mirrorPath()) == "someone's mirror");
+        CHECK(rmdir(moved.c_str()) == 0); // Empty, or this fails.
+        removeTake();
+        CHECK(startTake(Request{}) == noError);
+        waitForInput();
+        removeTake();
+        writeFile(wavPath(), "someone's wav");
+        writeFile(mirrorPath(), "someone's mirror");
+        CHECK(cancelCapture() == noError);
+        CHECK(readFile(wavPath()) == "someone's wav");
+        CHECK(readFile(mirrorPath()) == "someone's mirror");
+        CHECK(openFiles() == filesBefore);
+        removeTake();
+        CHECK(rmdir(folder.c_str()) == 0);
+        gWavPath = wav;
+        gMirrorPath = mirror;
+    }
+
+    // A take whose playback cannot start is no take.
+    void testVoiceGoneBeforePlayback()
+    {
+        removeTake();
+        Request request;
+        request.play = true;
+        const int filesBefore = openFiles();
+        const int threadsBefore = threads();
+        gFilesCreated = 0;
+        gVoiceVanishes = true;
+        CHECK(startTake(request) == soundHandleNotFound);
+        gVoiceVanishes = false;
+        CHECK(gFilesCreated == 2);
+        checkNothingLeft(filesBefore, threadsBefore);
+        CHECK(startTake(request) == noError);
+        CHECK(getActiveVoiceCount() == 1);
+        waitForInput();
+        stopTake(true);
+        stopAll();
+        removeTake();
+    }
+
     // Two seconds of silence: a generated waveform cannot start at an offset.
     unsigned int loadSound()
     {
@@ -478,6 +576,8 @@ int main(int argc, char **argv)
     run("mirror failures", [] { testMirrorFailures(false); });
     run("mirror failures while playing", [] { testMirrorFailures(true); });
     run("replaced files survive", testReplacedFilesSurvive);
+    run("moved folder", testMovedFolder);
+    run("voice gone before playback", testVoiceGoneBeforePlayback);
     run("no memory", [] { testNoMemory(Request{}); });
     run("no memory while playing", [] {
         Request request;

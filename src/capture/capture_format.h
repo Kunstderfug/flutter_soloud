@@ -62,20 +62,31 @@ inline PlayerErrors validateCaptureFormat(const CaptureFormat &format,
 #endif
 }
 
+// Whether nothing is in the way of a V2 capture's files yet, to refuse it before
+// the microphone opens. What really protects them is how they are created.
+inline bool captureFilesAreNew(const std::string &filePath,
+                               const std::string &mirrorFilePath,
+                               const CaptureFormat &format)
+{
+    return !studioFileExists(filePath) &&
+           (format.mirrorFormat == captureMirrorNone ||
+            !studioFileExists(mirrorFilePath));
+}
+
 // Creates the WAV of a V2 capture. Both it and the mirror have to be new
 // files: anything already at either path, or one path leading to the other, is
 // invalidParameter, and what was there stays untouched. The mirror is looked
 // for once the WAV exists, so a link, another spelling or another letter case
-// of the WAV's own path is found too. [outFile] and [outIdentity] are set as
+// of the WAV's own path is found too. [outFile] and [outPin] are set as
 // soon as the WAV exists, so the caller can clean up whatever happens next.
 inline PlayerErrors createCaptureWav(const std::string &filePath,
                                      const std::string &mirrorFilePath,
                                      const CaptureFormat &format,
                                      FILE **outFile,
-                                     StudioFileIdentity *outIdentity)
+                                     StudioFilePin *outPin)
 {
     errno = 0;
-    *outFile = createStudioFile(filePath, studioFileNew, outIdentity);
+    *outFile = createStudioFile(filePath, studioFileNew, outPin);
     if (*outFile == nullptr)
         return errno == EEXIST ? invalidParameter : fileLoadFailed;
     if (format.mirrorFormat != captureMirrorNone &&
@@ -83,7 +94,7 @@ inline PlayerErrors createCaptureWav(const std::string &filePath,
     {
         fclose(*outFile);
         *outFile = nullptr;
-        outIdentity->remove();
+        outPin->remove();
         return invalidParameter;
     }
     return noError;
@@ -122,8 +133,8 @@ inline unsigned int captureHardwareChannels(ma_device *device)
 }
 
 // Whether an opened input can record what a V2 capture asked for. The callback
-// has to deliver the requested rate and channels, because the WAV header is
-// written already. The system converts a different hardware rate (a 44.1 kHz
+// has to deliver the requested rate and channels, because the WAV and
+// its mirror are made for exactly those. The system converts a different hardware rate (a 44.1 kHz
 // microphone recorded at 48 kHz), which is intended. It would also copy a mono
 // input into both sides of a stereo file, which is not: the input itself needs
 // at least the requested channels. More are fine and are mixed down. Neither

@@ -277,29 +277,16 @@ PlayerErrors CaptureSession::start(
 }
 
 // Leaves the cleanup to start(): everything it acquires is in a member before
-// anything else can fail or throw.
+// anything else can fail or throw. The files come last: a device that cannot
+// record what was asked for leaves nothing to delete.
 PlayerErrors CaptureSession::open(
     const std::string &filePath, unsigned int sampleRate,
     unsigned int channels, unsigned int bufferSizeFrames, float inputGainDb,
     int captureDeviceID, const std::string &mirrorFilePath,
     const CaptureFormat &format, CaptureStartInfo *info)
 {
-    if (format.strict)
-    {
-        const PlayerErrors created = createCaptureWav(
-            filePath, mirrorFilePath, format, &mFile, &mWavIdentity);
-        if (created != noError)
-            return created;
-    }
-    else
-    {
-        mFile = createStudioFile(filePath, studioFileReplace, &mWavIdentity);
-        if (mFile == nullptr)
-            return fileLoadFailed;
-    }
-    if (!writeCaptureWavHeader(mFile, sampleRate, channels,
-                               format.wavBitsPerSample))
-        return fileLoadFailed;
+    if (format.strict && !captureFilesAreNew(filePath, mirrorFilePath, format))
+        return invalidParameter;
 
     ma_device_config config = ma_device_config_init(ma_device_type_capture);
     config.capture.format = ma_format_f32;
@@ -347,6 +334,23 @@ PlayerErrors CaptureSession::open(
     mInputGain = std::pow(10.0f, inputGainDb / 20.0f);
     if (std::fabs(mInputGain - 1.0f) >= 0.0001f)
         mGainBuffer.resize(static_cast<size_t>(bufferSizeFrames) * channels);
+
+    if (format.strict)
+    {
+        const PlayerErrors created = createCaptureWav(
+            filePath, mirrorFilePath, format, &mFile, &mWavPin);
+        if (created != noError)
+            return created;
+    }
+    else
+    {
+        mFile = createStudioFile(filePath, studioFileReplace, &mWavPin);
+        if (mFile == nullptr)
+            return fileLoadFailed;
+    }
+    if (!writeCaptureWavHeader(mFile, sampleRate, channels,
+                               format.wavBitsPerSample))
+        return fileLoadFailed;
     // The first exports overwrite an existing mirror, but never the take
     // itself: without a path the mirror fails and the WAV records alone.
     const bool mirrorIsWav =
@@ -422,7 +426,10 @@ PlayerErrors CaptureSession::startAndPlay(
         if (result != noError)
             return result;
     }
-    mPlayer.setPause(handle, false);
+    // The voice can be gone by now, for example when its sound was disposed.
+    result = mPlayer.setPause(handle, false);
+    if (result != noError)
+        return result;
     info->handle = handle;
     info->sampleRate = captureInfo.sampleRate;
     info->channels = captureInfo.channels;
@@ -503,7 +510,7 @@ void CaptureSession::abandon() noexcept
     if (mFile != nullptr)
         fclose(mFile);
     mMirror.finish(true);
-    mWavIdentity.remove();
+    mWavPin.remove();
     reset();
 }
 
@@ -673,7 +680,7 @@ void CaptureSession::reset()
     mDeviceInitialized = false;
     mRecording = false;
     mFile = nullptr;
-    mWavIdentity.clear();
+    mWavPin.release();
     mSampleRate = 0;
     mChannels = 0;
     mWavBitsPerSample = 32;

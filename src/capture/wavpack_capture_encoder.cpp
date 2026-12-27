@@ -205,7 +205,7 @@ bool finishWavPackCaptureMirror(void *opaque)
         return false;
     bool succeeded = !encoder->failed;
     succeeded = WavpackFlushSamples(encoder->context) && succeeded;
-    succeeded = encoder->file.close() && succeeded;
+    succeeded = succeeded && encoder->file.commit();
     if (!succeeded)
         encoder->file.discard();
     return succeeded;

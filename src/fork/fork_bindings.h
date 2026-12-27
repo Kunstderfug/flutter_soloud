@@ -62,7 +62,9 @@ extern "C"
   // The encoders only ever create their output. A path where a file already
   // exists, the input itself included and however the path is spelled or
   // linked, is refused with studioCodecInvalidArgument and that file is left
-  // as it was. A failed call deletes the file it created and no other.
+  // as it was, also when it appears while encoding. The audio is written to a
+  // temporary file in the same folder (".studio-*.part"), and only a finished
+  // one gets the output's name. A failed call deletes the temporary file.
 
   /// Writes a mono or stereo 24-bit PCM or 32-bit float WAV as FLAC.
   /// [bitsPerSample] must be 24. 24-bit samples are copied exactly; float

@@ -142,7 +142,8 @@ struct OpusFileEncoder::State
 
 StudioCodecResult OpusFileEncoder::open(const std::string &path,
                                         unsigned int channels,
-                                        unsigned int bitrate)
+                                        unsigned int bitrate,
+                                        StudioFileCreation creation)
 {
     if (mState != nullptr)
         return studioCodecInvalidArgument;
@@ -175,7 +176,7 @@ StudioCodecResult OpusFileEncoder::open(const std::string &path,
         return studioCodecResourceLimit;
     state->streamReady = true;
 
-    StudioCodecResult result = state->file.open(path);
+    StudioCodecResult result = state->file.open(path, creation);
     if (result != studioCodecOk)
         return result;
     result = state->writeHeaders();
@@ -249,7 +250,7 @@ StudioCodecResult OpusFileEncoder::finish()
         if (last)
             break;
     } while (result == studioCodecOk);
-    if (!state.file.close())
+    if (result == studioCodecOk && !state.file.commit())
         result = state.file.error();
     if (result != studioCodecOk)
         state.file.discard();
@@ -264,7 +265,7 @@ struct OpusFileEncoder::State
 };
 
 StudioCodecResult OpusFileEncoder::open(const std::string &, unsigned int,
-                                        unsigned int)
+                                        unsigned int, StudioFileCreation)
 {
     return studioCodecUnsupported;
 }

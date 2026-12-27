@@ -21,10 +21,10 @@ public:
     // The bitrates Opus documents for one or two channels.
     static bool supportsBitrate(unsigned int bitrate);
 
-    // The file must not exist yet. A failed open leaves no file behind, and
-    // one that was there untouched.
+    // A failed open leaves no file behind, and one that was there untouched.
     StudioCodecResult open(const std::string &path, unsigned int channels,
-                           unsigned int bitrate);
+                           unsigned int bitrate,
+                           StudioFileCreation creation = studioFileNew);
     // Signed 24-bit samples, encoded as sample / 2^23.
     StudioCodecResult encode(const int32_t *samples, uint32_t frameCount);
     // Writes every finished packet out as a page and flushes the file. Frames

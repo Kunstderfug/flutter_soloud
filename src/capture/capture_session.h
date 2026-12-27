@@ -72,8 +72,8 @@ private:
     bool mDeviceInitialized = false;
     bool mRecording = false;
     FILE *mFile = nullptr;
-    // Which file the take is, to never delete another one in its place.
-    StudioFileIdentity mWavIdentity;
+    // Holds the take's file, to never delete another one in its place.
+    StudioFilePin mWavPin;
     unsigned int mSampleRate = 0;
     unsigned int mChannels = 0;
     unsigned int mWavBitsPerSample = 32;

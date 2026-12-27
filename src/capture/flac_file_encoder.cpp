@@ -124,7 +124,7 @@ StudioCodecResult FlacFileEncoder::finish()
     StudioCodecResult result = studioCodecOk;
     if (!FLAC__stream_encoder_finish(mState->encoder))
         result = mState->failure();
-    if (!mState->file.close())
+    if (result == studioCodecOk && !mState->file.commit())
         result = mState->file.error();
     if (result != studioCodecOk)
         mState->file.discard();

@@ -9,17 +9,24 @@
 
 #include <fcntl.h>
 #include <io.h>
-#include <share.h>
-#include <sys/stat.h>
+#include <process.h>
 #else
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#if defined(__ANDROID__)
+#include <android/api-level.h>
+#endif
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 #endif
 
 #include "studio_file.h"
 
+#include <atomic>
 #include <cerrno>
+#include <cstring>
 
 #if defined(FLUTTER_SOLOUD_CAPTURE_TESTING)
 int (*studioFileFaultForTesting)(StudioFileOperation) = nullptr;
@@ -33,6 +40,36 @@ int (*studioFileFaultForTesting)(StudioFileOperation) = nullptr;
 #else
 #define STUDIO_FILE_FAULT(operation)
 #endif
+
+namespace
+{
+#if defined(FLUTTER_SOLOUD_CAPTURE_TESTING)
+    int injectedFault(StudioFileOperation operation)
+    {
+        return studioFileFaultForTesting != nullptr
+                   ? studioFileFaultForTesting(operation)
+                   : 0;
+    }
+#define STUDIO_FILE_INJECTED(operation) injectedFault(operation)
+#else
+#define STUDIO_FILE_INJECTED(operation) 0
+#endif
+
+    // A name no other file has, unless a crash left one behind: the caller
+    // then asks again.
+    std::string temporaryName()
+    {
+        static std::atomic<unsigned int> counter{0};
+#ifdef _WIN32
+        const int process = _getpid();
+#else
+        const long process = static_cast<long>(getpid());
+#endif
+        return ".studio-" + std::to_string(process) + "-" +
+               std::to_string(counter.fetch_add(1)) + ".part";
+    }
+    constexpr int temporaryNameTries = 100;
+}
 
 #ifdef _WIN32
 namespace
@@ -95,135 +132,432 @@ FILE *openStudioFile(const std::string &path, const char *mode)
 #endif
 }
 
-bool StudioFileIdentity::setPath(const std::string &path)
-{
-    mKnown = false;
 #ifdef _WIN32
-    mPath = wideFromUtf8(path);
-#else
-    mPath = path;
-#endif
-    return !mPath.empty();
-}
-
-bool StudioFileIdentity::remember(int descriptor) noexcept
+namespace
 {
-#ifdef _WIN32
-    const HANDLE handle = reinterpret_cast<HANDLE>(_get_osfhandle(descriptor));
-    BY_HANDLE_FILE_INFORMATION information;
-    mKnown = handle != INVALID_HANDLE_VALUE &&
-             GetFileInformationByHandle(handle, &information) != 0;
-    if (mKnown)
+    int errnoFromWindows(DWORD error)
     {
-        mVolume = information.dwVolumeSerialNumber;
-        mIndex = fileIndex(information);
+        switch (error)
+        {
+        case ERROR_FILE_EXISTS:
+        case ERROR_ALREADY_EXISTS:
+            return EEXIST;
+        case ERROR_FILE_NOT_FOUND:
+        case ERROR_PATH_NOT_FOUND:
+        case ERROR_INVALID_NAME:
+            return ENOENT;
+        case ERROR_ACCESS_DENIED:
+        case ERROR_SHARING_VIOLATION:
+        case ERROR_LOCK_VIOLATION:
+        case ERROR_WRITE_PROTECT:
+            return EACCES;
+        case ERROR_DISK_FULL:
+        case ERROR_HANDLE_DISK_FULL:
+            return ENOSPC;
+        case ERROR_NOT_ENOUGH_MEMORY:
+        case ERROR_OUTOFMEMORY:
+            return ENOMEM;
+        case ERROR_TOO_MANY_OPEN_FILES:
+            return EMFILE;
+        default:
+            return EIO;
+        }
     }
-#else
-    struct stat status;
-    mKnown = fstat(descriptor, &status) == 0;
-    if (mKnown)
-    {
-        mVolume = static_cast<uint64_t>(status.st_dev);
-        mIndex = static_cast<uint64_t>(status.st_ino);
-    }
-#endif
-    return mKnown;
-}
 
-bool StudioFileIdentity::remove() noexcept
-{
-    if (!mKnown)
-        return false;
-    mKnown = false;
-#ifdef _WIN32
-    // Checked and deleted through one handle, so the file that is deleted is
-    // the file that was checked. A link is opened itself, not what it leads to.
-    const HANDLE handle = CreateFileW(
-        mPath.c_str(), DELETE | FILE_READ_ATTRIBUTES,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-        OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-    if (handle == INVALID_HANDLE_VALUE)
-        return false;
-    BY_HANDLE_FILE_INFORMATION information;
-    FILE_DISPOSITION_INFO disposition;
-    disposition.DeleteFile = TRUE;
-    const bool removed =
-        GetFileInformationByHandle(handle, &information) != 0 &&
-        information.dwVolumeSerialNumber == mVolume &&
-        fileIndex(information) == mIndex &&
-        SetFileInformationByHandle(handle, FileDispositionInfo, &disposition,
-                                   sizeof(disposition)) != 0;
-    CloseHandle(handle);
-    return removed;
-#else
-    struct stat status;
-    return lstat(mPath.c_str(), &status) == 0 &&
-           static_cast<uint64_t>(status.st_dev) == mVolume &&
-           static_cast<uint64_t>(status.st_ino) == mIndex &&
-           unlink(mPath.c_str()) == 0;
-#endif
+    // The argument that renames an open file to [path], failing if anything
+    // is there. Empty when the path cannot be used.
+    std::vector<unsigned char> renameArgument(const std::wstring &path)
+    {
+        const DWORD size =
+            GetFullPathNameW(path.c_str(), 0, nullptr, nullptr);
+        if (size == 0)
+            return {};
+        std::wstring full(size, L'\0');
+        const DWORD length =
+            GetFullPathNameW(path.c_str(), size, &full[0], nullptr);
+        if (length == 0 || length >= size)
+            return {};
+        const size_t bytes = static_cast<size_t>(length) * sizeof(wchar_t);
+        // The structure ends in one character already, for the final zero.
+        std::vector<unsigned char> argument(sizeof(FILE_RENAME_INFO) + bytes);
+        auto *info = reinterpret_cast<FILE_RENAME_INFO *>(argument.data());
+        info->ReplaceIfExists = FALSE;
+        info->RootDirectory = nullptr;
+        info->FileNameLength = static_cast<DWORD>(bytes);
+        memcpy(info->FileName, full.c_str(), bytes);
+        return argument;
+    }
+
+    // A FILE of its own on the open file, or nullptr with errno set.
+    FILE *streamOn(HANDLE file)
+    {
+        HANDLE copy = nullptr;
+        if (!DuplicateHandle(GetCurrentProcess(), file, GetCurrentProcess(),
+                             &copy, 0, FALSE, DUPLICATE_SAME_ACCESS))
+        {
+            errno = errnoFromWindows(GetLastError());
+            return nullptr;
+        }
+        const int descriptor = _open_osfhandle(
+            reinterpret_cast<intptr_t>(copy), _O_BINARY | _O_NOINHERIT);
+        if (descriptor < 0)
+        {
+            CloseHandle(copy);
+            errno = EMFILE;
+            return nullptr;
+        }
+        FILE *stream = _fdopen(descriptor, "w+b");
+        if (stream == nullptr)
+        {
+            const int error = errno;
+            _close(descriptor);
+            errno = error;
+        }
+        return stream;
+    }
 }
 
 FILE *createStudioFile(const std::string &path, StudioFileCreation creation,
-                       StudioFileIdentity *identity)
+                       StudioFilePin *pin)
 {
-    const bool usablePath = identity->setPath(path);
-#if defined(FLUTTER_SOLOUD_CAPTURE_TESTING)
-    if (studioFileFaultForTesting != nullptr)
+    pin->release();
+    const int injected = STUDIO_FILE_INJECTED(studioFileOpen);
+    if (injected != 0)
     {
-        const int injected = studioFileFaultForTesting(studioFileOpen);
-        if (injected != 0)
-        {
-            errno = injected;
-            return nullptr;
-        }
+        errno = injected;
+        return nullptr;
     }
-#endif
-    if (!usablePath)
+    std::wstring name = wideFromUtf8(path);
+    if (name.empty())
     {
         errno = path.empty() ? ENOENT : EINVAL;
         return nullptr;
     }
-    const bool replace = creation == studioFileReplace;
-#ifdef _WIN32
-    int descriptor = -1;
-    const int openError = _wsopen_s(
-        &descriptor, identity->mPath.c_str(),
-        _O_RDWR | _O_CREAT | (replace ? _O_TRUNC : _O_EXCL) | _O_BINARY |
-            _O_NOINHERIT,
-        _SH_DENYNO, _S_IREAD | _S_IWRITE);
-    if (openError != 0)
+    const bool published = creation == studioFilePublished;
+    std::wstring folder;
+    if (published)
     {
-        errno = openError;
+        if (studioFileExists(path))
+        {
+            errno = EEXIST;
+            return nullptr;
+        }
+        pin->mRename = renameArgument(name);
+        if (pin->mRename.empty())
+        {
+            errno = EINVAL;
+            return nullptr;
+        }
+        const size_t end = name.find_last_of(L"/\\:");
+        folder = name.substr(0, end == std::wstring::npos ? 0 : end + 1);
+    }
+    HANDLE file = INVALID_HANDLE_VALUE;
+    DWORD error = 0;
+    for (int i = 0; i < (published ? temporaryNameTries : 1); ++i)
+    {
+        if (published)
+            name = folder + wideFromUtf8(temporaryName());
+        // DELETE from the start, so that nothing has to be opened again to
+        // delete or rename this file.
+        file = CreateFileW(
+            name.c_str(), GENERIC_READ | GENERIC_WRITE | DELETE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+            creation == studioFileReplace ? CREATE_ALWAYS : CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL, nullptr);
+        error = file == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+        if (errnoFromWindows(error) != EEXIST)
+            break;
+    }
+    if (file == INVALID_HANDLE_VALUE)
+    {
+        pin->release();
+        errno = errnoFromWindows(error);
         return nullptr;
     }
+    pin->mFile = file;
+    FILE *stream = streamOn(file);
+    if (stream == nullptr)
+    {
+        const int failure = errno;
+        pin->remove();
+        errno = failure;
+    }
+    return stream;
+}
+
+bool StudioFilePin::remove() noexcept
+{
+    FILE_DISPOSITION_INFO disposition;
+    disposition.DeleteFile = TRUE;
+    const bool removed =
+        mFile != nullptr &&
+        SetFileInformationByHandle(mFile, FileDispositionInfo, &disposition,
+                                   sizeof(disposition)) != 0;
+    release();
+    return removed;
+}
+
+int StudioFilePin::publish() noexcept
+{
+    if (mFile != nullptr && !mRename.empty())
+    {
+        const int injected = STUDIO_FILE_INJECTED(studioFilePublish);
+        if (injected != 0)
+            return injected;
+        if (!SetFileInformationByHandle(mFile, FileRenameInfo, mRename.data(),
+                                        static_cast<DWORD>(mRename.size())))
+            return errnoFromWindows(GetLastError());
+    }
+    release();
+    return 0;
+}
+
+void StudioFilePin::release() noexcept
+{
+    if (mFile != nullptr)
+        CloseHandle(mFile);
+    mFile = nullptr;
+    mRename.clear();
+}
 #else
-    const int descriptor =
-        ::open(path.c_str(),
-               O_RDWR | O_CREAT | (replace ? O_TRUNC : O_EXCL) | O_CLOEXEC,
-               0666);
-    if (descriptor < 0)
-        return nullptr;
-#endif
-    identity->remember(descriptor);
-#ifdef _WIN32
-    FILE *file = _fdopen(descriptor, "w+b");
-#else
-    FILE *file = fdopen(descriptor, "w+b");
-#endif
-    if (file == nullptr)
+namespace
+{
+    bool isSameFile(const struct stat &a, const struct stat &b)
+    {
+        return a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+    }
+
+    // Closes the descriptor without losing the errno of what went wrong.
+    void closeQuietly(int *descriptor) noexcept
     {
         const int error = errno;
-#ifdef _WIN32
-        _close(descriptor);
-#else
-        ::close(descriptor);
-#endif
-        identity->remove();
+        if (*descriptor >= 0)
+            ::close(*descriptor);
+        *descriptor = -1;
         errno = error;
     }
-    return file;
+
+    // A FILE of its own on the open file, or nullptr with errno set.
+    FILE *streamOn(int file)
+    {
+#ifdef __EMSCRIPTEN__
+        int descriptor = dup(file);
+#else
+        int descriptor = fcntl(file, F_DUPFD_CLOEXEC, 0);
+#endif
+        if (descriptor < 0)
+            return nullptr;
+        FILE *stream = fdopen(descriptor, "w+b");
+        if (stream == nullptr)
+            closeQuietly(&descriptor);
+        return stream;
+    }
+
+    // Renames within the folder in one step, or fails with EEXIST when anything
+    // has the new name. Not link() and unlink(): Android does not let apps make
+    // hard links.
+    int renameToNewName(int folder, const char *from, const char *to) noexcept
+    {
+#if defined(__APPLE__)
+        return renameatx_np(folder, from, folder, to, RENAME_EXCL) == 0
+                   ? 0
+                   : errno;
+#elif defined(__linux__) && defined(__NR_renameat2)
+#if defined(__ANDROID__)
+        // Before Android 11 the system may end an app that makes this call.
+        if (android_get_device_api_level() < 30)
+            return ENOSYS;
+#endif
+        constexpr unsigned int noReplace = 1; // RENAME_NOREPLACE
+        return syscall(__NR_renameat2, folder, from, folder, to, noReplace) ==
+                       0
+                   ? 0
+                   : errno;
+#else
+        (void)folder;
+        (void)from;
+        (void)to;
+        return ENOSYS;
+#endif
+    }
+
+    // Whether the disk or the system has no such rename, as with exFAT cards.
+    bool cannotRenameToNewName(int error)
+    {
+        return error == ENOSYS || error == EINVAL || error == ENOTSUP ||
+               error == EOPNOTSUPP || error == EPERM;
+    }
 }
+
+FILE *createStudioFile(const std::string &path, StudioFileCreation creation,
+                       StudioFilePin *pin)
+{
+    pin->release();
+    const int injected = STUDIO_FILE_INJECTED(studioFileOpen);
+    if (injected != 0)
+    {
+        errno = injected;
+        return nullptr;
+    }
+    if (path.empty())
+    {
+        errno = ENOENT;
+        return nullptr;
+    }
+    const size_t slash = path.rfind('/');
+    const std::string folder = slash == std::string::npos ? "."
+                               : slash == 0               ? "/"
+                                            : path.substr(0, slash);
+    pin->mName = slash == std::string::npos ? path : path.substr(slash + 1);
+    if (pin->mName.empty())
+    {
+        errno = EISDIR;
+        return nullptr;
+    }
+    pin->mFolder = ::open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (pin->mFolder < 0)
+    {
+        // The first exports could always write to a file whose folder the app
+        // may not open, such as one the user picked in a save panel.
+        if (creation != studioFileReplace)
+            return nullptr;
+        pin->mFolder = AT_FDCWD;
+        pin->mName = path;
+    }
+    const bool published = creation == studioFilePublished;
+    if (published)
+    {
+        struct stat there;
+        const bool taken = fstatat(pin->mFolder, pin->mName.c_str(), &there,
+                                   AT_SYMLINK_NOFOLLOW) == 0;
+        if (taken || errno != ENOENT)
+        {
+            const int error = taken ? EEXIST : errno;
+            pin->release();
+            errno = error;
+            return nullptr;
+        }
+        pin->mFinalName.swap(pin->mName);
+    }
+    for (int i = 0; i < (published ? temporaryNameTries : 1); ++i)
+    {
+        if (published)
+            pin->mName = temporaryName();
+        pin->mFile = openat(
+            pin->mFolder, pin->mName.c_str(),
+            O_RDWR | O_CREAT |
+                (creation == studioFileReplace ? O_TRUNC : O_EXCL) | O_CLOEXEC,
+            0666);
+        if (pin->mFile >= 0 || errno != EEXIST)
+            break;
+    }
+    FILE *stream = pin->mFile >= 0 ? streamOn(pin->mFile) : nullptr;
+    if (stream == nullptr)
+    {
+        const int error = errno;
+        pin->remove();
+        errno = error;
+    }
+    return stream;
+}
+
+bool StudioFilePin::holdsFileNamed(const std::string &name) const noexcept
+{
+    struct stat held;
+    struct stat there;
+    return mFile >= 0 && fstat(mFile, &held) == 0 &&
+           fstatat(mFolder, name.c_str(), &there, AT_SYMLINK_NOFOLLOW) == 0 &&
+           isSameFile(held, there);
+}
+
+bool StudioFilePin::remove() noexcept
+{
+    const bool removed =
+        holdsFileNamed(mName) && unlinkat(mFolder, mName.c_str(), 0) == 0;
+    release();
+    return removed;
+}
+
+int StudioFilePin::publish() noexcept
+{
+    if (mFile >= 0 && !mFinalName.empty())
+    {
+        int error = STUDIO_FILE_INJECTED(studioFilePublish);
+        if (error == 0)
+            error = holdsFileNamed(mName)
+                        ? renameToNewName(mFolder, mName.c_str(),
+                                          mFinalName.c_str())
+                        : EIO;
+        if (cannotRenameToNewName(error))
+            error = publishCopy();
+        if (error != 0)
+            return error;
+    }
+    release();
+    return 0;
+}
+
+// For disks that cannot rename without replacing: creates the real file, which
+// fails if anything is there, and copies the finished one into it. The one case
+// in which a failure has a file at the real path to delete, this one's own.
+int StudioFilePin::publishCopy() noexcept
+{
+    StudioFilePin copy;
+    copy.mName.swap(mFinalName);
+    copy.mFolder = mFolder;
+    copy.mFile = openat(mFolder, copy.mName.c_str(),
+                        O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+    int error = copy.mFile < 0 ? errno : 0;
+    char block[16384];
+    off_t offset = 0;
+    while (error == 0)
+    {
+        error = STUDIO_FILE_INJECTED(studioFileCopy);
+        if (error != 0)
+            break;
+        const ssize_t count = pread(mFile, block, sizeof(block), offset);
+        if (count == 0)
+            break;
+        if (count < 0)
+        {
+            error = errno == EINTR ? 0 : errno;
+            continue;
+        }
+        // A short write only moves the offset less far.
+        const ssize_t written =
+            pwrite(copy.mFile, block, static_cast<size_t>(count), offset);
+        if (written > 0)
+            offset += written;
+        else if (written == 0)
+            error = EIO;
+        else if (errno != EINTR)
+            error = errno;
+    }
+    // Some disks only tell when the file is closed that it did not fit. The
+    // copy stays held meanwhile, to be deleted then.
+    if (error == 0)
+    {
+        const int closing = dup(copy.mFile);
+        if (closing < 0 || ::close(closing) != 0)
+            error = errno;
+    }
+    if (error != 0 && copy.mFile >= 0 && copy.holdsFileNamed(copy.mName))
+        unlinkat(mFolder, copy.mName.c_str(), 0);
+    copy.mFolder = -1; // This pin's own.
+    mFinalName.swap(copy.mName);
+    if (error == 0)
+        remove();
+    return error;
+}
+
+void StudioFilePin::release() noexcept
+{
+    closeQuietly(&mFile);
+    closeQuietly(&mFolder);
+    mName.clear();
+    mFinalName.clear();
+}
+#endif
 
 bool studioFileExists(const std::string &path)
 {
@@ -288,17 +622,16 @@ StudioCodecResult studioFileErrorFromErrno(int error)
 
 StudioOutputFile::~StudioOutputFile()
 {
-    if (mFile != nullptr)
-        discard();
+    discard();
 }
 
 void StudioOutputFile::discard() noexcept
 {
-    // Closed first: Windows does not delete open files.
+    // Closed first: Windows deletes a file with its last handle.
     if (mFile != nullptr)
         fclose(mFile);
     mFile = nullptr;
-    mIdentity.remove();
+    mPin.remove();
 }
 
 bool StudioOutputFile::fail(int error)
@@ -311,10 +644,10 @@ bool StudioOutputFile::fail(int error)
 StudioCodecResult StudioOutputFile::open(const std::string &path,
                                          StudioFileCreation creation)
 {
-    close();
+    discard();
     mError = studioCodecOk;
     errno = 0;
-    mFile = createStudioFile(path, creation, &mIdentity);
+    mFile = createStudioFile(path, creation, &mPin);
     if (mFile == nullptr)
         fail(errno);
     return mError;
@@ -373,4 +706,12 @@ bool StudioOutputFile::close()
     if (!closed)
         fail(error);
     return mError == studioCodecOk;
+}
+
+bool StudioOutputFile::commit()
+{
+    if (!close())
+        return false;
+    const int error = mPin.publish();
+    return error == 0 || fail(error);
 }

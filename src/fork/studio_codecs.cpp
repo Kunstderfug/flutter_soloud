@@ -62,9 +62,9 @@ namespace
     return path != nullptr && path[0] != 0;
   }
 
-  // Runs [encoder], already open on the output file, over the whole WAV. The
-  // output is complete or gone: an encoder that does not finish deletes the
-  // file it created, and only that one.
+  // Runs [encoder], already open, over the whole WAV. It writes under a
+  // temporary name and only a finished file gets the output's own, so a failure
+  // never has anything to delete there.
   template <typename Encoder>
   StudioCodecResult encodeAll(CaptureWavReader &reader, Encoder &encoder)
   {
@@ -115,7 +115,7 @@ extern "C"
         return result;
       FlacFileEncoder encoder;
       result = encoder.open(flacPath, reader.sampleRate(), reader.channels(),
-                            bitsPerSample);
+                            bitsPerSample, studioFilePublished);
       if (result != studioCodecOk)
         return result;
       return encodeAll(reader, encoder);
@@ -144,7 +144,8 @@ extern "C"
       if (reader.sampleRate() != studioOpusSampleRate)
         return studioCodecUnsupported;
       OpusFileEncoder encoder;
-      result = encoder.open(opusPath, reader.channels(), bitrate);
+      result = encoder.open(opusPath, reader.channels(), bitrate,
+                            studioFilePublished);
       if (result != studioCodecOk)
         return result;
       return encodeAll(reader, encoder);

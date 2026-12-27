@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <dirent.h>
 #include <functional>
 #include <iostream>
 #include <limits>
@@ -679,11 +680,11 @@ namespace
         // leaves no file.
         studioFileFaultForTesting = injectFault;
         for (const StudioFileOperation operation :
-             {studioFileWrite, studioFileClose})
+             {studioFileWrite, studioFileClose, studioFilePublish})
         {
             for (const int after : {0, 2})
             {
-                if (operation == studioFileClose && after > 0)
+                if (operation != studioFileWrite && after > 0)
                     continue;
                 for (const int error : {ENOSPC, EIO})
                 {
@@ -774,8 +775,8 @@ namespace
         if (result != noError)
             return result;
         FILE *file = nullptr;
-        StudioFileIdentity identity;
-        result = createCaptureWav(wav, mirror, format, &file, &identity);
+        StudioFilePin pin;
+        result = createCaptureWav(wav, mirror, format, &file, &pin);
         if (result != noError)
         {
             CHECK(file == nullptr);
@@ -1004,15 +1005,6 @@ namespace
         CHECK(exists(gSwapPath + ".moved"));
     }
 
-    int swapThenFail(StudioFileOperation operation)
-    {
-        if (operation != gFaultOperation || gFaultAfter-- > 0)
-            return 0;
-        if (gFaultAfter == -1)
-            swapFile();
-        return EIO;
-    }
-
     // Cleaning up deletes the file that was created, never one that took its
     // place at the same path.
     void testCleanupSparesReplacements()
@@ -1050,28 +1042,276 @@ namespace
                     checkSwapSurvived();
                 }
             }
-            writeWav(path("swap-in.wav"), samples, 1, 24);
-            for (const StudioFileOperation operation :
-                 {studioFileWrite, studioFileClose})
-            {
-                for (const bool opus : {false, true})
-                {
-                    freshPath("swapped.out");
-                    gFaultOperation = operation;
-                    gFaultAfter = operation == studioFileWrite ? 2 : 0;
-                    studioFileFaultForTesting = swapThenFail;
-                    const std::string in = path("swap-in.wav");
-                    CHECK((opus ? studioEncodeWavToOpus(
-                                      in.c_str(), gSwapPath.c_str(), 128000)
-                                : studioEncodeWavToFlac(
-                                      in.c_str(), gSwapPath.c_str(), 24)) ==
-                          studioCodecIoError);
-                    studioFileFaultForTesting = nullptr;
-                    checkSwapSurvived();
-                }
-            }
         }
         freshPath("swapped.out");
+    }
+
+    // What the encoders have in the folder under a temporary name.
+    std::vector<std::string> temporaryFiles(const std::string &folder)
+    {
+        std::vector<std::string> names;
+        DIR *entries = opendir(folder.c_str());
+        CHECK(entries != nullptr);
+        while (const dirent *entry = readdir(entries))
+        {
+            const std::string name = entry->d_name;
+            if (name.compare(0, 8, ".studio-") == 0)
+                names.push_back(folder + "/" + name);
+        }
+        closedir(entries);
+        return names;
+    }
+
+    std::function<int(StudioFileOperation)> gHook;
+    int callHook(StudioFileOperation operation) { return gHook(operation); }
+
+    // An encode by either codec, with [hook] called before every file
+    // operation.
+    StudioCodecResult encodeWith(bool opus, const std::string &out,
+                                 std::function<int(StudioFileOperation)> hook)
+    {
+        const std::string in = path("publish-in.wav");
+        gHook = std::move(hook);
+        studioFileFaultForTesting = callHook;
+        const StudioCodecResult result =
+            opus ? studioEncodeWavToOpus(in.c_str(), out.c_str(), 128000)
+                 : studioEncodeWavToFlac(in.c_str(), out.c_str(), 24);
+        studioFileFaultForTesting = nullptr;
+        return result;
+    }
+
+    // The encoders write beside the output, which only gets a finished file
+    // and never loses one somebody else has put there.
+    void testEncodersPublishOnlyFinishedFiles()
+    {
+        writeWav(path("publish-in.wav"), makeSignal(48000, 2), 2, 24);
+        gSwapPath = path("published.out");
+        const std::string &out = gSwapPath;
+        for (const bool opus : {false, true})
+        {
+            // Nothing is at the output until the end.
+            freshPath("published.out");
+            size_t size = 0;
+            int published = 0;
+            CHECK(encodeWith(opus, out, [&](StudioFileOperation operation) {
+                      CHECK(!studioFileExists(out));
+                      if (operation == studioFileOpen)
+                          return 0;
+                      const auto files = temporaryFiles(gDir);
+                      CHECK(files.size() == 1);
+                      if (operation == studioFilePublish)
+                      {
+                          ++published;
+                          size = readFile(files[0]).size();
+                      }
+                      return 0;
+                  }) == studioCodecOk);
+            CHECK(published == 1);
+            CHECK(size > 0 && readFile(out).size() == size);
+            CHECK(temporaryFiles(gDir).empty());
+
+            // Something appears there while encoding, or right before the
+            // finished file moves there, also on a disk that needs the copy.
+            for (const StudioFileOperation when :
+                 {studioFileWrite, studioFilePublish})
+            {
+                for (const int moving : {0, ENOTSUP})
+                {
+                    for (const bool link : {false, true})
+                    {
+                        freshPath("published.out");
+                        const std::string target = path("link-target.out");
+                        writeFile(target, gUnrelated);
+                        bool placed = false;
+                        CHECK(encodeWith(
+                                  opus, out,
+                                  [&](StudioFileOperation operation) {
+                                      if (operation == when && !placed)
+                                      {
+                                          placed = true;
+                                          if (link)
+                                              CHECK(symlink(target.c_str(),
+                                                            out.c_str()) == 0);
+                                          else
+                                              writeFile(out, gUnrelated);
+                                      }
+                                      return operation == studioFilePublish
+                                                 ? moving
+                                                 : 0;
+                                  }) == studioCodecInvalidArgument);
+                        CHECK(placed);
+                        CHECK(readFile(out) == gUnrelated);
+                        CHECK(readFile(target) == gUnrelated);
+                        struct stat info{};
+                        CHECK(lstat(out.c_str(), &info) == 0);
+                        CHECK(static_cast<bool>(S_ISLNK(info.st_mode)) ==
+                              link);
+                        CHECK(temporaryFiles(gDir).empty());
+                    }
+                }
+            }
+
+            // A disk that cannot move without replacing gets a copy.
+            freshPath("published.out");
+            std::vector<uint8_t> finished;
+            int blocks = 0;
+            CHECK(encodeWith(opus, out, [&](StudioFileOperation operation) {
+                      blocks += operation == studioFileCopy;
+                      if (operation != studioFilePublish)
+                          return 0;
+                      finished = readFile(temporaryFiles(gDir).at(0));
+                      return ENOTSUP;
+                  }) == studioCodecOk);
+            CHECK(blocks > 1);
+            CHECK(readFile(out) == finished);
+            CHECK(temporaryFiles(gDir).empty());
+
+            // One that fails half way takes its own file away, but not one that
+            // has replaced it.
+            for (const bool replaced : {false, true})
+            {
+                freshPath("published.out");
+                int block = 0;
+                gSwapWithLink = false;
+                CHECK(encodeWith(opus, out,
+                                 [&](StudioFileOperation operation) {
+                                     if (operation == studioFilePublish)
+                                         return ENOTSUP;
+                                     if (operation != studioFileCopy ||
+                                         ++block < 2)
+                                         return 0;
+                                     if (replaced)
+                                         swapFile();
+                                     return ENOSPC;
+                                 }) == studioCodecDiskFull);
+                CHECK(block == 2);
+                if (replaced)
+                    checkSwapSurvived();
+                else
+                    CHECK(!studioFileExists(out));
+                CHECK(temporaryFiles(gDir).empty());
+            }
+
+            // The move itself fails.
+            freshPath("published.out");
+            CHECK(encodeWith(opus, out, [&](StudioFileOperation operation) {
+                      return operation == studioFilePublish ? EIO : 0;
+                  }) == studioCodecIoError);
+            CHECK(!studioFileExists(out));
+            CHECK(temporaryFiles(gDir).empty());
+
+            // Another file under the temporary name is neither published nor
+            // deleted.
+            std::string temporary;
+            CHECK(encodeWith(opus, out, [&](StudioFileOperation operation) {
+                      if (operation == studioFileClose)
+                      {
+                          temporary = temporaryFiles(gDir).at(0);
+                          CHECK(rename(temporary.c_str(),
+                                       path("temporary.moved").c_str()) == 0);
+                          writeFile(temporary, gUnrelated);
+                      }
+                      return 0;
+                  }) == studioCodecIoError);
+            CHECK(!studioFileExists(out));
+            CHECK(readFile(temporary) == gUnrelated);
+            CHECK(remove(temporary.c_str()) == 0);
+
+            // The folder is renamed while encoding and another one takes its
+            // name: everything stays with the first.
+            for (const bool fails : {false, true})
+            {
+                const std::string folder = path("folder");
+                const std::string moved = path("folder.moved");
+                CHECK(mkdir(folder.c_str(), 0755) == 0);
+                bool renamed = false;
+                CHECK(encodeWith(opus, folder + "/a.out",
+                                 [&](StudioFileOperation operation) {
+                                     if (operation == studioFileWrite &&
+                                         !renamed)
+                                     {
+                                         renamed = true;
+                                         CHECK(rename(folder.c_str(),
+                                                      moved.c_str()) == 0);
+                                         CHECK(mkdir(folder.c_str(), 0755) ==
+                                               0);
+                                     }
+                                     return fails && operation ==
+                                                         studioFilePublish
+                                                ? EIO
+                                                : 0;
+                                 }) ==
+                      (fails ? studioCodecIoError : studioCodecOk));
+                CHECK(renamed);
+                CHECK(studioFileExists(moved + "/a.out") == !fails);
+                remove((moved + "/a.out").c_str());
+                // Both are empty, or this fails.
+                CHECK(rmdir(moved.c_str()) == 0);
+                CHECK(rmdir(folder.c_str()) == 0);
+            }
+        }
+        freshPath("published.out");
+    }
+
+    // What a take relies on: deleting by name, but only the file it made.
+    void testPinDeletesOnlyItsFile()
+    {
+        const std::string folder = path("pinned");
+        const std::string moved = path("pinned.moved");
+        CHECK(mkdir(folder.c_str(), 0755) == 0);
+        gSwapPath = folder + "/take.wav";
+        const auto create = [](StudioFilePin *pin) {
+            FILE *file = createStudioFile(gSwapPath, studioFileNew, pin);
+            CHECK(file != nullptr);
+            CHECK(fputs("take", file) >= 0);
+            CHECK(fclose(file) == 0);
+        };
+        StudioFilePin pin;
+        create(&pin);
+        CHECK(pin.remove());
+        CHECK(!studioFileExists(gSwapPath));
+        CHECK(!pin.remove());
+        // Kept when let go of.
+        create(&pin);
+        pin.release();
+        CHECK(!pin.remove());
+        CHECK(studioFileExists(gSwapPath));
+        CHECK(remove(gSwapPath.c_str()) == 0);
+
+        for (const bool link : {false, true})
+        {
+            gSwapWithLink = link;
+            create(&pin);
+            swapFile();
+            CHECK(!pin.remove());
+            checkSwapSurvived();
+            CHECK(remove(gSwapPath.c_str()) == 0);
+        }
+        CHECK(remove((gSwapPath + ".moved").c_str()) == 0);
+
+        // Deleted and made anew: a disk that gives out the freed file number
+        // again cannot do so while the first file is held.
+        for (int i = 0; i < 50; ++i)
+        {
+            create(&pin);
+            CHECK(remove(gSwapPath.c_str()) == 0);
+            writeFile(gSwapPath, gUnrelated);
+            CHECK(!pin.remove());
+            CHECK(readFile(gSwapPath) == gUnrelated);
+            CHECK(remove(gSwapPath.c_str()) == 0);
+        }
+
+        // The folder is renamed, and another has its name and a file like it.
+        create(&pin);
+        CHECK(rename(folder.c_str(), moved.c_str()) == 0);
+        CHECK(mkdir(folder.c_str(), 0755) == 0);
+        writeFile(gSwapPath, gUnrelated);
+        CHECK(pin.remove());
+        CHECK(!studioFileExists(moved + "/take.wav"));
+        CHECK(readFile(gSwapPath) == gUnrelated);
+        CHECK(remove(gSwapPath.c_str()) == 0);
+        CHECK(rmdir(moved.c_str()) == 0);
+        CHECK(rmdir(folder.c_str()) == 0);
     }
 
     struct Page
@@ -1426,6 +1666,9 @@ int main(int argc, char **argv)
     run("a mirror owns only what it opened", testMirrorOwnsOnlyWhatItOpened);
     run("mirror status", testMirrorStatus);
     run("cleanup spares replacements", testCleanupSparesReplacements);
+    run("encoders publish only finished files",
+        testEncodersPublishOnlyFinishedFiles);
+    run("a pin deletes only its file", testPinDeletesOnlyItsFile);
     run("malformed opus", testMalformedOpus);
     run("timed flush flac", [] { testTimedFlush(captureMirrorFlac); });
     run("timed flush opus", [] { testTimedFlush(captureMirrorOpus); });

@@ -62,13 +62,13 @@ namespace
     return path != nullptr && path[0] != 0;
   }
 
-  // Runs [encoder], already open on [outputPath], over the whole WAV. The
-  // output is complete or gone.
+  // Runs [encoder], already open on the output file, over the whole WAV. The
+  // output is complete or gone: an encoder that does not finish deletes the
+  // file it created, and only that one.
   template <typename Encoder>
-  StudioCodecResult encodeAll(CaptureWavReader &reader, Encoder &encoder,
-                              const std::string &outputPath)
+  StudioCodecResult encodeAll(CaptureWavReader &reader, Encoder &encoder)
   {
-    StudioCodecResult result = guarded([&]
+    const StudioCodecResult result = guarded([&]
     {
       std::vector<int32_t> samples(
           static_cast<size_t>(chunkFrames) * reader.channels());
@@ -88,11 +88,7 @@ namespace
       }
     });
     if (result != studioCodecOk)
-    {
-      // Closes the file first: Windows does not delete open files.
-      guarded([&] { return encoder.finish(); });
-      removeStudioFile(outputPath);
-    }
+      encoder.discard();
     return result;
   }
 } // namespace
@@ -122,7 +118,7 @@ extern "C"
                             bitsPerSample);
       if (result != studioCodecOk)
         return result;
-      return encodeAll(reader, encoder, flacPath);
+      return encodeAll(reader, encoder);
 #endif
     });
   }
@@ -151,7 +147,7 @@ extern "C"
       result = encoder.open(opusPath, reader.channels(), bitrate);
       if (result != studioCodecOk)
         return result;
-      return encodeAll(reader, encoder, opusPath);
+      return encodeAll(reader, encoder);
 #endif
     });
   }

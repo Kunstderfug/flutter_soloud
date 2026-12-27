@@ -27,9 +27,12 @@ public:
     // Pushes finished FLAC frames to the file. The encoder keeps its current
     // partial block, which the next samples complete.
     StudioCodecResult flush();
-    // Ends the stream and closes the file. Call once; the caller deletes the
-    // file after a failure.
+    // Ends the stream and closes the file, or deletes it after a failure. Call
+    // once.
     StudioCodecResult finish();
+    // Closes and deletes the file, as destroying an unfinished encoder does.
+    // Never deletes another file that has taken its place since.
+    void discard() noexcept;
 
 private:
     struct State;

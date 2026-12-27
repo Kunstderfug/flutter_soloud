@@ -30,7 +30,8 @@ int main()
         assert(validateCaptureFormat(format, 48000, 1, "a.wav", "a.m") ==
                xiphLibsNotFound);
         CaptureMirror unavailable;
-        assert(unavailable.prepare("a.m", format, 48000, 1));
+        assert(unavailable.prepare("a.m", format, 48000, 1) ==
+               captureMirrorCodecFailed);
         assert(!unavailable.active());
         assert(unavailable.failed());
     }

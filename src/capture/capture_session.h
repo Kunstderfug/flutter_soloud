@@ -4,6 +4,7 @@
 #include "capture_mirror.h"
 #include "capture_writer.h"
 #include "enums.h"
+#include "studio_file.h"
 
 #include <atomic>
 #include <cstdio>
@@ -56,6 +57,14 @@ private:
     void publishLastInputBuffer(uint64_t endFrame, uint64_t hostTimeNanos);
     void readLastInputBuffer(uint64_t *endFrame,
                              uint64_t *hostTimeNanos) const;
+    PlayerErrors open(const std::string &filePath, unsigned int sampleRate,
+                      unsigned int channels, unsigned int bufferSizeFrames,
+                      float inputGainDb, int captureDeviceID,
+                      const std::string &mirrorFilePath,
+                      const CaptureFormat &format, CaptureStartInfo *info);
+    // Ends the capture at whatever point it reached: releases the device,
+    // stops the writer, and closes and deletes the files it created.
+    void abandon() noexcept;
     void reset();
 
     Player &mPlayer;
@@ -63,7 +72,8 @@ private:
     bool mDeviceInitialized = false;
     bool mRecording = false;
     FILE *mFile = nullptr;
-    std::string mFilePath;
+    // Which file the take is, to never delete another one in its place.
+    StudioFileIdentity mWavIdentity;
     unsigned int mSampleRate = 0;
     unsigned int mChannels = 0;
     unsigned int mWavBitsPerSample = 32;

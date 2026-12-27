@@ -167,10 +167,13 @@ extern "C"
   /// Both files must be new. An existing file at either path, or a mirror path
   /// that leads to the WAV, is refused with invalidParameter; existing files
   /// are never changed. Only when storage fails for the mirror does the WAV
-  /// record alone, with [mirrorActive] 0.
+  /// record alone, with [mirrorActive] 0. A mirror codec that cannot start is
+  /// audioFormatNotSupported and running out of memory is outOfMemory; both
+  /// leave no file behind.
   ///
   /// More [channels] than the input has are refused with
-  /// audioFormatNotSupported, so a mono input cannot make a stereo file; mono
+  /// audioFormatNotSupported, also when the system would open a stereo stream
+  /// on mono hardware, so a mono input cannot make a stereo file; mono
   /// from a stereo input is fine. The input's own sample rate may differ from
   /// [sampleRate], for example a 44.1 kHz microphone recorded at 48 kHz: that
   /// conversion is intended and supported.

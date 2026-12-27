@@ -1,12 +1,9 @@
 #include "wavpack_capture_encoder.h"
 
-#include "studio_file.h"
-
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <cstring>
-#include <new>
+#include <memory>
 #include <vector>
 
 #if !defined(NO_WAVPACK_LIBS)
@@ -22,13 +19,20 @@ namespace
 {
     struct WavPackCaptureEncoderState
     {
+        // Discards a file nobody closed.
+        StudioOutputFile file;
         WavpackContext *context = nullptr;
-        FILE *file = nullptr;
         unsigned int channels = 0;
         unsigned int bitsPerSample = 0;
         bool isFloat = false;
         bool failed = false;
         std::vector<int32_t> sampleBuffer;
+
+        ~WavPackCaptureEncoderState()
+        {
+            if (context != nullptr)
+                WavpackCloseFile(context);
+        }
     };
 
     int32_t floatToWavPackPcm(float sample, unsigned int bitsPerSample)
@@ -49,11 +53,10 @@ namespace
     int writeWavPackCaptureBlock(void *id, void *data, int32_t length)
     {
         auto *encoder = static_cast<WavPackCaptureEncoderState *>(id);
-        if (encoder == nullptr || encoder->file == nullptr || data == nullptr ||
-            length <= 0 || encoder->failed)
+        if (encoder == nullptr || data == nullptr || length <= 0 ||
+            encoder->failed)
             return 0;
-        if (fwrite(data, 1, static_cast<size_t>(length), encoder->file) !=
-            static_cast<size_t>(length))
+        if (!encoder->file.write(data, static_cast<size_t>(length)))
         {
             encoder->failed = true;
             return 0;
@@ -71,39 +74,30 @@ namespace
     }
 }
 
-bool prepareWavPackCaptureMirror(const std::string &filePath,
-                                 unsigned int sampleRate,
-                                 unsigned int channels,
-                                 unsigned int bitsPerSample,
-                                 StudioFileCreation creation,
-                                 void **outEncoder)
+StudioCodecResult prepareWavPackCaptureMirror(const std::string &filePath,
+                                              unsigned int sampleRate,
+                                              unsigned int channels,
+                                              unsigned int bitsPerSample,
+                                              StudioFileCreation creation,
+                                              void **outEncoder)
 {
     if (outEncoder == nullptr || filePath.empty() || sampleRate == 0 ||
         channels == 0 ||
         (bitsPerSample != 16 && bitsPerSample != 24 && bitsPerSample != 32))
-        return false;
+        return studioCodecUnsupported;
 
-    auto *encoder = new (std::nothrow) WavPackCaptureEncoderState();
-    if (encoder == nullptr)
-        return false;
+    auto encoder = std::make_unique<WavPackCaptureEncoderState>();
     encoder->channels = channels;
     encoder->bitsPerSample = bitsPerSample;
     encoder->isFloat = bitsPerSample == 32;
-    encoder->file = createStudioFile(filePath, creation);
-    if (encoder->file == nullptr)
-    {
-        delete encoder;
-        return false;
-    }
-    encoder->context =
-        WavpackOpenFileOutput(writeWavPackCaptureBlock, encoder, nullptr);
+    const StudioCodecResult opened = encoder->file.open(filePath, creation);
+    if (opened != studioCodecOk)
+        return opened;
+    // From here on a failed return destroys [encoder], and the file with it.
+    encoder->context = WavpackOpenFileOutput(writeWavPackCaptureBlock,
+                                             encoder.get(), nullptr);
     if (encoder->context == nullptr)
-    {
-        fclose(encoder->file);
-        removeStudioFile(filePath);
-        delete encoder;
-        return false;
-    }
+        return studioCodecResourceLimit;
 
     WavpackConfig config;
     memset(&config, 0, sizeof(config));
@@ -117,15 +111,10 @@ bool prepareWavPackCaptureMirror(const std::string &filePath,
         config.float_norm_exp = 127;
     if (!WavpackSetConfiguration64(encoder->context, &config, -1, nullptr) ||
         !WavpackPackInit(encoder->context))
-    {
-        WavpackCloseFile(encoder->context);
-        fclose(encoder->file);
-        removeStudioFile(filePath);
-        delete encoder;
-        return false;
-    }
-    *outEncoder = encoder;
-    return true;
+        return encoder->file.error() != studioCodecOk ? encoder->file.error()
+                                                      : studioCodecUnsupported;
+    *outEncoder = encoder.release();
+    return studioCodecOk;
 }
 
 bool encodeWavPackCaptureMirror(void *opaque, const float *samples,
@@ -201,36 +190,37 @@ bool encodeWavPackCaptureMirrorPcm24(void *opaque, const int32_t *samples,
 bool flushWavPackCaptureMirror(void *opaque)
 {
     auto *encoder = static_cast<WavPackCaptureEncoderState *>(opaque);
-    if (encoder == nullptr || encoder->file == nullptr || encoder->failed)
+    if (encoder == nullptr || encoder->failed)
         return false;
-    if (fflush(encoder->file) != 0)
+    if (!encoder->file.flush())
         encoder->failed = true;
     return !encoder->failed;
 }
 
 bool finishWavPackCaptureMirror(void *opaque)
 {
-    auto *encoder = static_cast<WavPackCaptureEncoderState *>(opaque);
+    const std::unique_ptr<WavPackCaptureEncoderState> encoder(
+        static_cast<WavPackCaptureEncoderState *>(opaque));
     if (encoder == nullptr)
         return false;
     bool succeeded = !encoder->failed;
-    if (encoder->context != nullptr)
-        succeeded = WavpackFlushSamples(encoder->context) && succeeded;
-    if (encoder->file != nullptr && fflush(encoder->file) != 0)
-        succeeded = false;
-    if (encoder->context != nullptr)
-        WavpackCloseFile(encoder->context);
-    if (encoder->file != nullptr && fclose(encoder->file) != 0)
-        succeeded = false;
-    delete encoder;
+    succeeded = WavpackFlushSamples(encoder->context) && succeeded;
+    succeeded = encoder->file.close() && succeeded;
+    if (!succeeded)
+        encoder->file.discard();
     return succeeded;
 }
-#else
-bool prepareWavPackCaptureMirror(const std::string &, unsigned int,
-                                 unsigned int, unsigned int,
-                                 StudioFileCreation, void **)
+
+void discardWavPackCaptureMirror(void *opaque)
 {
-    return false;
+    delete static_cast<WavPackCaptureEncoderState *>(opaque);
+}
+#else
+StudioCodecResult prepareWavPackCaptureMirror(const std::string &, unsigned int,
+                                              unsigned int, unsigned int,
+                                              StudioFileCreation, void **)
+{
+    return studioCodecUnsupported;
 }
 bool encodeWavPackCaptureMirror(void *, const float *, ma_uint32)
 {
@@ -247,5 +237,8 @@ bool flushWavPackCaptureMirror(void *)
 bool finishWavPackCaptureMirror(void *)
 {
     return false;
+}
+void discardWavPackCaptureMirror(void *)
+{
 }
 #endif

@@ -20,13 +20,45 @@ enum StudioFileCreation
     // Overwrites, as the first capture exports always did.
     studioFileReplace,
 };
-// Opens an output file for writing and reading back.
-FILE *createStudioFile(const std::string &path, StudioFileCreation creation);
+
+// Which file on disk a path led to when this code created it, so cleaning up
+// can never delete a file somebody else put at that path since.
+class StudioFileIdentity
+{
+public:
+    bool known() const { return mKnown; }
+    // Deletes the file at the path only while it is still the one remembered
+    // here, and forgets it either way. The file has to be closed: Windows does
+    // not delete open files. False when nothing was deleted.
+    bool remove() noexcept;
+    void clear() noexcept { mKnown = false; }
+
+private:
+    friend FILE *createStudioFile(const std::string &path,
+                                  StudioFileCreation creation,
+                                  StudioFileIdentity *identity);
+    // Takes everything that can throw, before there is a file to lose.
+    bool setPath(const std::string &path);
+    bool remember(int descriptor) noexcept;
+
+#ifdef _WIN32
+    std::wstring mPath;
+#else
+    std::string mPath;
+#endif
+    uint64_t mVolume = 0;
+    uint64_t mIndex = 0;
+    bool mKnown = false;
+};
+
+// Opens an output file for writing and reading back, and remembers in
+// [identity] which file that is. Fails without leaving a new file behind.
+FILE *createStudioFile(const std::string &path, StudioFileCreation creation,
+                       StudioFileIdentity *identity);
 // Whether anything is at the path, including a link that leads nowhere.
 bool studioFileExists(const std::string &path);
 // Whether both paths lead to one existing file, however they are spelled.
 bool isSameStudioFile(const std::string &first, const std::string &second);
-bool removeStudioFile(const std::string &path);
 // 64-bit seek and tell (long is 32 bits on Windows).
 bool seekStudioFile(FILE *file, int64_t offset, int origin);
 int64_t tellStudioFile(FILE *file);
@@ -36,8 +68,7 @@ int64_t tellStudioFile(FILE *file);
 StudioCodecResult studioFileErrorFromErrno(int error);
 
 // A file being written that remembers its first failure, including one that
-// only shows up at flush or close. A file it created and nobody closed is
-// deleted with it.
+// only shows up at flush or close. A file nobody closed is discarded with it.
 class StudioOutputFile
 {
 public:
@@ -54,6 +85,9 @@ public:
     bool tell(uint64_t *offset);
     // Closes the file if open; false when this or anything before it failed.
     bool close();
+    // Closes the file if open and deletes it, unless another file has taken
+    // its place. Also works after close(), until the next open().
+    void discard() noexcept;
     bool isOpen() const { return mFile != nullptr; }
     StudioCodecResult error() const { return mError; }
 
@@ -61,7 +95,7 @@ private:
     bool fail(int error);
 
     FILE *mFile = nullptr;
-    std::string mPath;
+    StudioFileIdentity mIdentity;
     StudioCodecResult mError = studioCodecOk;
 };
 

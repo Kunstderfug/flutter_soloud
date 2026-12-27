@@ -1,5 +1,6 @@
 #pragma once
 
+#include "capture_mirror.h"
 #include "capture_models.h"
 #include "enums.h"
 #include "flac_file_encoder.h"
@@ -65,38 +66,76 @@ inline PlayerErrors validateCaptureFormat(const CaptureFormat &format,
 // files: anything already at either path, or one path leading to the other, is
 // invalidParameter, and what was there stays untouched. The mirror is looked
 // for once the WAV exists, so a link, another spelling or another letter case
-// of the WAV's own path is found too.
+// of the WAV's own path is found too. [outFile] and [outIdentity] are set as
+// soon as the WAV exists, so the caller can clean up whatever happens next.
 inline PlayerErrors createCaptureWav(const std::string &filePath,
                                      const std::string &mirrorFilePath,
-                                     const CaptureFormat &format, FILE **outFile)
+                                     const CaptureFormat &format,
+                                     FILE **outFile,
+                                     StudioFileIdentity *outIdentity)
 {
     errno = 0;
-    FILE *file = createStudioFile(filePath, studioFileNew);
-    if (file == nullptr)
+    *outFile = createStudioFile(filePath, studioFileNew, outIdentity);
+    if (*outFile == nullptr)
         return errno == EEXIST ? invalidParameter : fileLoadFailed;
     if (format.mirrorFormat != captureMirrorNone &&
         studioFileExists(mirrorFilePath))
     {
-        fclose(file);
-        removeStudioFile(filePath);
+        fclose(*outFile);
+        *outFile = nullptr;
+        outIdentity->remove();
         return invalidParameter;
     }
-    *outFile = file;
     return noError;
+}
+
+// What a V2 capture returns when its mirror cannot start, or noError when it
+// records the WAV alone. Only storage problems are worth going on without the
+// mirror: the take is then still safe in the WAV.
+inline PlayerErrors strictMirrorError(CaptureMirrorStatus status)
+{
+    switch (status)
+    {
+    case captureMirrorOk:
+    case captureMirrorStorageFailed:
+        return noError;
+    case captureMirrorFileExists:
+        return invalidParameter;
+    case captureMirrorOutOfMemory:
+        return outOfMemory;
+    default:
+        return audioFormatNotSupported;
+    }
+}
+
+// The input channels the hardware behind an opened device has, limited to 2; 0
+// when the system does not say. Asks about the device itself, the default one
+// included, because some backends (PulseAudio) only repeat the requested count
+// in device.capture.internalChannels.
+inline unsigned int captureHardwareChannels(ma_device *device)
+{
+    ma_device_info info;
+    return ma_device_get_info(device, ma_device_type_capture, &info) ==
+                   MA_SUCCESS
+               ? captureNativeChannels(info)
+               : 0;
 }
 
 // Whether an opened input can record what a V2 capture asked for. The callback
 // has to deliver the requested rate and channels, because the WAV header is
-// written already. miniaudio converts a different hardware rate (a 44.1 kHz
+// written already. The system converts a different hardware rate (a 44.1 kHz
 // microphone recorded at 48 kHz), which is intended. It would also copy a mono
 // input into both sides of a stereo file, which is not: the input itself needs
-// at least the requested channels. More are fine and are mixed down.
+// at least the requested channels. More are fine and are mixed down. Neither
+// the opened stream nor [hardwareChannels] may be known to have fewer.
 inline bool captureDeviceDelivers(const ma_device &device,
                                   unsigned int sampleRate,
-                                  unsigned int channels)
+                                  unsigned int channels,
+                                  unsigned int hardwareChannels)
 {
-    const unsigned int inputChannels = device.capture.internalChannels;
+    const unsigned int streamChannels = device.capture.internalChannels;
     return device.sampleRate == sampleRate &&
            device.capture.channels == channels &&
-           (inputChannels == 0 || channels <= inputChannels);
+           (streamChannels == 0 || channels <= streamChannels) &&
+           (hardwareChannels == 0 || channels <= hardwareChannels);
 }

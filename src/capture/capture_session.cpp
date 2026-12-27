@@ -30,6 +30,30 @@ namespace SoLoud
     double miniaudio_getCaptureInputLatency(ma_device *pDevice);
 }
 
+namespace
+{
+    // Runs [undo] when the scope ends, by return or by exception, unless
+    // dismissed. [undo] must not throw.
+    template <typename Undo>
+    class Rollback
+    {
+    public:
+        explicit Rollback(Undo undo) : mUndo(undo) {}
+        ~Rollback()
+        {
+            if (mArmed)
+                mUndo();
+        }
+        Rollback(const Rollback &) = delete;
+        Rollback &operator=(const Rollback &) = delete;
+        void dismiss() { mArmed = false; }
+
+    private:
+        Undo mUndo;
+        bool mArmed = true;
+    };
+}
+
 CaptureSession::CaptureSession(Player &player) : mPlayer(player)
 {
 }
@@ -60,12 +84,11 @@ std::vector<CaptureDevice> CaptureSession::listDevices(bool withNativeChannels)
     ma_uint32 captureCount;
     if (ma_context_init(nullptr, 0, nullptr, &context) != MA_SUCCESS)
         return result;
+    const auto closeContext = [&context] { ma_context_uninit(&context); };
+    const Rollback<decltype(closeContext)> contextGuard(closeContext);
     if (ma_context_get_devices(&context, &playbackInfos, &playbackCount,
                                &captureInfos, &captureCount) != MA_SUCCESS)
-    {
-        ma_context_uninit(&context);
         return result;
-    }
     infos.assign(captureInfos, captureInfos + captureCount);
     if (withNativeChannels)
     {
@@ -84,8 +107,9 @@ std::vector<CaptureDevice> CaptureSession::listDevices(bool withNativeChannels)
             }
         }
     }
-    ma_context_uninit(&context);
 #endif
+    // Nothing below throws once a name is allocated.
+    result.reserve(infos.size());
     for (size_t i = 0; i < infos.size(); ++i)
     {
         CaptureDevice device;
@@ -242,27 +266,40 @@ PlayerErrors CaptureSession::start(
             return formatResult;
     }
 
-    FILE *file = nullptr;
+    const auto undo = [this] { abandon(); };
+    Rollback<decltype(undo)> rollback(undo);
+    const PlayerErrors result =
+        open(filePath, sampleRate, channels, bufferSizeFrames, inputGainDb,
+             captureDeviceID, mirrorFilePath, format, info);
+    if (result == noError)
+        rollback.dismiss();
+    return result;
+}
+
+// Leaves the cleanup to start(): everything it acquires is in a member before
+// anything else can fail or throw.
+PlayerErrors CaptureSession::open(
+    const std::string &filePath, unsigned int sampleRate,
+    unsigned int channels, unsigned int bufferSizeFrames, float inputGainDb,
+    int captureDeviceID, const std::string &mirrorFilePath,
+    const CaptureFormat &format, CaptureStartInfo *info)
+{
     if (format.strict)
     {
-        const PlayerErrors created =
-            createCaptureWav(filePath, mirrorFilePath, format, &file);
+        const PlayerErrors created = createCaptureWav(
+            filePath, mirrorFilePath, format, &mFile, &mWavIdentity);
         if (created != noError)
             return created;
     }
     else
     {
-        file = openStudioFile(filePath, "wb");
-        if (file == nullptr)
+        mFile = createStudioFile(filePath, studioFileReplace, &mWavIdentity);
+        if (mFile == nullptr)
             return fileLoadFailed;
     }
-    if (!writeCaptureWavHeader(file, sampleRate, channels,
+    if (!writeCaptureWavHeader(mFile, sampleRate, channels,
                                format.wavBitsPerSample))
-    {
-        fclose(file);
-        removeStudioFile(filePath.c_str());
         return fileLoadFailed;
-    }
 
     ma_device_config config = ma_device_config_init(ma_device_type_capture);
     config.capture.format = ma_format_f32;
@@ -279,8 +316,6 @@ PlayerErrors CaptureSession::start(
         {
             for (auto &device : devices)
                 free(device.name);
-            fclose(file);
-            removeStudioFile(filePath.c_str());
             return invalidParameter;
         }
         selectedId = devices[captureDeviceID].deviceId;
@@ -296,23 +331,16 @@ PlayerErrors CaptureSession::start(
     const ma_result initResult = ma_device_init(nullptr, &config, &mDevice);
 #endif
     if (initResult != MA_SUCCESS)
-    {
-        fclose(file);
-        removeStudioFile(filePath.c_str());
         return unknownError;
-    }
-
-    if (format.strict && !captureDeviceDelivers(mDevice, sampleRate, channels))
-    {
-        ma_device_uninit(&mDevice);
-        fclose(file);
-        removeStudioFile(filePath.c_str());
-        return audioFormatNotSupported;
-    }
-
     mDeviceInitialized = true;
-    mFile = file;
-    mFilePath = filePath;
+
+    // Every input has at least one channel, so a mono take needs no question.
+    if (format.strict &&
+        !captureDeviceDelivers(
+            mDevice, sampleRate, channels,
+            channels > 1 ? captureHardwareChannels(&mDevice) : 0))
+        return audioFormatNotSupported;
+
     mSampleRate = mDevice.sampleRate;
     mChannels = mDevice.capture.channels;
     mWavBitsPerSample = format.wavBitsPerSample;
@@ -323,35 +351,23 @@ PlayerErrors CaptureSession::start(
     // itself: without a path the mirror fails and the WAV records alone.
     const bool mirrorIsWav =
         !format.strict && isSameStudioFile(mirrorFilePath, filePath);
-    mMirror.prepare(mirrorIsWav ? std::string() : mirrorFilePath, format,
-                    mSampleRate, mChannels);
+    const CaptureMirrorStatus mirrorStatus =
+        mMirror.prepare(mirrorIsWav ? std::string() : mirrorFilePath, format,
+                        mSampleRate, mChannels);
+    if (format.strict && strictMirrorError(mirrorStatus) != noError)
+        return strictMirrorError(mirrorStatus);
     // Read before the writer thread starts: from then on the mirror is its.
     const unsigned int mirrorFormat = mMirror.format();
     const bool mirrorActive = mMirror.active() && !mMirror.failed();
-    if (!mWriter.start(file, mSampleRate, mChannels, bufferSizeFrames,
+    // Only running out of memory or threads stops the writer from starting.
+    if (!mWriter.start(mFile, mSampleRate, mChannels, bufferSizeFrames,
                        &mMirror, mWavBitsPerSample))
-    {
-        ma_device_uninit(&mDevice);
-        mMirror.finish(true);
-        fclose(file);
-        removeStudioFile(filePath.c_str());
-        reset();
-        return unknownError;
-    }
+        return format.strict ? outOfMemory : unknownError;
 
     mSessionStartHostTimeNanos = nowHostTimeNanos();
     mRecording = true;
     if (ma_device_start(&mDevice) != MA_SUCCESS)
-    {
-        mRecording = false;
-        ma_device_uninit(&mDevice);
-        mWriter.stop();
-        mMirror.finish(true);
-        fclose(file);
-        removeStudioFile(filePath.c_str());
-        reset();
         return unknownError;
-    }
 
     mStartHostTimeNanos = nowHostTimeNanos();
     info->sampleRate = mSampleRate;
@@ -383,22 +399,28 @@ PlayerErrors CaptureSession::startAndPlay(
     if (result != noError)
         return result;
     unsigned int handle = 0;
+    const auto undo = [this, &handle]
+    {
+        try
+        {
+            if (handle != 0)
+                mPlayer.stop(handle);
+        }
+        catch (...)
+        {
+        }
+        abandon();
+    };
+    Rollback<decltype(undo)> rollback(undo);
     result = mPlayer.play(soundHash, handle, busId, volume, pan, true, looping,
                           loopingStartAt);
     if (result != noError)
-    {
-        cancel();
         return result;
-    }
     if (startAtSeconds > 0)
     {
         result = mPlayer.seek(handle, static_cast<float>(startAtSeconds));
         if (result != noError)
-        {
-            mPlayer.stop(handle);
-            cancel();
             return result;
-        }
     }
     mPlayer.setPause(handle, false);
     info->handle = handle;
@@ -411,6 +433,7 @@ PlayerErrors CaptureSession::startAndPlay(
     info->playbackStartHostTimeNanos = nowHostTimeNanos();
     info->mirrorFormat = captureInfo.mirrorFormat;
     info->mirrorActive = captureInfo.mirrorActive;
+    rollback.dismiss();
     return noError;
 }
 
@@ -463,7 +486,14 @@ PlayerErrors CaptureSession::cancel()
 {
     if (!mRecording && !mDeviceInitialized && mFile == nullptr)
         return noError;
-    const std::string path = mFilePath;
+    abandon();
+    return noError;
+}
+
+void CaptureSession::abandon() noexcept
+{
+    // The device first: from then on nothing calls back or enqueues. The files
+    // are closed before they are deleted, which Windows needs.
     if (mDeviceInitialized)
     {
         ma_device_stop(&mDevice);
@@ -473,10 +503,8 @@ PlayerErrors CaptureSession::cancel()
     if (mFile != nullptr)
         fclose(mFile);
     mMirror.finish(true);
+    mWavIdentity.remove();
     reset();
-    if (!path.empty())
-        removeStudioFile(path.c_str());
-    return noError;
 }
 
 bool CaptureSession::isRecording() const
@@ -645,7 +673,7 @@ void CaptureSession::reset()
     mDeviceInitialized = false;
     mRecording = false;
     mFile = nullptr;
-    mFilePath.clear();
+    mWavIdentity.clear();
     mSampleRate = 0;
     mChannels = 0;
     mWavBitsPerSample = 32;

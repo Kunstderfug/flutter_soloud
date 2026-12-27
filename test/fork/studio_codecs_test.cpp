@@ -296,7 +296,8 @@ namespace
         CHECK(writeCaptureWavHeader(file, 48000, channels,
                                     format.wavBitsPerSample));
         CaptureMirror mirror;
-        CHECK(mirror.prepare(mirrorPath, format, 48000, channels));
+        CHECK(mirror.prepare(mirrorPath, format, 48000, channels) ==
+              captureMirrorOk);
         CaptureWriter writer;
         CHECK(writer.start(file, 48000, channels, blockFrames, &mirror,
                            format.wavBitsPerSample));
@@ -439,13 +440,15 @@ namespace
         const auto device = std::make_unique<ma_device>();
         const auto delivers = [&](unsigned int inputChannels,
                                   unsigned int inputRate,
-                                  unsigned int channels) {
+                                  unsigned int channels,
+                                  unsigned int hardwareChannels = 0) {
             memset(static_cast<void *>(device.get()), 0, sizeof(ma_device));
             device->sampleRate = 48000;
             device->capture.channels = channels;
             device->capture.internalChannels = inputChannels;
             device->capture.internalSampleRate = inputRate;
-            return captureDeviceDelivers(*device, 48000, channels);
+            return captureDeviceDelivers(*device, 48000, channels,
+                                         hardwareChannels);
         };
         CHECK(!delivers(1, 48000, 2));
         CHECK(delivers(1, 48000, 1));
@@ -454,10 +457,17 @@ namespace
         CHECK(delivers(4, 48000, 2));
         // The system does not say.
         CHECK(delivers(0, 0, 2));
+        // PulseAudio opens a stereo stream on a mono microphone: the hardware
+        // decides. Either count alone is enough to refuse.
+        CHECK(!delivers(2, 48000, 2, 1));
+        CHECK(!delivers(0, 0, 2, 1));
+        CHECK(!delivers(1, 48000, 2, 2));
+        CHECK(delivers(2, 48000, 1, 1));
+        CHECK(delivers(2, 48000, 2, 2));
         // The hardware rate is converted; the delivered one has to match.
         CHECK(delivers(2, 44100, 2));
-        CHECK(!captureDeviceDelivers(*device, 44100, 2));
-        CHECK(!captureDeviceDelivers(*device, 48000, 1));
+        CHECK(!captureDeviceDelivers(*device, 44100, 2, 0));
+        CHECK(!captureDeviceDelivers(*device, 48000, 1, 0));
     }
 
     void testNativeChannels()
@@ -469,6 +479,10 @@ namespace
         CHECK(captureNativeChannels(info) == 1);
         info.nativeDataFormats[0].channels = 8;
         CHECK(captureNativeChannels(info) == 2);
+        // Any number of channels says nothing about the hardware.
+        info.nativeDataFormatCount = 2;
+        info.nativeDataFormats[1].channels = 0;
+        CHECK(captureNativeChannels(info) == 0);
     }
 
     void testWavFiles()
@@ -760,7 +774,8 @@ namespace
         if (result != noError)
             return result;
         FILE *file = nullptr;
-        result = createCaptureWav(wav, mirror, format, &file);
+        StudioFileIdentity identity;
+        result = createCaptureWav(wav, mirror, format, &file, &identity);
         if (result != noError)
         {
             CHECK(file == nullptr);
@@ -768,7 +783,8 @@ namespace
         }
         CHECK(writeCaptureWavHeader(file, 48000, 1, format.wavBitsPerSample));
         CaptureMirror opened;
-        CHECK(opened.prepare(mirror, format, 48000, 1));
+        CHECK(opened.prepare(mirror, format, 48000, 1) ==
+              captureMirrorOk);
         CHECK(opened.active() == (format.mirrorFormat != captureMirrorNone));
         opened.finish(false);
         fclose(file);
@@ -797,7 +813,8 @@ namespace
                 CHECK(!exists(wav));
                 // And from the mirror alone, should the file appear late.
                 CaptureMirror late;
-                CHECK(late.prepare(alias, format, 48000, 1));
+                CHECK(late.prepare(alias, format, 48000, 1) ==
+                      captureMirrorFileExists);
                 CHECK(late.failed());
                 CHECK(!late.finish(true));
                 CHECK(readFile(take) == original);
@@ -858,7 +875,11 @@ namespace
                 studioFileFaultForTesting = injectFault;
                 {
                     CaptureMirror mirror;
-                    CHECK(mirror.prepare(name, format, 48000, 1));
+                    // The first exports never had an Opus mirror.
+                    CHECK(mirror.prepare(name, format, 48000, 1) ==
+                          (strict || kind != captureMirrorOpus
+                               ? captureMirrorStorageFailed
+                               : captureMirrorCodecFailed));
                     CHECK(mirror.failed());
                     CHECK(!mirror.active());
                     CHECK(!mirror.finish(true));
@@ -875,7 +896,8 @@ namespace
         CaptureFormat format = makeFormat(32, captureMirrorFlac);
         format.strict = false;
         CaptureMirror mirror;
-        CHECK(mirror.prepare(name, format, 48000, 1));
+        CHECK(mirror.prepare(name, format, 48000, 1) ==
+              captureMirrorOk);
         CHECK(mirror.active());
         CHECK(!mirror.finish(true));
         CHECK(!exists(name));
@@ -886,11 +908,170 @@ namespace
         {
             gFaultAfter = 0;
             studioFileFaultForTesting = injectFault;
-            CHECK(mirror.prepare(name, makeFormat(24, kind), 48000, 1));
+            CHECK(mirror.prepare(name, makeFormat(24, kind), 48000, 1) ==
+                  captureMirrorStorageFailed);
             studioFileFaultForTesting = nullptr;
             CHECK(mirror.failed());
             CHECK(!exists(name));
         }
+    }
+
+    // Why a mirror did not start. Whatever the reason, nothing stays behind.
+    void testMirrorStatus()
+    {
+        const std::string name = freshPath("status.mirror");
+        CaptureMirror mirror;
+        const auto status = [&](const CaptureFormat &format,
+                                unsigned int rate = 48000) {
+            const CaptureMirrorStatus result =
+                mirror.prepare(name, format, rate, 1);
+            CHECK(mirror.active() == (result == captureMirrorOk));
+            CHECK(mirror.failed() == (result != captureMirrorOk));
+            CHECK(!mirror.finish(true));
+            CHECK(!exists(name));
+            return result;
+        };
+        gFaultOperation = studioFileOpen;
+        for (const unsigned int kind :
+             {captureMirrorFlac, captureMirrorOpus, captureMirrorWavPack})
+        {
+            const CaptureFormat format = makeFormat(24, kind);
+            CHECK(status(format) == captureMirrorOk);
+            CHECK(mirror.prepare(path("no/such/dir.mirror"), format, 48000,
+                                 1) == captureMirrorStorageFailed);
+            const std::pair<int, CaptureMirrorStatus> faults[] = {
+                {EACCES, captureMirrorStorageFailed},
+                {EIO, captureMirrorStorageFailed},
+                {ENOSPC, captureMirrorStorageFailed},
+                {ENOMEM, captureMirrorOutOfMemory},
+                {EEXIST, captureMirrorFileExists}};
+            for (const auto &fault : faults)
+            {
+                gFaultError = fault.first;
+                gFaultAfter = 0;
+                studioFileFaultForTesting = injectFault;
+                CHECK(status(format) == fault.second);
+                studioFileFaultForTesting = nullptr;
+            }
+        }
+        // The codecs themselves refuse these.
+        CHECK(status(makeFormat(24, captureMirrorFlac), 96001) ==
+              captureMirrorCodecFailed);
+        CaptureFormat bitrate = makeFormat(24, captureMirrorOpus);
+        bitrate.mirrorBitrate = 1;
+        CHECK(status(bitrate) == captureMirrorCodecFailed);
+        CHECK(status(makeFormat(24, captureMirrorWavPack), 3000000000u) ==
+              captureMirrorCodecFailed);
+
+        CHECK(strictMirrorError(captureMirrorOk) == noError);
+        CHECK(strictMirrorError(captureMirrorStorageFailed) == noError);
+        CHECK(strictMirrorError(captureMirrorFileExists) == invalidParameter);
+        CHECK(strictMirrorError(captureMirrorOutOfMemory) == outOfMemory);
+        CHECK(strictMirrorError(captureMirrorCodecFailed) ==
+              audioFormatNotSupported);
+    }
+
+    const std::vector<uint8_t> gUnrelated = {'n', 'o', 't', ' ', 'm', 'i',
+                                             'n', 'e'};
+    std::string gSwapPath;
+    bool gSwapWithLink = false;
+
+    // Moves the open output away and puts something else at its path: another
+    // file, or a link that leads back to the moved one.
+    void swapFile()
+    {
+        const std::string moved = gSwapPath + ".moved";
+        remove(moved.c_str());
+        CHECK(rename(gSwapPath.c_str(), moved.c_str()) == 0);
+        if (gSwapWithLink)
+            CHECK(symlink(moved.c_str(), gSwapPath.c_str()) == 0);
+        else
+            writeFile(gSwapPath, gUnrelated);
+    }
+
+    void checkSwapSurvived()
+    {
+        if (gSwapWithLink)
+        {
+            struct stat info{};
+            CHECK(lstat(gSwapPath.c_str(), &info) == 0);
+            CHECK(S_ISLNK(info.st_mode));
+        }
+        else
+        {
+            CHECK(readFile(gSwapPath) == gUnrelated);
+        }
+        CHECK(exists(gSwapPath + ".moved"));
+    }
+
+    int swapThenFail(StudioFileOperation operation)
+    {
+        if (operation != gFaultOperation || gFaultAfter-- > 0)
+            return 0;
+        if (gFaultAfter == -1)
+            swapFile();
+        return EIO;
+    }
+
+    // Cleaning up deletes the file that was created, never one that took its
+    // place at the same path.
+    void testCleanupSparesReplacements()
+    {
+        const std::vector<float> samples = makeSignal(48000, 1);
+        const std::vector<int32_t> pcm = pcm24Of(samples);
+        gSwapPath = path("swapped.out");
+        for (const bool link : {false, true})
+        {
+            gSwapWithLink = link;
+            for (const unsigned int kind :
+                 {captureMirrorFlac, captureMirrorOpus, captureMirrorWavPack})
+            {
+                // Cancelled, failing while it records, and failing only at
+                // the end.
+                for (const int way : {0, 1, 2})
+                {
+                    freshPath("swapped.out");
+                    CaptureMirror mirror;
+                    CHECK(mirror.prepare(gSwapPath, makeFormat(24, kind),
+                                         48000, 1) == captureMirrorOk);
+                    CHECK(mirror.encodePcm24(pcm.data(), 24000));
+                    swapFile();
+                    gFaultOperation =
+                        way == 1 ? studioFileWrite : studioFileClose;
+                    gFaultError = EIO;
+                    gFaultAfter = 0;
+                    if (way != 0)
+                        studioFileFaultForTesting = injectFault;
+                    if (way == 1)
+                        CHECK(!mirror.encodePcm24(&pcm[24000], 24000));
+                    CHECK(!mirror.finish(way != 2));
+                    mirror.reset();
+                    studioFileFaultForTesting = nullptr;
+                    checkSwapSurvived();
+                }
+            }
+            writeWav(path("swap-in.wav"), samples, 1, 24);
+            for (const StudioFileOperation operation :
+                 {studioFileWrite, studioFileClose})
+            {
+                for (const bool opus : {false, true})
+                {
+                    freshPath("swapped.out");
+                    gFaultOperation = operation;
+                    gFaultAfter = operation == studioFileWrite ? 2 : 0;
+                    studioFileFaultForTesting = swapThenFail;
+                    const std::string in = path("swap-in.wav");
+                    CHECK((opus ? studioEncodeWavToOpus(
+                                      in.c_str(), gSwapPath.c_str(), 128000)
+                                : studioEncodeWavToFlac(
+                                      in.c_str(), gSwapPath.c_str(), 24)) ==
+                          studioCodecIoError);
+                    studioFileFaultForTesting = nullptr;
+                    checkSwapSurvived();
+                }
+            }
+        }
+        freshPath("swapped.out");
     }
 
     struct Page
@@ -1032,7 +1213,8 @@ namespace
         FILE *file = openStudioFile(wavPath, "wb+");
         CHECK(writeCaptureWavHeader(file, 48000, 1, 24));
         CaptureMirror mirror;
-        CHECK(mirror.prepare(mirrorPath, format, 48000, 1));
+        CHECK(mirror.prepare(mirrorPath, format, 48000, 1) ==
+              captureMirrorOk);
         CaptureWriter writer;
         CHECK(writer.start(file, 48000, 1, 480, &mirror, 24));
         const auto start = std::chrono::steady_clock::now();
@@ -1074,7 +1256,8 @@ namespace
         const CaptureFormat format = makeFormat(24, captureMirrorOpus);
         FILE *file = openStudioFile(path("silence.wav"), "wb+");
         CaptureMirror mirror;
-        CHECK(mirror.prepare(path("silence.opus"), format, 48000, 1));
+        CHECK(mirror.prepare(path("silence.opus"), format, 48000, 1) ==
+              captureMirrorOk);
         CaptureWriter writer;
         CHECK(writer.startForTesting(file, 1, 4, &mirror, 24));
         writer.setFlushIntervalForTesting(std::chrono::milliseconds(0));
@@ -1110,7 +1293,8 @@ namespace
         const CaptureFormat format = makeFormat(24, captureMirrorOpus);
         FILE *file = openStudioFile(path("pause.wav"), "wb+");
         CaptureMirror mirror;
-        CHECK(mirror.prepare(path("pause.opus"), format, 48000, 1));
+        CHECK(mirror.prepare(path("pause.opus"), format, 48000, 1) ==
+              captureMirrorOk);
         CaptureWriter writer;
         writer.beforePauseAnswerForTesting = holdFirstAnswer;
         CHECK(writer.start(file, 48000, 1, 480, &mirror, 24));
@@ -1159,7 +1343,8 @@ namespace
                 FILE *file = openStudioFile(path("fail.wav"), "wb+");
                 CaptureMirror mirror;
                 CHECK(mirror.prepare(path("fail.mirror"),
-                                     makeFormat(24, mirrorFormat), 48000, 1));
+                                     makeFormat(24, mirrorFormat), 48000, 1) ==
+              captureMirrorOk);
                 gFaultOperation = operation;
                 gFaultError = ENOSPC;
                 gFaultAfter = 0;
@@ -1239,6 +1424,8 @@ int main(int argc, char **argv)
     run("capture never touches existing files",
         testCaptureNeverTouchesExistingFiles);
     run("a mirror owns only what it opened", testMirrorOwnsOnlyWhatItOpened);
+    run("mirror status", testMirrorStatus);
+    run("cleanup spares replacements", testCleanupSparesReplacements);
     run("malformed opus", testMalformedOpus);
     run("timed flush flac", [] { testTimedFlush(captureMirrorFlac); });
     run("timed flush opus", [] { testTimedFlush(captureMirrorOpus); });

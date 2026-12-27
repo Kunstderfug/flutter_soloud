@@ -37,7 +37,9 @@ struct CaptureDevice
   unsigned int nativeChannels = 0;
 };
 
-// CaptureDevice.nativeChannels for a device miniaudio described in detail.
+// CaptureDevice.nativeChannels for a device miniaudio described in detail. A
+// format with 0 channels takes any number, which says nothing about the
+// hardware.
 inline unsigned int captureNativeChannels(const ma_device_info &info)
 {
   unsigned int channels = 0;
@@ -46,6 +48,8 @@ inline unsigned int captureNativeChannels(const ma_device_info &info)
                                 sizeof(info.nativeDataFormats[0]);
        ++i)
   {
+    if (info.nativeDataFormats[i].channels == 0)
+      return 0;
     if (info.nativeDataFormats[i].channels > channels)
       channels = info.nativeDataFormats[i].channels;
   }

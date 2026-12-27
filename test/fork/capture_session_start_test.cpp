@@ -1,0 +1,491 @@
+// How a capture session starts and what it leaves behind when it cannot, with
+// the whole plugin on miniaudio's null backend: the V2 capture exports,
+// real files, real threads, no audio device. Built and run by
+// run_capture_session_start_test.sh.
+#include "../../src/bindings.h"
+#include "../../src/capture/studio_file.h"
+#include "../../src/fork/fork_bindings.h"
+#include "../../src/soloud/src/backend/miniaudio/miniaudio.h"
+#include "../support/out_of_memory_allocator.h"
+
+#include <cerrno>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
+#include <iostream>
+#include <string>
+#include <sys/stat.h>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+
+#if defined(__APPLE__)
+#include <libproc.h>
+#include <sys/proc_info.h>
+#else
+#include <dirent.h>
+#endif
+
+#define CHECK(condition)                                              \
+    do                                                                \
+    {                                                                 \
+        if (!(condition))                                             \
+        {                                                             \
+            oom::disarm();                                            \
+            std::cerr << __FILE__ << ":" << __LINE__                  \
+                      << ": failed: " #condition << std::endl;        \
+            std::_Exit(1);                                            \
+        }                                                             \
+    } while (false)
+
+namespace
+{
+    // The hardware the device claims to have; 0 leaves the null backend's own
+    // answer, which is that it does not know.
+    unsigned int gHardwareChannels = 0;
+    unsigned int gStreamChannels = 0;
+    int gDevicesOpened = 0;
+
+    ma_result fakeDeviceInit(ma_context *context,
+                             const ma_device_config *config, ma_device *device)
+    {
+        const ma_result result = ma_device_init(context, config, device);
+        if (result == MA_SUCCESS)
+        {
+            ++gDevicesOpened;
+            gStreamChannels = device->capture.internalChannels;
+        }
+        return result;
+    }
+
+    ma_result fakeDeviceGetInfo(ma_device *device, ma_device_type type,
+                                ma_device_info *info)
+    {
+        const ma_result result = ma_device_get_info(device, type, info);
+        if (result == MA_SUCCESS && gHardwareChannels != 0)
+        {
+            info->nativeDataFormatCount = 1;
+            info->nativeDataFormats[0].channels = gHardwareChannels;
+        }
+        return result;
+    }
+}
+
+// The session itself, with only these two calls answered by the test. The
+// script leaves capture_session.cpp out of the plugin's sources.
+#define ma_device_init fakeDeviceInit
+#define ma_device_get_info fakeDeviceGetInfo
+#include "../../src/capture/capture_session.cpp"
+#undef ma_device_init
+#undef ma_device_get_info
+
+namespace
+{
+    std::string gDir;
+    unsigned int gSound = 0;
+
+    // Made once: a start has to be the only thing allocating while one of its
+    // allocations is about to fail.
+    std::string gWavPath;
+    std::string gMirrorPath;
+    const std::string &wavPath() { return gWavPath; }
+    const std::string &mirrorPath() { return gMirrorPath; }
+
+    // Whether anything is at the path, a link that leads nowhere included.
+    bool exists(const std::string &name)
+    {
+        struct stat info{};
+        return lstat(name.c_str(), &info) == 0;
+    }
+
+    void removeTake()
+    {
+        remove(wavPath().c_str());
+        remove(mirrorPath().c_str());
+    }
+
+    std::string readFile(const std::string &name)
+    {
+        std::string bytes;
+        FILE *file = fopen(name.c_str(), "rb");
+        CHECK(file != nullptr);
+        char buffer[4096];
+        size_t count = 0;
+        while ((count = fread(buffer, 1, sizeof(buffer), file)) > 0)
+            bytes.append(buffer, count);
+        fclose(file);
+        return bytes;
+    }
+
+    void writeFile(const std::string &name, const std::string &bytes)
+    {
+        FILE *file = fopen(name.c_str(), "wb");
+        CHECK(file != nullptr);
+        CHECK(fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size());
+        fclose(file);
+    }
+
+    int openFiles()
+    {
+        int count = 0;
+        for (int descriptor = 0; descriptor < 1024; ++descriptor)
+            count += fcntl(descriptor, F_GETFD) != -1;
+        return count;
+    }
+
+    // A device or writer left running shows as a thread that stays.
+    int threads()
+    {
+#if defined(__APPLE__)
+        proc_taskinfo info{};
+        CHECK(proc_pidinfo(getpid(), PROC_PIDTASKINFO, 0, &info,
+                           sizeof(info)) == sizeof(info));
+        return info.pti_threadnum;
+#else
+        int count = 0;
+        DIR *tasks = opendir("/proc/self/task");
+        CHECK(tasks != nullptr);
+        while (const dirent *entry = readdir(tasks))
+            count += entry->d_name[0] != '.';
+        closedir(tasks);
+        return count;
+#endif
+    }
+
+    // A joined thread may take a moment to leave the system's count.
+    bool threadsBackTo(int expected)
+    {
+        for (int i = 0; i < 500; ++i)
+        {
+            if (threads() <= expected)
+                return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        return false;
+    }
+
+    struct Request
+    {
+        bool play = false;
+        unsigned int channels = 1;
+        unsigned int sampleRate = 48000;
+        // A chosen input also lists the devices.
+        int deviceId = 0;
+        float gainDb = 6.0f;
+    };
+
+    PlayerErrors startTake(const Request &request, bool *mirrorOn = nullptr)
+    {
+        unsigned int rate = 0, channels = 0, format = 0, active = 0, handle = 0;
+        uint64_t session = 0, capture = 0, playback = 0;
+        char *wavName = const_cast<char *>(wavPath().c_str());
+        char *mirrorName = const_cast<char *>(mirrorPath().c_str());
+        const PlayerErrors result =
+            request.play
+                ? startCaptureAndPlayV2(
+                      wavName, gSound, 0, request.sampleRate, request.channels,
+                      480, 1.0f, 0.0f, 0.1, true, 0.0, request.gainDb,
+                      request.deviceId, 24, mirrorName, captureMirrorWavPack,
+                      24, 0, &handle, &rate, &channels, &session, &capture,
+                      &playback, &format, &active)
+                : startCaptureV2(wavName, request.sampleRate, request.channels,
+                                 480, request.gainDb, request.deviceId, 24,
+                                 mirrorName, captureMirrorWavPack, 24, 0,
+                                 &rate, &channels, &session, &capture, &format,
+                                 &active);
+        if (mirrorOn != nullptr)
+            *mirrorOn = active != 0;
+        return result;
+    }
+
+    void waitForInput()
+    {
+        for (int i = 0; i < 2000; ++i)
+        {
+            uint64_t host = 0, session = 0, frame = 0;
+            unsigned int rate = 0;
+            CHECK(getCaptureClockSnapshot(&host, &session, &rate, &frame) ==
+                  noError);
+            if (frame > 0)
+                return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        CHECK(false);
+    }
+
+    void stopTake(bool mirrorExpected)
+    {
+        unsigned int rate = 0, channels = 0, format = 0, mirrored = 0;
+        unsigned int failed = 0;
+        uint64_t frames = 0, mirrorFrames = 0, unused = 0;
+        CHECK(stopCapture(&rate, &channels, &frames, &unused, &unused, &unused,
+                          &unused, &unused, &format, &mirrored, &mirrorFrames,
+                          &unused, &unused, &failed) == noError);
+        CHECK(failed == 0);
+        CHECK(frames > 0);
+        CHECK((mirrored != 0) == mirrorExpected);
+        CHECK(exists(wavPath()));
+        CHECK(exists(mirrorPath()) == mirrorExpected);
+    }
+
+    void checkNothingLeft(int filesBefore, int threadsBefore)
+    {
+        CHECK(isCaptureRecording() == 0);
+        CHECK(!exists(wavPath()));
+        CHECK(!exists(mirrorPath()));
+        CHECK(openFiles() == filesBefore);
+        CHECK(threadsBackTo(threadsBefore));
+        CHECK(getActiveVoiceCount() == 0);
+    }
+
+    int gFaultError = 0;
+    int gFaultAfter = 0;
+    int gFilesCreated = 0;
+
+    // Counts the files a start opens, and fails one of them on request.
+    int openFault(StudioFileOperation operation)
+    {
+        if (operation != studioFileOpen)
+            return 0;
+        if (gFaultError != 0 && gFaultAfter-- == 0)
+            return gFaultError;
+        ++gFilesCreated;
+        return 0;
+    }
+
+    // Every allocation of a start fails once, from the first path copy to the
+    // playing voice.
+    void testNoMemory(const Request &request)
+    {
+        removeTake();
+        gFaultError = 0;
+        // Once before counting: what the engine keeps from now on is its own.
+        CHECK(startTake(request) == noError);
+        waitForInput();
+        CHECK(cancelCapture() == noError);
+        stopAll();
+        const int filesBefore = openFiles();
+        const int threadsBefore = threads();
+        int failures = 0, afterWav = 0, afterDevice = 0;
+        for (long allocation = 0;; ++allocation)
+        {
+            CHECK(allocation < 2000);
+            gFilesCreated = 0;
+            gDevicesOpened = 0;
+            oom::arm(allocation);
+            const PlayerErrors result = startTake(request);
+            const bool injected = oom::disarm();
+            if (!injected)
+            {
+                CHECK(result == noError);
+                CHECK(cancelCapture() == noError);
+                stopAll();
+                break;
+            }
+            ++failures;
+            afterWav += gFilesCreated > 0 && gDevicesOpened == 0;
+            afterDevice += gDevicesOpened > 0;
+            if (result != outOfMemory)
+                std::cerr << "allocation " << allocation << " gave error "
+                          << result << std::endl;
+            CHECK(result == outOfMemory);
+            checkNothingLeft(filesBefore, threadsBefore);
+        }
+        // Both kinds of failure were really reached.
+        CHECK(afterWav > 0);
+        CHECK(afterDevice > 0);
+        std::cout << "  " << failures << " allocations failed, " << afterWav
+                  << " with the WAV open, " << afterDevice
+                  << " with the device open\n";
+        checkNothingLeft(filesBefore, threadsBefore);
+        // And a take after all that is whole.
+        CHECK(startTake(request) == noError);
+        waitForInput();
+        stopTake(true);
+        stopAll();
+        removeTake();
+    }
+
+    void testMirrorFailures(bool play)
+    {
+        Request request;
+        request.play = play;
+        const int filesBefore = openFiles();
+        const int threadsBefore = threads();
+        // Storage: the take goes on in the WAV alone.
+        for (const int error : {EACCES, ENOSPC, EIO})
+        {
+            removeTake();
+            gFaultError = error;
+            gFaultAfter = 1;
+            bool mirrorOn = true;
+            CHECK(startTake(request, &mirrorOn) == noError);
+            CHECK(!mirrorOn);
+            gFaultError = 0;
+            waitForInput();
+            stopTake(false);
+            stopAll();
+        }
+        removeTake();
+        // Anything else ends the start and takes the WAV with it.
+        const std::pair<int, PlayerErrors> refused[] = {
+            {EEXIST, invalidParameter}, {ENOMEM, outOfMemory}};
+        for (const auto &fault : refused)
+        {
+            gFaultError = fault.first;
+            gFaultAfter = 1;
+            CHECK(startTake(request) == fault.second);
+            gFaultError = 0;
+            checkNothingLeft(filesBefore, threadsBefore);
+        }
+        // WavPack has no header field for a rate this high.
+        request.sampleRate = 3000000000u;
+        gDevicesOpened = 0;
+        CHECK(startTake(request) == audioFormatNotSupported);
+        CHECK(gDevicesOpened == 1);
+        checkNothingLeft(filesBefore, threadsBefore);
+        request.sampleRate = 48000;
+        // A file really there stays as it is.
+        writeFile(mirrorPath(), "kept");
+        CHECK(startTake(request) == invalidParameter);
+        CHECK(readFile(mirrorPath()) == "kept");
+        CHECK(!exists(wavPath()));
+        removeTake();
+        CHECK(startTake(request) == noError);
+        waitForInput();
+        stopTake(true);
+        stopAll();
+        removeTake();
+    }
+
+    // PulseAudio opens the two channels asked for on a mono microphone and
+    // says so in the stream; only the device itself tells.
+    void testMonoHardware()
+    {
+        const int filesBefore = openFiles();
+        const int threadsBefore = threads();
+        for (const int deviceId : {-1, 0})
+        {
+            for (const bool play : {false, true})
+            {
+                Request request;
+                request.deviceId = deviceId;
+                request.play = play;
+                request.channels = 2;
+                gHardwareChannels = 1;
+                CHECK(startTake(request) == audioFormatNotSupported);
+                CHECK(gStreamChannels == 2);
+                checkNothingLeft(filesBefore, threadsBefore);
+                request.channels = 1;
+                CHECK(startTake(request) == noError);
+                CHECK(cancelCapture() == noError);
+                stopAll();
+                // Stereo hardware, and hardware nobody knows.
+                request.channels = 2;
+                for (const unsigned int hardware : {2u, 0u})
+                {
+                    gHardwareChannels = hardware;
+                    CHECK(startTake(request) == noError);
+                    CHECK(cancelCapture() == noError);
+                    stopAll();
+                }
+                checkNothingLeft(filesBefore, threadsBefore);
+            }
+        }
+        gHardwareChannels = 0;
+    }
+
+    void moveAway(const std::string &name, const std::string &unrelated)
+    {
+        CHECK(rename(name.c_str(), (name + ".moved").c_str()) == 0);
+        writeFile(name, unrelated);
+    }
+
+    int swapFilesThenFail(StudioFileOperation operation)
+    {
+        if (operation != studioFileOpen || gFaultAfter-- != 0)
+            return 0;
+        moveAway(wavPath(), "someone's wav");
+        return ENOMEM;
+    }
+
+    void testReplacedFilesSurvive()
+    {
+        // A cancelled take.
+        removeTake();
+        CHECK(startTake(Request{}) == noError);
+        waitForInput();
+        moveAway(wavPath(), "someone's wav");
+        moveAway(mirrorPath(), "someone's mirror");
+        CHECK(cancelCapture() == noError);
+        CHECK(readFile(wavPath()) == "someone's wav");
+        CHECK(readFile(mirrorPath()) == "someone's mirror");
+        CHECK(exists(wavPath() + ".moved"));
+        CHECK(exists(mirrorPath() + ".moved"));
+        // A start that fails once the WAV exists.
+        removeTake();
+        gFaultAfter = 1;
+        studioFileFaultForTesting = swapFilesThenFail;
+        CHECK(startTake(Request{}) == outOfMemory);
+        studioFileFaultForTesting = openFault;
+        CHECK(readFile(wavPath()) == "someone's wav");
+        CHECK(!exists(mirrorPath()));
+        CHECK(isCaptureRecording() == 0);
+        removeTake();
+        remove((wavPath() + ".moved").c_str());
+        remove((mirrorPath() + ".moved").c_str());
+    }
+
+    // Two seconds of silence: a generated waveform cannot start at an offset.
+    unsigned int loadSound()
+    {
+        const std::string name = gDir + "/sound.wav";
+        FILE *file = fopen(name.c_str(), "wb+");
+        CHECK(file != nullptr);
+        CHECK(writeCaptureWavHeader(file, 44100, 1, 32));
+        const std::vector<float> samples(88200);
+        CHECK(fwrite(samples.data(), 4, samples.size(), file) ==
+              samples.size());
+        CHECK(finalizeCaptureWav(file, samples.size() * 4));
+        CHECK(fclose(file) == 0);
+        std::string bytes = readFile(name);
+        unsigned int hash = 0;
+        CHECK(loadMem(const_cast<char *>("sound.wav"),
+                      reinterpret_cast<unsigned char *>(&bytes[0]),
+                      static_cast<int>(bytes.size()), true, &hash) == noError);
+        return hash;
+    }
+
+    template <typename Test>
+    void run(const char *name, Test test)
+    {
+        test();
+        std::cout << "  ok " << name << std::endl;
+    }
+}
+
+int main(int argc, char **argv)
+{
+    CHECK(argc == 2);
+    gDir = argv[1];
+    gWavPath = gDir + "/take.wav";
+    gMirrorPath = gDir + "/take.wv";
+    CHECK(initEngine(-1, 44100, 1024, 2, 0, 0, 0) == noError);
+    gSound = loadSound();
+    studioFileFaultForTesting = openFault;
+    run("mono hardware", testMonoHardware);
+    run("mirror failures", [] { testMirrorFailures(false); });
+    run("mirror failures while playing", [] { testMirrorFailures(true); });
+    run("replaced files survive", testReplacedFilesSurvive);
+    run("no memory", [] { testNoMemory(Request{}); });
+    run("no memory while playing", [] {
+        Request request;
+        request.play = true;
+        testNoMemory(request);
+    });
+    studioFileFaultForTesting = nullptr;
+    dispose();
+    std::cout << "capture_session_start_test: PASS" << std::endl;
+    return 0;
+}

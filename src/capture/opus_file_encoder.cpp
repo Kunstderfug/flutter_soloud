@@ -251,6 +251,8 @@ StudioCodecResult OpusFileEncoder::finish()
     } while (result == studioCodecOk);
     if (!state.file.close())
         result = state.file.error();
+    if (result != studioCodecOk)
+        state.file.discard();
     mState.reset();
     return result;
 }
@@ -286,3 +288,8 @@ StudioCodecResult OpusFileEncoder::finish()
 
 OpusFileEncoder::OpusFileEncoder() = default;
 OpusFileEncoder::~OpusFileEncoder() = default;
+
+void OpusFileEncoder::discard() noexcept
+{
+    mState.reset();
+}

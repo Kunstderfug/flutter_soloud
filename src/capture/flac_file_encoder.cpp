@@ -126,6 +126,8 @@ StudioCodecResult FlacFileEncoder::finish()
         result = mState->failure();
     if (!mState->file.close())
         result = mState->file.error();
+    if (result != studioCodecOk)
+        mState->file.discard();
     mState.reset();
     return result;
 }
@@ -169,3 +171,8 @@ StudioCodecResult FlacFileEncoder::finish()
 
 FlacFileEncoder::FlacFileEncoder() = default;
 FlacFileEncoder::~FlacFileEncoder() = default;
+
+void FlacFileEncoder::discard() noexcept
+{
+    mState.reset();
+}

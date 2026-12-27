@@ -31,9 +31,12 @@ public:
     // that do not fill a packet yet stay for the next samples: nothing is
     // padded or dropped.
     StudioCodecResult flush();
-    // Encodes the rest, ends the stream and closes the file. Call once; the
-    // caller deletes the file after a failure.
+    // Encodes the rest, ends the stream and closes the file, or deletes it
+    // after a failure. Call once.
     StudioCodecResult finish();
+    // Closes and deletes the file, as destroying an unfinished encoder does.
+    // Never deletes another file that has taken its place since.
+    void discard() noexcept;
 
 private:
     struct State;

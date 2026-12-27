@@ -1,9 +1,10 @@
 #include "capture_mirror.h"
-#include "studio_file.h"
 #include "wavpack_capture_encoder.h"
 
 #include <algorithm>
 #include <cmath>
+#include <new>
+#include <stdexcept>
 
 namespace
 {
@@ -32,61 +33,87 @@ namespace
             return bits == 16 ? 16 : 24;
         return 0;
     }
+
+    CaptureMirrorStatus mirrorStatus(StudioCodecResult result)
+    {
+        switch (result)
+        {
+        case studioCodecOk:
+            return captureMirrorOk;
+        case studioCodecInvalidArgument:
+            return captureMirrorFileExists;
+        case studioCodecIoError:
+        case studioCodecDiskFull:
+            return captureMirrorStorageFailed;
+        case studioCodecResourceLimit:
+            return captureMirrorOutOfMemory;
+        default:
+            return captureMirrorCodecFailed;
+        }
+    }
 }
 
-bool CaptureMirror::prepare(const std::string &filePath,
-                            const CaptureFormat &format,
-                            unsigned int sampleRate, unsigned int channels)
+CaptureMirrorStatus CaptureMirror::prepare(const std::string &filePath,
+                                           const CaptureFormat &format,
+                                           unsigned int sampleRate,
+                                           unsigned int channels) noexcept
 {
     reset();
     if (format.mirrorFormat == captureMirrorNone)
-        return true;
-    mFilePath = filePath;
+        return captureMirrorOk;
     mFormat = format.mirrorFormat;
     mBitsPerSample =
         normalizeCaptureMirrorBits(mFormat, format.mirrorBitsPerSample);
     mChannels = channels;
-    // Opus came with the V2 exports; the first ones never had it.
-    const bool opus = mFormat == captureMirrorOpus && format.strict;
-    if (filePath.empty() || (mBitsPerSample == 0 && !opus))
-    {
-        mFailed = true;
-        return true;
-    }
-
-    // The encoders clean up after an open that fails, so there is nothing to
-    // delete here until one succeeds.
-    const StudioFileCreation creation =
-        format.strict ? studioFileNew : studioFileReplace;
+    CaptureMirrorStatus status = captureMirrorCodecFailed;
+    // The encoders clean up after an open that fails or throws, so there is
+    // nothing to delete here.
     try
     {
-        if (opus)
-        {
-            mTakesPcm24 = true;
-            mActive = mOpus.open(filePath, channels, format.mirrorBitrate) ==
-                      studioCodecOk;
-        }
-        else if (mFormat == captureMirrorFlac)
-        {
-            mTakesPcm24 = format.strict;
-            mActive = mFlac.open(filePath, sampleRate, channels,
-                                 mBitsPerSample, creation) == studioCodecOk;
-        }
-        else
-        {
-            mTakesPcm24 = format.wavBitsPerSample == 24;
-            mActive = prepareWavPackCaptureMirror(
-                filePath, sampleRate, channels, mBitsPerSample, creation,
-                &mWavPack);
-        }
+        status = mirrorStatus(open(filePath, format, sampleRate));
+    }
+    catch (const std::bad_alloc &)
+    {
+        status = captureMirrorOutOfMemory;
+    }
+    catch (const std::length_error &)
+    {
+        status = captureMirrorOutOfMemory;
     }
     catch (...)
     {
-        mActive = false;
     }
-    mOwnsOutputFile = mActive;
+    mActive = status == captureMirrorOk;
     mFailed = !mActive;
-    return true;
+    return status;
+}
+
+StudioCodecResult CaptureMirror::open(const std::string &filePath,
+                                      const CaptureFormat &format,
+                                      unsigned int sampleRate)
+{
+    // Opus came with the V2 exports; the first ones never had it.
+    const bool opus = mFormat == captureMirrorOpus && format.strict;
+    if (mBitsPerSample == 0 && !opus)
+        return studioCodecUnsupported;
+    if (filePath.empty())
+        return studioCodecIoError;
+    const StudioFileCreation creation =
+        format.strict ? studioFileNew : studioFileReplace;
+    if (opus)
+    {
+        mTakesPcm24 = true;
+        return mOpus.open(filePath, mChannels, format.mirrorBitrate);
+    }
+    if (mFormat == captureMirrorFlac)
+    {
+        mTakesPcm24 = format.strict;
+        return mFlac.open(filePath, sampleRate, mChannels, mBitsPerSample,
+                          creation);
+    }
+    mTakesPcm24 = format.wavBitsPerSample == 24;
+    return prepareWavPackCaptureMirror(filePath, sampleRate, mChannels,
+                                       mBitsPerSample, creation, &mWavPack);
 }
 
 bool CaptureMirror::encode(const float *samples, ma_uint32 frameCount)
@@ -169,39 +196,46 @@ bool CaptureMirror::flush()
 
 bool CaptureMirror::finish(bool deleteOutput)
 {
-    bool succeeded = !mFailed;
+    bool kept = !deleteOutput && !mFailed;
     if (mActive)
     {
-        bool closed = false;
-        if (mFormat == captureMirrorFlac)
-            closed = mFlac.finish() == studioCodecOk;
-        else if (mFormat == captureMirrorOpus)
-            closed = mOpus.finish() == studioCodecOk;
+        if (kept)
+            kept = closeKeeping();
         else
-            closed = finishWavPackCaptureMirror(mWavPack);
-        succeeded = closed && succeeded;
+            discard();
     }
     mWavPack = nullptr;
     mActive = false;
-    if (mOwnsOutputFile && (deleteOutput || !succeeded))
-        removeStudioFile(mFilePath);
-    mOwnsOutputFile = false;
-    return succeeded && !deleteOutput;
+    return kept;
+}
+
+bool CaptureMirror::closeKeeping()
+{
+    if (mFormat == captureMirrorFlac)
+        return mFlac.finish() == studioCodecOk;
+    if (mFormat == captureMirrorOpus)
+        return mOpus.finish() == studioCodecOk;
+    return finishWavPackCaptureMirror(mWavPack);
+}
+
+void CaptureMirror::discard()
+{
+    if (mFormat == captureMirrorFlac)
+        mFlac.discard();
+    else if (mFormat == captureMirrorOpus)
+        mOpus.discard();
+    else
+        discardWavPackCaptureMirror(mWavPack);
 }
 
 void CaptureMirror::reset()
 {
-    if (mActive)
-        finish(true);
-    mFilePath.clear();
+    finish(true);
     mFormat = captureMirrorNone;
     mBitsPerSample = 0;
     mChannels = 0;
-    mActive = false;
-    mOwnsOutputFile = false;
     mFailed = false;
     mTakesPcm24 = false;
-    mWavPack = nullptr;
     mIntBuffer.clear();
     mFrameCount = 0;
 }

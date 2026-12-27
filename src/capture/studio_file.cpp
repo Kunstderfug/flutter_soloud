@@ -51,6 +51,12 @@ namespace
         return wide;
     }
 
+    uint64_t fileIndex(const BY_HANDLE_FILE_INFORMATION &information)
+    {
+        return (static_cast<uint64_t>(information.nFileIndexHigh) << 32) |
+               information.nFileIndexLow;
+    }
+
     bool fileInformation(const std::string &path,
                          BY_HANDLE_FILE_INFORMATION *information)
     {
@@ -89,8 +95,79 @@ FILE *openStudioFile(const std::string &path, const char *mode)
 #endif
 }
 
-FILE *createStudioFile(const std::string &path, StudioFileCreation creation)
+bool StudioFileIdentity::setPath(const std::string &path)
 {
+    mKnown = false;
+#ifdef _WIN32
+    mPath = wideFromUtf8(path);
+#else
+    mPath = path;
+#endif
+    return !mPath.empty();
+}
+
+bool StudioFileIdentity::remember(int descriptor) noexcept
+{
+#ifdef _WIN32
+    const HANDLE handle = reinterpret_cast<HANDLE>(_get_osfhandle(descriptor));
+    BY_HANDLE_FILE_INFORMATION information;
+    mKnown = handle != INVALID_HANDLE_VALUE &&
+             GetFileInformationByHandle(handle, &information) != 0;
+    if (mKnown)
+    {
+        mVolume = information.dwVolumeSerialNumber;
+        mIndex = fileIndex(information);
+    }
+#else
+    struct stat status;
+    mKnown = fstat(descriptor, &status) == 0;
+    if (mKnown)
+    {
+        mVolume = static_cast<uint64_t>(status.st_dev);
+        mIndex = static_cast<uint64_t>(status.st_ino);
+    }
+#endif
+    return mKnown;
+}
+
+bool StudioFileIdentity::remove() noexcept
+{
+    if (!mKnown)
+        return false;
+    mKnown = false;
+#ifdef _WIN32
+    // Checked and deleted through one handle, so the file that is deleted is
+    // the file that was checked. A link is opened itself, not what it leads to.
+    const HANDLE handle = CreateFileW(
+        mPath.c_str(), DELETE | FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+        OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (handle == INVALID_HANDLE_VALUE)
+        return false;
+    BY_HANDLE_FILE_INFORMATION information;
+    FILE_DISPOSITION_INFO disposition;
+    disposition.DeleteFile = TRUE;
+    const bool removed =
+        GetFileInformationByHandle(handle, &information) != 0 &&
+        information.dwVolumeSerialNumber == mVolume &&
+        fileIndex(information) == mIndex &&
+        SetFileInformationByHandle(handle, FileDispositionInfo, &disposition,
+                                   sizeof(disposition)) != 0;
+    CloseHandle(handle);
+    return removed;
+#else
+    struct stat status;
+    return lstat(mPath.c_str(), &status) == 0 &&
+           static_cast<uint64_t>(status.st_dev) == mVolume &&
+           static_cast<uint64_t>(status.st_ino) == mIndex &&
+           unlink(mPath.c_str()) == 0;
+#endif
+}
+
+FILE *createStudioFile(const std::string &path, StudioFileCreation creation,
+                       StudioFileIdentity *identity)
+{
+    const bool usablePath = identity->setPath(path);
 #if defined(FLUTTER_SOLOUD_CAPTURE_TESTING)
     if (studioFileFaultForTesting != nullptr)
     {
@@ -102,36 +179,36 @@ FILE *createStudioFile(const std::string &path, StudioFileCreation creation)
         }
     }
 #endif
-    if (creation == studioFileReplace)
-        return openStudioFile(path, "w+b");
-    if (path.empty())
+    if (!usablePath)
     {
-        errno = ENOENT;
+        errno = path.empty() ? ENOENT : EINVAL;
         return nullptr;
     }
+    const bool replace = creation == studioFileReplace;
 #ifdef _WIN32
-    const std::wstring widePath = wideFromUtf8(path);
-    if (widePath.empty())
-    {
-        errno = EINVAL;
-        return nullptr;
-    }
     int descriptor = -1;
     const int openError = _wsopen_s(
-        &descriptor, widePath.c_str(),
-        _O_RDWR | _O_CREAT | _O_EXCL | _O_BINARY | _O_NOINHERIT, _SH_DENYNO,
-        _S_IREAD | _S_IWRITE);
+        &descriptor, identity->mPath.c_str(),
+        _O_RDWR | _O_CREAT | (replace ? _O_TRUNC : _O_EXCL) | _O_BINARY |
+            _O_NOINHERIT,
+        _SH_DENYNO, _S_IREAD | _S_IWRITE);
     if (openError != 0)
     {
         errno = openError;
         return nullptr;
     }
-    FILE *file = _fdopen(descriptor, "w+b");
 #else
     const int descriptor =
-        ::open(path.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+        ::open(path.c_str(),
+               O_RDWR | O_CREAT | (replace ? O_TRUNC : O_EXCL) | O_CLOEXEC,
+               0666);
     if (descriptor < 0)
         return nullptr;
+#endif
+    identity->remember(descriptor);
+#ifdef _WIN32
+    FILE *file = _fdopen(descriptor, "w+b");
+#else
     FILE *file = fdopen(descriptor, "w+b");
 #endif
     if (file == nullptr)
@@ -142,7 +219,7 @@ FILE *createStudioFile(const std::string &path, StudioFileCreation creation)
 #else
         ::close(descriptor);
 #endif
-        removeStudioFile(path);
+        identity->remove();
         errno = error;
     }
     return file;
@@ -167,25 +244,12 @@ bool isSameStudioFile(const std::string &first, const std::string &second)
     BY_HANDLE_FILE_INFORMATION b;
     return fileInformation(first, &a) && fileInformation(second, &b) &&
            a.dwVolumeSerialNumber == b.dwVolumeSerialNumber &&
-           a.nFileIndexHigh == b.nFileIndexHigh &&
-           a.nFileIndexLow == b.nFileIndexLow;
+           fileIndex(a) == fileIndex(b);
 #else
     struct stat a;
     struct stat b;
     return stat(first.c_str(), &a) == 0 && stat(second.c_str(), &b) == 0 &&
            a.st_dev == b.st_dev && a.st_ino == b.st_ino;
-#endif
-}
-
-bool removeStudioFile(const std::string &path)
-{
-    if (path.empty())
-        return false;
-#ifdef _WIN32
-    const std::wstring widePath = wideFromUtf8(path);
-    return !widePath.empty() && _wremove(widePath.c_str()) == 0;
-#else
-    return remove(path.c_str()) == 0;
 #endif
 }
 
@@ -224,11 +288,17 @@ StudioCodecResult studioFileErrorFromErrno(int error)
 
 StudioOutputFile::~StudioOutputFile()
 {
-    if (mFile == nullptr)
-        return;
+    if (mFile != nullptr)
+        discard();
+}
+
+void StudioOutputFile::discard() noexcept
+{
     // Closed first: Windows does not delete open files.
-    close();
-    removeStudioFile(mPath);
+    if (mFile != nullptr)
+        fclose(mFile);
+    mFile = nullptr;
+    mIdentity.remove();
 }
 
 bool StudioOutputFile::fail(int error)
@@ -243,9 +313,8 @@ StudioCodecResult StudioOutputFile::open(const std::string &path,
 {
     close();
     mError = studioCodecOk;
-    mPath = path;
     errno = 0;
-    mFile = createStudioFile(path, creation);
+    mFile = createStudioFile(path, creation, &mIdentity);
     if (mFile == nullptr)
         fail(errno);
     return mError;

@@ -257,10 +257,16 @@ FILE *createStudioFile(const std::string &path, StudioFileCreation creation,
     {
         if (published)
             name = folder + wideFromUtf8(temporaryName());
-        // DELETE from the start, so that nothing has to be opened again to
-        // delete or rename this file.
+        // Standalone temp files (studioFilePublished) need DELETE for
+        // handle-based rename and cleanup. Live capture files omit DELETE at
+        // open time so readers without FILE_SHARE_DELETE (such as Dart's
+        // _wopen) can still read the growing or paused WAV; cleanup acquires
+        // DELETE from the same open handle via ReOpenFile.
+        const DWORD access = published
+            ? (GENERIC_READ | GENERIC_WRITE | DELETE)
+            : (GENERIC_READ | GENERIC_WRITE);
         file = CreateFileW(
-            name.c_str(), GENERIC_READ | GENERIC_WRITE | DELETE,
+            name.c_str(), access,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
             creation == studioFileReplace ? CREATE_ALWAYS : CREATE_NEW,
             FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -289,10 +295,25 @@ bool StudioFilePin::remove() noexcept
 {
     FILE_DISPOSITION_INFO disposition;
     disposition.DeleteFile = TRUE;
-    const bool removed =
-        mFile != nullptr &&
-        SetFileInformationByHandle(mFile, FileDispositionInfo, &disposition,
-                                   sizeof(disposition)) != 0;
+    bool removed = false;
+    if (mFile != nullptr)
+    {
+        HANDLE target = mFile;
+        HANDLE reopened = INVALID_HANDLE_VALUE;
+        if (mRename.empty())
+        {
+            reopened = ReOpenFile(
+                mFile, DELETE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0);
+            target = reopened;
+        }
+        if (target != INVALID_HANDLE_VALUE)
+            removed = SetFileInformationByHandle(
+                          target, FileDispositionInfo, &disposition,
+                          sizeof(disposition)) != 0;
+        if (reopened != INVALID_HANDLE_VALUE)
+            CloseHandle(reopened);
+    }
     release();
     return removed;
 }
@@ -541,6 +562,8 @@ int StudioFilePin::publishCopy() noexcept
         if (closing < 0 || ::close(closing) != 0)
             error = errno;
     }
+    if (error == 0 && !copy.holdsFileNamed(copy.mName))
+        error = EEXIST;
     if (error != 0 && copy.mFile >= 0 && copy.holdsFileNamed(copy.mName))
         unlinkat(mFolder, copy.mName.c_str(), 0);
     copy.mFolder = -1; // This pin's own.

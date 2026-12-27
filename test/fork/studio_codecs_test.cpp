@@ -1192,6 +1192,27 @@ namespace
                 CHECK(temporaryFiles(gDir).empty());
             }
 
+            // One that is replaced during a copy without an I/O error fails
+            // rather than reporting success with unrelated content, and leaves
+            // the replacement intact.
+            freshPath("published.out");
+            {
+                int block = 0;
+                gSwapWithLink = false;
+                CHECK(encodeWith(opus, out,
+                                 [&](StudioFileOperation operation) {
+                                     if (operation == studioFilePublish)
+                                         return ENOTSUP;
+                                     if (operation == studioFileCopy &&
+                                         ++block == 2)
+                                         swapFile();
+                                     return 0;
+                                 }) == studioCodecInvalidArgument);
+                CHECK(block >= 2);
+                checkSwapSurvived();
+                CHECK(temporaryFiles(gDir).empty());
+            }
+
             // The move itself fails.
             freshPath("published.out");
             CHECK(encodeWith(opus, out, [&](StudioFileOperation operation) {

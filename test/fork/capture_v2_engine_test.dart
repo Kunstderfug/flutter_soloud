@@ -92,13 +92,16 @@ void main() {
       expect(start.mirrorFormat, format);
       expect(start.mirrorActive, mirrored);
       await _waitForInput(9600);
+      // Readers without delete sharing (such as Dart's Windows file open)
+      // must be able to inspect the WAV both while recording and while paused.
+      expect(File(wav).readAsBytesSync().length, greaterThanOrEqualTo(44));
       final pause = soloud.pauseCapture();
       expect(pause.flushed, isTrue);
       expect(pause.fileFrameCount, pause.takeFrameCount);
       expect(pause.mirrorFrameCount, mirrored ? pause.takeFrameCount : 0);
       final bytesPerFrame = channels.count * bits ~/ 8;
       expect(
-        File(wav).lengthSync(),
+        File(wav).readAsBytesSync().length,
         greaterThanOrEqualTo(pause.takeFrameCount * bytesPerFrame),
       );
       final resume = soloud.resumeCapture();

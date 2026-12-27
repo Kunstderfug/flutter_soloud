@@ -64,7 +64,11 @@ extern "C"
   // linked, is refused with studioCodecInvalidArgument and that file is left
   // as it was, also when it appears while encoding. The audio is written to a
   // temporary file in the same folder (".studio-*.part"), and only a finished
-  // one gets the output's name. A failed call deletes the temporary file.
+  // one is renamed to the output's name where the filesystem supports atomic
+  // no-replace rename. On filesystems that do not (such as exFAT), publication
+  // falls back to copying into a newly created destination file, which exposes
+  // a partially written output during the copy and can leave it behind after a
+  // crash. A failed call deletes the temporary file.
 
   /// Writes a mono or stereo 24-bit PCM or 32-bit float WAV as FLAC.
   /// [bitsPerSample] must be 24. 24-bit samples are copied exactly; float

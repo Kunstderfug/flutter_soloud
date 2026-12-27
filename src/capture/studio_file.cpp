@@ -6,6 +6,15 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+
+#include <fcntl.h>
+#include <io.h>
+#include <share.h>
+#include <sys/stat.h>
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 #include "studio_file.h"
@@ -41,6 +50,24 @@ namespace
         wide.resize(static_cast<size_t>(length) - 1);
         return wide;
     }
+
+    bool fileInformation(const std::string &path,
+                         BY_HANDLE_FILE_INFORMATION *information)
+    {
+        const std::wstring widePath = wideFromUtf8(path);
+        if (widePath.empty())
+            return false;
+        const HANDLE handle = CreateFileW(
+            widePath.c_str(), FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle == INVALID_HANDLE_VALUE)
+            return false;
+        const bool known =
+            GetFileInformationByHandle(handle, information) != 0;
+        CloseHandle(handle);
+        return known;
+    }
 }
 #endif
 
@@ -59,6 +86,94 @@ FILE *openStudioFile(const std::string &path, const char *mode)
     return _wfopen(widePath.c_str(), wideMode.c_str());
 #else
     return fopen(path.c_str(), mode);
+#endif
+}
+
+FILE *createStudioFile(const std::string &path, StudioFileCreation creation)
+{
+#if defined(FLUTTER_SOLOUD_CAPTURE_TESTING)
+    if (studioFileFaultForTesting != nullptr)
+    {
+        const int injected = studioFileFaultForTesting(studioFileOpen);
+        if (injected != 0)
+        {
+            errno = injected;
+            return nullptr;
+        }
+    }
+#endif
+    if (creation == studioFileReplace)
+        return openStudioFile(path, "w+b");
+    if (path.empty())
+    {
+        errno = ENOENT;
+        return nullptr;
+    }
+#ifdef _WIN32
+    const std::wstring widePath = wideFromUtf8(path);
+    if (widePath.empty())
+    {
+        errno = EINVAL;
+        return nullptr;
+    }
+    int descriptor = -1;
+    const int openError = _wsopen_s(
+        &descriptor, widePath.c_str(),
+        _O_RDWR | _O_CREAT | _O_EXCL | _O_BINARY | _O_NOINHERIT, _SH_DENYNO,
+        _S_IREAD | _S_IWRITE);
+    if (openError != 0)
+    {
+        errno = openError;
+        return nullptr;
+    }
+    FILE *file = _fdopen(descriptor, "w+b");
+#else
+    const int descriptor =
+        ::open(path.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+    if (descriptor < 0)
+        return nullptr;
+    FILE *file = fdopen(descriptor, "w+b");
+#endif
+    if (file == nullptr)
+    {
+        const int error = errno;
+#ifdef _WIN32
+        _close(descriptor);
+#else
+        ::close(descriptor);
+#endif
+        removeStudioFile(path);
+        errno = error;
+    }
+    return file;
+}
+
+bool studioFileExists(const std::string &path)
+{
+#ifdef _WIN32
+    const std::wstring widePath = wideFromUtf8(path);
+    return !widePath.empty() &&
+           GetFileAttributesW(widePath.c_str()) != INVALID_FILE_ATTRIBUTES;
+#else
+    struct stat status;
+    return lstat(path.c_str(), &status) == 0;
+#endif
+}
+
+bool isSameStudioFile(const std::string &first, const std::string &second)
+{
+#ifdef _WIN32
+    BY_HANDLE_FILE_INFORMATION a;
+    BY_HANDLE_FILE_INFORMATION b;
+    return fileInformation(first, &a) && fileInformation(second, &b) &&
+           a.dwVolumeSerialNumber == b.dwVolumeSerialNumber &&
+           a.nFileIndexHigh == b.nFileIndexHigh &&
+           a.nFileIndexLow == b.nFileIndexLow;
+#else
+    struct stat a;
+    struct stat b;
+    return stat(first.c_str(), &a) == 0 && stat(second.c_str(), &b) == 0 &&
+           a.st_dev == b.st_dev && a.st_ino == b.st_ino;
 #endif
 }
 
@@ -100,6 +215,8 @@ StudioCodecResult studioFileErrorFromErrno(int error)
     if (error == EDQUOT)
         return studioCodecDiskFull;
 #endif
+    if (error == EEXIST)
+        return studioCodecInvalidArgument;
     if (error == ENOMEM || error == EMFILE || error == ENFILE)
         return studioCodecResourceLimit;
     return studioCodecIoError;
@@ -107,7 +224,11 @@ StudioCodecResult studioFileErrorFromErrno(int error)
 
 StudioOutputFile::~StudioOutputFile()
 {
+    if (mFile == nullptr)
+        return;
+    // Closed first: Windows does not delete open files.
     close();
+    removeStudioFile(mPath);
 }
 
 bool StudioOutputFile::fail(int error)
@@ -117,12 +238,14 @@ bool StudioOutputFile::fail(int error)
     return false;
 }
 
-StudioCodecResult StudioOutputFile::open(const std::string &path)
+StudioCodecResult StudioOutputFile::open(const std::string &path,
+                                         StudioFileCreation creation)
 {
     close();
     mError = studioCodecOk;
+    mPath = path;
     errno = 0;
-    mFile = openStudioFile(path, "w+b");
+    mFile = createStudioFile(path, creation);
     if (mFile == nullptr)
         fail(errno);
     return mError;

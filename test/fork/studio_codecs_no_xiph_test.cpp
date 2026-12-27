@@ -1,5 +1,5 @@
-// In a build without the Xiph libraries every Studio codec says so, and
-// capture refuses the FLAC and Opus mirrors before anything is opened.
+// In a build without the Xiph and WavPack libraries every Studio codec says
+// so, and capture refuses the mirrors before anything is opened.
 #include "../../src/capture/capture_format.h"
 #include "../../src/capture/capture_mirror.h"
 #include "../../src/fork/fork_bindings.h"
@@ -33,6 +33,17 @@ int main()
         assert(unavailable.prepare("a.m", format, 48000, 1));
         assert(!unavailable.active());
         assert(unavailable.failed());
+    }
+    format.mirrorFormat = captureMirrorFlac;
+    assert(validateCaptureFormat(format, 96001, 1, "a.wav", "a.m") ==
+           audioFormatNotSupported);
+    for (const unsigned int bits : {16u, 24u, 32u})
+    {
+        format.wavBitsPerSample = 32;
+        format.mirrorFormat = captureMirrorWavPack;
+        format.mirrorBitsPerSample = bits;
+        assert(validateCaptureFormat(format, 48000, 1, "a.wav", "a.m") ==
+               audioFormatNotSupported);
     }
     return 0;
 }

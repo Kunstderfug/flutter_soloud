@@ -75,6 +75,7 @@ bool prepareWavPackCaptureMirror(const std::string &filePath,
                                  unsigned int sampleRate,
                                  unsigned int channels,
                                  unsigned int bitsPerSample,
+                                 StudioFileCreation creation,
                                  void **outEncoder)
 {
     if (outEncoder == nullptr || filePath.empty() || sampleRate == 0 ||
@@ -88,7 +89,7 @@ bool prepareWavPackCaptureMirror(const std::string &filePath,
     encoder->channels = channels;
     encoder->bitsPerSample = bitsPerSample;
     encoder->isFloat = bitsPerSample == 32;
-    encoder->file = openStudioFile(filePath, "wb");
+    encoder->file = createStudioFile(filePath, creation);
     if (encoder->file == nullptr)
     {
         delete encoder;
@@ -99,6 +100,7 @@ bool prepareWavPackCaptureMirror(const std::string &filePath,
     if (encoder->context == nullptr)
     {
         fclose(encoder->file);
+        removeStudioFile(filePath);
         delete encoder;
         return false;
     }
@@ -118,6 +120,7 @@ bool prepareWavPackCaptureMirror(const std::string &filePath,
     {
         WavpackCloseFile(encoder->context);
         fclose(encoder->file);
+        removeStudioFile(filePath);
         delete encoder;
         return false;
     }
@@ -224,7 +227,8 @@ bool finishWavPackCaptureMirror(void *opaque)
 }
 #else
 bool prepareWavPackCaptureMirror(const std::string &, unsigned int,
-                                 unsigned int, unsigned int, void **)
+                                 unsigned int, unsigned int,
+                                 StudioFileCreation, void **)
 {
     return false;
 }

@@ -16,10 +16,13 @@ Future<OutputBuffer> testInputCapture() async {
   await initialize();
 
   try {
-    final devices = SoLoud.instance.listCaptureDevices();
+    final devices = SoLoud.instance.listCaptureDevicesV2();
     assert(devices.isNotEmpty, 'No capture devices were found');
     final device = devices.first;
     output.writeln('Using capture device: ${device.name}');
+    // The V2 call refuses stereo from a mono input.
+    final channels =
+        device.nativeChannels == 1 ? Channels.mono : Channels.stereo;
 
     final directory = await getTemporaryDirectory();
     final runId = DateTime.now().microsecondsSinceEpoch;
@@ -42,6 +45,7 @@ Future<OutputBuffer> testInputCapture() async {
       final start = mirrorFormat == SoLoudCaptureMirrorFormat.opus
           ? SoLoud.instance.startCaptureV2(
               wavFile.path,
+              channels: channels,
               inputGainDb: 6,
               device: device,
               mirrorPath: mirrorFile?.path,
@@ -50,7 +54,7 @@ Future<OutputBuffer> testInputCapture() async {
           : SoLoud.instance.startCapture(
               wavFile.path,
               sampleRate: 48000,
-              channels: Channels.stereo,
+              channels: channels,
               bufferSizeFrames: 256,
               inputGainDb: 6,
               device: device,
@@ -59,7 +63,10 @@ Future<OutputBuffer> testInputCapture() async {
               mirrorBitsPerSample: 24,
             );
       assert(start.sampleRate == 48000, 'Capture did not start at 48 kHz');
-      assert(start.channels == 2, 'Capture did not start in stereo');
+      assert(
+        start.channels == channels.count,
+        'Capture did not start with the channels asked for',
+      );
       assert(SoLoud.instance.isCaptureRecording, 'Capture did not start');
 
       await delay(750);

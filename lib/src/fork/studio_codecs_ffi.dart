@@ -40,7 +40,11 @@ StudioOpusFileInfo _info(native.StudioOpusInfo info) => StudioOpusFileInfo(
 /// a 24-bit recording. [bitsPerSample] must be 24. Runs until the file is
 /// written, so call it on a worker isolate; no engine is needed there.
 ///
-/// Throws [StudioCodecException] and deletes [flacPath] on failure.
+/// [flacPath] must be a new file. When one exists there already, [wavPath]
+/// itself under any name included, this throws
+/// [StudioCodecError.invalidArgument] and leaves that file as it was. Any
+/// other failure also throws a [StudioCodecException] and deletes the
+/// unfinished [flacPath].
 void studioEncodeWavToFlac(
   String wavPath,
   String flacPath, {
@@ -66,7 +70,11 @@ void studioEncodeWavToFlac(
 /// bits per second. Runs until the file is written, so call it on a worker
 /// isolate; no engine is needed there.
 ///
-/// Throws [StudioCodecException] and deletes [opusPath] on failure.
+/// [opusPath] must be a new file. When one exists there already, [wavPath]
+/// itself under any name included, this throws
+/// [StudioCodecError.invalidArgument] and leaves that file as it was. Any
+/// other failure also throws a [StudioCodecException] and deletes the
+/// unfinished [opusPath].
 void studioEncodeWavToOpus(
   String wavPath,
   String opusPath, {

@@ -4,7 +4,7 @@ enum StudioCodecError {
   /// Not a failure; never thrown.
   ok,
 
-  /// An empty path, equal input and output paths, or a closed decoder.
+  /// An empty path, an output file that exists already, or a closed decoder.
   invalidArgument,
 
   /// The source is not the expected format or is damaged, or a codec refused

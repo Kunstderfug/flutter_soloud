@@ -1,6 +1,7 @@
 #include "flac_file_encoder.h"
 
 #if !defined(NO_XIPH_LIBS)
+#include <FLAC/format.h>
 #include <FLAC/stream_encoder.h>
 
 struct FlacFileEncoder::State
@@ -56,13 +57,21 @@ struct FlacFileEncoder::State
     }
 };
 
+bool FlacFileEncoder::supportsSampleRate(unsigned int sampleRate)
+{
+    return sampleRate > 0 && FLAC__format_sample_rate_is_subset(sampleRate);
+}
+
 StudioCodecResult FlacFileEncoder::open(const std::string &path,
                                         unsigned int sampleRate,
                                         unsigned int channels,
-                                        unsigned int bitsPerSample)
+                                        unsigned int bitsPerSample,
+                                        StudioFileCreation creation)
 {
     if (mState != nullptr)
         return studioCodecInvalidArgument;
+    if (!supportsSampleRate(sampleRate))
+        return studioCodecUnsupported;
     auto state = std::make_unique<State>();
     state->encoder = FLAC__stream_encoder_new();
     if (state->encoder == nullptr)
@@ -73,7 +82,7 @@ StudioCodecResult FlacFileEncoder::open(const std::string &path,
                                                   bitsPerSample) ||
         !FLAC__stream_encoder_set_compression_level(state->encoder, 3))
         return studioCodecUnsupported;
-    const StudioCodecResult opened = state->file.open(path);
+    const StudioCodecResult opened = state->file.open(path, creation);
     if (opened != studioCodecOk)
         return opened;
     const auto status = FLAC__stream_encoder_init_stream(
@@ -81,13 +90,10 @@ StudioCodecResult FlacFileEncoder::open(const std::string &path,
         state.get());
     if (status != FLAC__STREAM_ENCODER_INIT_STATUS_OK)
     {
-        const StudioCodecResult result =
-            status == FLAC__STREAM_ENCODER_INIT_STATUS_ENCODER_ERROR
-                ? state->failure()
-                : studioCodecUnsupported;
-        state.reset();
-        removeStudioFile(path);
-        return result;
+        // [state] deletes the file it created.
+        return status == FLAC__STREAM_ENCODER_INIT_STATUS_ENCODER_ERROR
+                   ? state->failure()
+                   : studioCodecUnsupported;
     }
     mState = std::move(state);
     return studioCodecOk;
@@ -130,8 +136,16 @@ struct FlacFileEncoder::State
 {
 };
 
+// libFLAC's own rule.
+bool FlacFileEncoder::supportsSampleRate(unsigned int sampleRate)
+{
+    return sampleRate > 0 && sampleRate <= 655350 &&
+           (sampleRate <= 65535 || sampleRate % 10 == 0);
+}
+
 StudioCodecResult FlacFileEncoder::open(const std::string &, unsigned int,
-                                        unsigned int, unsigned int)
+                                        unsigned int, unsigned int,
+                                        StudioFileCreation)
 {
     return studioCodecUnsupported;
 }

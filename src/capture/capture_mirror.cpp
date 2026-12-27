@@ -54,6 +54,10 @@ bool CaptureMirror::prepare(const std::string &filePath,
         return true;
     }
 
+    // The encoders clean up after an open that fails, so there is nothing to
+    // delete here until one succeeds.
+    const StudioFileCreation creation =
+        format.strict ? studioFileNew : studioFileReplace;
     try
     {
         if (opus)
@@ -66,22 +70,22 @@ bool CaptureMirror::prepare(const std::string &filePath,
         {
             mTakesPcm24 = format.strict;
             mActive = mFlac.open(filePath, sampleRate, channels,
-                                 mBitsPerSample) == studioCodecOk;
+                                 mBitsPerSample, creation) == studioCodecOk;
         }
         else
         {
             mTakesPcm24 = format.wavBitsPerSample == 24;
             mActive = prepareWavPackCaptureMirror(
-                filePath, sampleRate, channels, mBitsPerSample, &mWavPack);
+                filePath, sampleRate, channels, mBitsPerSample, creation,
+                &mWavPack);
         }
     }
     catch (...)
     {
         mActive = false;
     }
+    mOwnsOutputFile = mActive;
     mFailed = !mActive;
-    if (mFailed)
-        removeStudioFile(filePath);
     return true;
 }
 
@@ -179,8 +183,9 @@ bool CaptureMirror::finish(bool deleteOutput)
     }
     mWavPack = nullptr;
     mActive = false;
-    if (deleteOutput || !succeeded)
+    if (mOwnsOutputFile && (deleteOutput || !succeeded))
         removeStudioFile(mFilePath);
+    mOwnsOutputFile = false;
     return succeeded && !deleteOutput;
 }
 
@@ -193,6 +198,7 @@ void CaptureMirror::reset()
     mBitsPerSample = 0;
     mChannels = 0;
     mActive = false;
+    mOwnsOutputFile = false;
     mFailed = false;
     mTakesPcm24 = false;
     mWavPack = nullptr;

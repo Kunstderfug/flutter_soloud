@@ -7236,14 +7236,22 @@ interface class SoLoud with _SoLoudForkApi {
   /// [captureLevelSnapshot] shows clipping a 24-bit file cannot hold.
   ///
   /// A mirror file is written when [mirrorFormat] is not `none`. FLAC needs
-  /// [mirrorBitsPerSample] 24. Opus needs a [sampleRate] of 48000 and a
+  /// [mirrorBitsPerSample] 24 and a [sampleRate] up to 65535, or a multiple of
+  /// 10 up to 655350. Opus needs a [sampleRate] of 48000 and a
   /// [mirrorBitrate] of 6000 to 510000 bits per second. The Opus and FLAC
   /// mirrors hold the same 24-bit samples as a 24-bit WAV would.
   ///
   /// A combination that cannot be recorded exactly as asked throws a
-  /// [SoLoudCppException] before any file or device is opened. When only the
-  /// mirror file cannot be created, recording starts without it: check
-  /// [SoLoudCaptureStartResult.mirrorActive].
+  /// [SoLoudCppException] before any file or device is opened. Stereo from an
+  /// input with one channel is refused too; see [CaptureDevice.nativeChannels].
+  /// An input that runs at another rate is converted to [sampleRate].
+  ///
+  /// [path] and [mirrorPath] must both be new files. When a file exists at
+  /// either, or both lead to the same file, this throws a
+  /// [SoLoudInvalidParameterException] and no existing file is changed.
+  ///
+  /// When storage fails for the mirror file only, recording starts without it:
+  /// check [SoLoudCaptureStartResult.mirrorActive].
   SoLoudCaptureStartResult startCaptureV2(
     String path, {
     int sampleRate = 48000,
@@ -7270,7 +7278,8 @@ interface class SoLoud with _SoLoudForkApi {
     mirrorBitrate: mirrorBitrate,
   );
 
-  /// [startCaptureAndPlay] with the file formats of [startCaptureV2].
+  /// [startCaptureAndPlay] with the file formats and rules of
+  /// [startCaptureV2]. [volume], [pan] and [inputGainDb] must be finite.
   SoLoudCapturePlaybackStartResult startCaptureAndPlayV2(
     String path,
     AudioSource sound, {

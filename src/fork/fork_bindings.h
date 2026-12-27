@@ -58,17 +58,21 @@ extern "C"
   // Studio file codecs (src/fork/studio_codecs.cpp). No engine or audio device
   // is required and any thread may call them. Paths are UTF-8. Memory use does
   // not grow with the length of the file.
+  //
+  // The encoders only ever create their output. A path where a file already
+  // exists, the input itself included and however the path is spelled or
+  // linked, is refused with studioCodecInvalidArgument and that file is left
+  // as it was. A failed call deletes the file it created and no other.
 
   /// Writes a mono or stereo 24-bit PCM or 32-bit float WAV as FLAC.
   /// [bitsPerSample] must be 24. 24-bit samples are copied exactly; float
-  /// samples are converted like a 24-bit recording. A failed call deletes the
-  /// output file.
+  /// samples are converted like a 24-bit recording. [flacPath] must not exist.
   FFI_PLUGIN_EXPORT enum StudioCodecResult studioEncodeWavToFlac(
       const char *wavPath, const char *flacPath, uint32_t bitsPerSample);
 
   /// Writes a 48 kHz mono or stereo 24-bit PCM or 32-bit float WAV as Ogg Opus
   /// with exactly the same number of frames. [bitrate] is 6000 to 510000 bits
-  /// per second. A failed call deletes the output file.
+  /// per second. [opusPath] must not exist.
   FFI_PLUGIN_EXPORT enum StudioCodecResult studioEncodeWavToOpus(
       const char *wavPath, const char *opusPath, uint32_t bitrate);
 
@@ -116,6 +120,8 @@ extern "C"
   /// array and [count] of them are set; [available] is how many devices there
   /// are. Ids are the ones startCapture() and startCaptureV2() take. Release
   /// the names with freeListCaptureDevicesV2(); the arrays stay the caller's.
+  /// The arrays may be null when [capacity] is 0. Arrays and counters that
+  /// overlap are refused with invalidParameter and nothing is written.
   FFI_PLUGIN_EXPORT enum PlayerErrors listCaptureDevicesV2(
       char **names, unsigned int *ids, unsigned int *isDefault,
       unsigned int *nativeChannels, unsigned int capacity, unsigned int *count,
@@ -150,11 +156,24 @@ extern "C"
 
   /// startCapture() with the file format spelled out. [wavBitsPerSample] is
   /// 24 (PCM) or 32 (float). [mirrorFormat] is 0 none, 1 FLAC, 2 WavPack or
-  /// 3 Ogg Opus. A FLAC mirror needs [mirrorBitsPerSample] 24. An Opus mirror
-  /// needs 48000 Hz and [mirrorBitrate] from 6000 to 510000 bits per second;
-  /// the others ignore the bitrate. A format that cannot be recorded exactly
-  /// as asked is refused before any file or device is opened:
-  /// invalidParameter, audioFormatNotSupported, or xiphLibsNotFound.
+  /// 3 Ogg Opus. A FLAC mirror needs [mirrorBitsPerSample] 24 and a rate of
+  /// FLAC's streamable subset: up to 65535 Hz, or a multiple of 10 up to
+  /// 655350 Hz. An Opus mirror needs 48000 Hz and [mirrorBitrate] from 6000 to
+  /// 510000 bits per second; the others ignore the bitrate. A format that
+  /// cannot be recorded exactly as asked is refused before any file or device
+  /// is opened: invalidParameter, audioFormatNotSupported (also WavPack in a
+  /// build without it), or xiphLibsNotFound.
+  ///
+  /// Both files must be new. An existing file at either path, or a mirror path
+  /// that leads to the WAV, is refused with invalidParameter; existing files
+  /// are never changed. Only when storage fails for the mirror does the WAV
+  /// record alone, with [mirrorActive] 0.
+  ///
+  /// More [channels] than the input has are refused with
+  /// audioFormatNotSupported, so a mono input cannot make a stereo file; mono
+  /// from a stereo input is fine. The input's own sample rate may differ from
+  /// [sampleRate], for example a 44.1 kHz microphone recorded at 48 kHz: that
+  /// conversion is intended and supported.
   FFI_PLUGIN_EXPORT enum PlayerErrors
   startCaptureV2(char *path, unsigned int sampleRate, unsigned int channels,
                  unsigned int bufferSizeFrames, float inputGainDb,
@@ -166,7 +185,9 @@ extern "C"
                  uint64_t *captureStartHostTimeNanos,
                  unsigned int *actualMirrorFormat, unsigned int *mirrorActive);
 
-  /// startCaptureAndPlay() with the file format of startCaptureV2().
+  /// startCaptureAndPlay() with the file format and rules of startCaptureV2().
+  /// A volume, pan, position or gain that is not a finite number is refused
+  /// with invalidParameter before any file or device is opened.
   FFI_PLUGIN_EXPORT enum PlayerErrors startCaptureAndPlayV2(
       char *path, unsigned int soundHash, unsigned int busId,
       unsigned int sampleRate, unsigned int channels,

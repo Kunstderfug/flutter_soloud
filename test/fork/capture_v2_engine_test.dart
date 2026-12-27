@@ -1,6 +1,7 @@
-// startCaptureV2 with the real engine and the default input device: 24-bit
-// and float WAVs with FLAC and Opus mirrors through a pause, and refused
-// format combinations that leave no file behind.
+// startCaptureV2 with the real engine and input device: 24-bit and
+// float WAVs with FLAC and Opus mirrors through a pause, recording along
+// with playback, and refused formats, paths and numbers that leave no file
+// behind and no existing file changed.
 @Tags(['device'])
 @TestOn('vm')
 library;
@@ -15,12 +16,22 @@ import '../support/sounds.dart';
 
 late Directory _dir;
 
+/// The default input, or the first stereo one when [channels] is stereo and
+/// the default is mono. Null when there is none to record that from.
+CaptureDevice? _inputFor(Channels channels) {
+  final devices = SoLoud.instance.listCaptureDevicesV2();
+  bool fits(CaptureDevice device) =>
+      channels == Channels.mono || device.nativeChannels != 1;
+  return devices.where((d) => d.isDefault && fits(d)).firstOrNull ??
+      devices.where(fits).firstOrNull;
+}
+
 /// Waits until the take holds more than [frames] frames.
 Future<void> _waitForInput(int frames) async {
   final deadline = DateTime.now().add(const Duration(seconds: 5));
   while (SoLoud.instance.captureClockSnapshot().inputDeviceFrame <= frames) {
     if (DateTime.now().isAfter(deadline)) {
-      fail('no input from the default capture device');
+      fail('no input from the capture device');
     }
     await Future<void>.delayed(const Duration(milliseconds: 10));
   }
@@ -59,6 +70,11 @@ void main() {
   ]) {
     final name = '${channels.name}_${bits}_${format.name}';
     test('$bits-bit ${channels.name} WAV with ${format.name}', () async {
+      final device = _inputFor(channels);
+      if (device == null) {
+        markTestSkipped('no ${channels.name} input here');
+        return;
+      }
       final soloud = SoLoud.instance;
       final wav = '${_dir.path}/$name.wav';
       final mirrored = format != SoLoudCaptureMirrorFormat.none;
@@ -66,6 +82,7 @@ void main() {
       final start = soloud.startCaptureV2(
         wav,
         channels: channels,
+        device: device,
         wavBitsPerSample: bits,
         mirrorPath: mirrored ? mirror : null,
         mirrorFormat: format,
@@ -133,6 +150,13 @@ void main() {
         mirrorFormat: SoLoudCaptureMirrorFormat.flac,
         mirrorBitsPerSample: 16,
       ),
+      () => soloud.startCaptureV2(
+        wav,
+        channels: Channels.mono,
+        sampleRate: 96001,
+        mirrorPath: mirror,
+        mirrorFormat: SoLoudCaptureMirrorFormat.flac,
+      ),
     ]) {
       expect(start, throwsA(isA<SoLoudException>()));
       expect(soloud.isCaptureRecording, isFalse);
@@ -140,8 +164,157 @@ void main() {
       expect(File(mirror).existsSync(), isFalse);
     }
     // And the engine still records afterwards.
-    soloud.startCaptureV2(wav);
+    soloud.startCaptureV2(wav, channels: Channels.mono);
     await _waitForInput(0);
     expect(soloud.stopCapture().frameCount, greaterThan(0));
+  });
+
+  test('stereo on a mono input is refused', () {
+    final soloud = SoLoud.instance;
+    final mono = soloud
+        .listCaptureDevicesV2()
+        .where((device) => device.nativeChannels == 1)
+        .firstOrNull;
+    if (mono == null) {
+      markTestSkipped('no mono input here');
+      return;
+    }
+    final wav = '${_dir.path}/mono_input.wav';
+    expect(
+      () => soloud.startCaptureV2(wav, device: mono),
+      throwsA(isA<SoLoudAudioFormatNotSupportedCppException>()),
+    );
+    expect(soloud.isCaptureRecording, isFalse);
+    expect(File(wav).existsSync(), isFalse);
+  });
+
+  test('an earlier take is safe under every name', () async {
+    final soloud = SoLoud.instance;
+    final take = File('${_dir.path}/earlier.wav');
+    soloud.startCaptureV2(take.path, channels: Channels.mono);
+    await _waitForInput(4800);
+    soloud.stopCapture();
+    final original = take.readAsBytesSync();
+
+    final link = '${_dir.path}/earlier_link.wav';
+    Link(link).createSync(take.path);
+    final aliases = [take.path, '${_dir.path}/./earlier.wav', link];
+    if (!Platform.isWindows) {
+      final hard = '${_dir.path}/earlier_hard.wav';
+      expect(Process.runSync('ln', [take.path, hard]).exitCode, 0);
+      aliases.add(hard);
+    }
+    final upper = '${_dir.path}/EARLIER.WAV';
+    if (File(upper).existsSync()) aliases.add(upper);
+
+    final wav = '${_dir.path}/later.wav';
+    final mirror = '${_dir.path}/later.mirror';
+    for (final format in [
+      SoLoudCaptureMirrorFormat.flac,
+      SoLoudCaptureMirrorFormat.opus,
+    ]) {
+      for (final alias in aliases) {
+        for (final (wavPath, mirrorPath) in [
+          (alias, mirror),
+          (wav, alias),
+          // The mirror leading to this take's own WAV.
+          (wav, '${_dir.path}/./later.wav'),
+        ]) {
+          expect(
+            () => soloud.startCaptureV2(
+              wavPath,
+              channels: Channels.mono,
+              mirrorPath: mirrorPath,
+              mirrorFormat: format,
+            ),
+            throwsA(isA<SoLoudInvalidParameterException>()),
+          );
+          expect(soloud.isCaptureRecording, isFalse);
+          expect(take.readAsBytesSync(), original);
+          expect(File(wav).existsSync(), isFalse);
+          expect(File(mirror).existsSync(), isFalse);
+        }
+      }
+    }
+  });
+
+  test('the first exports keep the take when the mirror is the take', () async {
+    final soloud = SoLoud.instance;
+    final wav = '${_dir.path}/v1.wav';
+    final start = soloud.startCapture(
+      wav,
+      channels: Channels.mono,
+      mirrorPath: '${_dir.path}/./v1.wav',
+      mirrorFormat: SoLoudCaptureMirrorFormat.flac,
+    );
+    expect(start.mirrorActive, isFalse);
+    await _waitForInput(4800);
+    final stop = soloud.stopCapture();
+    expect(stop.mirrorSucceeded, isFalse);
+    expect(stop.writerFailed, isFalse);
+    expect(File(wav).lengthSync(), greaterThan(stop.frameCount * 4));
+  });
+
+  test('records along with playback from the given position', () async {
+    final soloud = SoLoud.instance;
+    final sound = await loadTestSound(duration: const Duration(seconds: 5));
+    final wav = '${_dir.path}/along.wav';
+    final mirror = '${_dir.path}/along.opus';
+    final start = soloud.startCaptureAndPlayV2(
+      wav,
+      sound,
+      channels: Channels.mono,
+      volume: 0.05,
+      startAt: const Duration(seconds: 1),
+      mirrorPath: mirror,
+      mirrorFormat: SoLoudCaptureMirrorFormat.opus,
+    );
+    final handle = SoundHandle(start.handle);
+    expect(start.mirrorActive, isTrue);
+    expect(soloud.getIsValidVoiceHandle(handle), isTrue);
+    expect(soloud.getPause(handle), isFalse);
+    await _waitForInput(24000);
+    expect(
+      soloud.getPosition(handle),
+      greaterThan(const Duration(seconds: 1)),
+    );
+    await soloud.stop(handle);
+    final stop = soloud.stopCapture();
+    expect(stop.writerFailed, isFalse);
+    expect(stop.mirrorSucceeded, isTrue);
+    expect(studioCountOpusFrames(mirror).playableFrames, stop.frameCount);
+  });
+
+  test('numbers that are not finite start neither', () async {
+    final soloud = SoLoud.instance;
+    final sound = await loadTestSound();
+    final wav = '${_dir.path}/not_finite.wav';
+    for (final bad in [double.nan, double.infinity, double.negativeInfinity]) {
+      for (final start in [
+        () => soloud.startCaptureAndPlayV2(
+          wav,
+          sound,
+          channels: Channels.mono,
+          volume: bad,
+        ),
+        () => soloud.startCaptureAndPlayV2(
+          wav,
+          sound,
+          channels: Channels.mono,
+          pan: bad,
+        ),
+        () => soloud.startCaptureAndPlayV2(
+          wav,
+          sound,
+          channels: Channels.mono,
+          inputGainDb: bad,
+        ),
+      ]) {
+        expect(start, throwsA(anything));
+        expect(soloud.isCaptureRecording, isFalse);
+        expect(soloud.getActiveVoiceCount(), 0);
+        expect(File(wav).existsSync(), isFalse);
+      }
+    }
   });
 }

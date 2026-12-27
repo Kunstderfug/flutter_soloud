@@ -13,7 +13,7 @@
 typedef enum StudioCodecResult
 {
   studioCodecOk = 0,
-  /// A null or empty path, equal input and output paths, an unknown handle.
+  /// A null or empty path, an output that exists already, an unknown handle.
   studioCodecInvalidArgument = 1,
   /// The source is not the expected format or is damaged, or a codec refused
   /// the audio.

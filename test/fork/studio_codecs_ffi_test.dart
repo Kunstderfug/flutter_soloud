@@ -165,6 +165,25 @@ void main() {
     );
   });
 
+  test('an existing output is refused and left as it was', () {
+    final wav = File('${dir.path}/existing.wav')
+      ..writeAsBytesSync(_wav24(4800, 1));
+    final original = wav.readAsBytesSync();
+    final link = '${dir.path}/existing_link.wav';
+    Link(link).createSync(wav.path);
+    for (final output in [wav.path, '${dir.path}/./existing.wav', link]) {
+      expect(
+        () => studioEncodeWavToFlac(wav.path, output),
+        _fails(StudioCodecError.invalidArgument),
+      );
+      expect(
+        () => studioEncodeWavToOpus(wav.path, output),
+        _fails(StudioCodecError.invalidArgument),
+      );
+      expect(wav.readAsBytesSync(), original);
+    }
+  });
+
   test('a closed decoder refuses to read', () {
     final wav = '${dir.path}/a.wav';
     final opus = '${dir.path}/a.opus';

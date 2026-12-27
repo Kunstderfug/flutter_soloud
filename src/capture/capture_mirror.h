@@ -15,7 +15,8 @@ class CaptureMirror
 {
 public:
     // Always true: a mirror that cannot be opened is failed(), and the
-    // session records without it.
+    // session records without it. Only a file this call created or opened is
+    // ever deleted. With a strict format the file must not exist yet.
     bool prepare(const std::string &filePath, const CaptureFormat &format,
                  unsigned int sampleRate, unsigned int channels);
     // The 32-bit float input, for a mirror that does not take 24-bit samples.
@@ -42,6 +43,8 @@ private:
     unsigned int mBitsPerSample = 0;
     unsigned int mChannels = 0;
     bool mActive = false;
+    // Whether the file at mFilePath is this mirror's to delete.
+    bool mOwnsOutputFile = false;
     bool mFailed = false;
     bool mTakesPcm24 = false;
     FlacFileEncoder mFlac;

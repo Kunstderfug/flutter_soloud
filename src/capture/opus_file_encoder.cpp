@@ -179,12 +179,9 @@ StudioCodecResult OpusFileEncoder::open(const std::string &path,
     if (result != studioCodecOk)
         return result;
     result = state->writeHeaders();
+    // [state] deletes the file it created.
     if (result != studioCodecOk)
-    {
-        state.reset();
-        removeStudioFile(path);
         return result;
-    }
     mState = std::move(state);
     return studioCodecOk;
 }

@@ -1,6 +1,6 @@
 // listCaptureDevicesV2 at the native boundary: the caller's capacity is
-// respected, the names are the caller's to free, and null arguments are
-// refused. Works with any number of input devices, also none.
+// respected, the names are the caller's to free, and null or overlapping
+// arguments are refused. Works with any number of input devices, also none.
 @TestOn('vm')
 library;
 
@@ -92,6 +92,58 @@ void main() {
     expect(v2.map((d) => (d.id, d.name)), v1.map((d) => (d.id, d.name)));
     expect(v2.map((d) => d.isDefault), v1.map((d) => d.isDefault));
     expect(v1.map((d) => d.nativeChannels), everyElement(0));
+  });
+
+  test('overlapping arguments are refused and nothing is written', () {
+    using((arena) {
+      const capacity = 4;
+      final names = arena<ffi.Pointer<ffi.Char>>(capacity);
+      // One block for everything else, all guards.
+      final block = arena<ffi.UnsignedInt>(32);
+      void refused(
+        ffi.Pointer<ffi.Pointer<ffi.Char>> names,
+        ffi.Pointer<ffi.UnsignedInt> ids,
+        ffi.Pointer<ffi.UnsignedInt> isDefault,
+        ffi.Pointer<ffi.UnsignedInt> channels,
+        int capacity,
+        ffi.Pointer<ffi.UnsignedInt> count,
+        ffi.Pointer<ffi.UnsignedInt> available,
+      ) {
+        for (var i = 0; i < 32; i++) {
+          block[i] = _guard;
+        }
+        expect(
+          native.listCaptureDevicesV2(
+            names,
+            ids,
+            isDefault,
+            channels,
+            capacity,
+            count,
+            available,
+          ),
+          native.PlayerErrors.invalidParameter,
+        );
+        expect([for (var i = 0; i < 32; i++) block[i]], everyElement(_guard));
+      }
+
+      final a = block;
+      final b = block + 4;
+      final c = block + 8;
+      final n = block + 12;
+      final m = block + 13;
+      // One counter for both, also without any arrays.
+      final none = ffi.nullptr;
+      refused(none, none, none, none, 0, n, n);
+      refused(names, a, b, c, capacity, n, n);
+      // The same array twice, or reaching into the next one.
+      refused(names, a, a, c, capacity, n, m);
+      refused(names, a, block + 3, c, capacity, n, m);
+      refused(block.cast(), a, b, c, capacity, n, m);
+      // A counter inside an array.
+      refused(names, a, b, c, capacity, block + 11, m);
+      refused(names, a, b, c, capacity, n, a);
+    });
   });
 
   test('null arguments are refused', () {

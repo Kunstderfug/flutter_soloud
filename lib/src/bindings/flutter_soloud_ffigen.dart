@@ -1659,6 +1659,8 @@ external void listCaptureDevices(
 /// array and [count] of them are set; [available] is how many devices there
 /// are. Ids are the ones startCapture() and startCaptureV2() take. Release
 /// the names with freeListCaptureDevicesV2(); the arrays stay the caller's.
+/// The arrays may be null when [capacity] is 0. Arrays and counters that
+/// overlap are refused with invalidParameter and nothing is written.
 @ffi.Native<
   ffi.UnsignedInt Function(
     ffi.Pointer<ffi.Pointer<ffi.Char>>,
@@ -5883,7 +5885,9 @@ PlayerErrors startCaptureAndPlay(
   );
 }
 
-/// startCaptureAndPlay() with the file format of startCaptureV2().
+/// startCaptureAndPlay() with the file format and rules of startCaptureV2().
+/// A volume, pan, position or gain that is not a finite number is refused
+/// with invalidParameter before any file or device is opened.
 @ffi.Native<
   ffi.UnsignedInt Function(
     ffi.Pointer<ffi.Char>,
@@ -6005,11 +6009,24 @@ PlayerErrors startCaptureAndPlayV2(
 
 /// startCapture() with the file format spelled out. [wavBitsPerSample] is
 /// 24 (PCM) or 32 (float). [mirrorFormat] is 0 none, 1 FLAC, 2 WavPack or
-/// 3 Ogg Opus. A FLAC mirror needs [mirrorBitsPerSample] 24. An Opus mirror
-/// needs 48000 Hz and [mirrorBitrate] from 6000 to 510000 bits per second;
-/// the others ignore the bitrate. A format that cannot be recorded exactly
-/// as asked is refused before any file or device is opened:
-/// invalidParameter, audioFormatNotSupported, or xiphLibsNotFound.
+/// 3 Ogg Opus. A FLAC mirror needs [mirrorBitsPerSample] 24 and a rate of
+/// FLAC's streamable subset: up to 65535 Hz, or a multiple of 10 up to
+/// 655350 Hz. An Opus mirror needs 48000 Hz and [mirrorBitrate] from 6000 to
+/// 510000 bits per second; the others ignore the bitrate. A format that
+/// cannot be recorded exactly as asked is refused before any file or device
+/// is opened: invalidParameter, audioFormatNotSupported (also WavPack in a
+/// build without it), or xiphLibsNotFound.
+///
+/// Both files must be new. An existing file at either path, or a mirror path
+/// that leads to the WAV, is refused with invalidParameter; existing files
+/// are never changed. Only when storage fails for the mirror does the WAV
+/// record alone, with [mirrorActive] 0.
+///
+/// More [channels] than the input has are refused with
+/// audioFormatNotSupported, so a mono input cannot make a stereo file; mono
+/// from a stereo input is fine. The input's own sample rate may differ from
+/// [sampleRate], for example a 44.1 kHz microphone recorded at 48 kHz: that
+/// conversion is intended and supported.
 @ffi.Native<
   ffi.UnsignedInt Function(
     ffi.Pointer<ffi.Char>,
@@ -6456,8 +6473,7 @@ StudioCodecResult studioCountOpusFrames(
 
 /// Writes a mono or stereo 24-bit PCM or 32-bit float WAV as FLAC.
 /// [bitsPerSample] must be 24. 24-bit samples are copied exactly; float
-/// samples are converted like a 24-bit recording. A failed call deletes the
-/// output file.
+/// samples are converted like a 24-bit recording. [flacPath] must not exist.
 @ffi.Native<
   ffi.UnsignedInt Function(
     ffi.Pointer<ffi.Char>,
@@ -6483,7 +6499,7 @@ StudioCodecResult studioEncodeWavToFlac(
 
 /// Writes a 48 kHz mono or stereo 24-bit PCM or 32-bit float WAV as Ogg Opus
 /// with exactly the same number of frames. [bitrate] is 6000 to 510000 bits
-/// per second. A failed call deletes the output file.
+/// per second. [opusPath] must not exist.
 @ffi.Native<
   ffi.UnsignedInt Function(
     ffi.Pointer<ffi.Char>,
@@ -7524,7 +7540,7 @@ final class SoloudPeakInfo extends ffi.Struct {
 enum StudioCodecResult {
   studioCodecOk(0),
 
-  /// A null or empty path, equal input and output paths, an unknown handle.
+  /// A null or empty path, an output that exists already, an unknown handle.
   studioCodecInvalidArgument(1),
 
   /// The source is not the expected format or is damaged, or a codec refused

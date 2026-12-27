@@ -242,9 +242,20 @@ PlayerErrors CaptureSession::start(
             return formatResult;
     }
 
-    FILE *file = openStudioFile(filePath.c_str(), "wb");
-    if (file == nullptr)
-        return fileLoadFailed;
+    FILE *file = nullptr;
+    if (format.strict)
+    {
+        const PlayerErrors created =
+            createCaptureWav(filePath, mirrorFilePath, format, &file);
+        if (created != noError)
+            return created;
+    }
+    else
+    {
+        file = openStudioFile(filePath, "wb");
+        if (file == nullptr)
+            return fileLoadFailed;
+    }
     if (!writeCaptureWavHeader(file, sampleRate, channels,
                                format.wavBitsPerSample))
     {
@@ -291,10 +302,7 @@ PlayerErrors CaptureSession::start(
         return unknownError;
     }
 
-    // The header is written already, so a device that opened with another
-    // format cannot be recorded into this file.
-    if (format.strict && (mDevice.sampleRate != sampleRate ||
-                          mDevice.capture.channels != channels))
+    if (format.strict && !captureDeviceDelivers(mDevice, sampleRate, channels))
     {
         ma_device_uninit(&mDevice);
         fclose(file);
@@ -311,7 +319,12 @@ PlayerErrors CaptureSession::start(
     mInputGain = std::pow(10.0f, inputGainDb / 20.0f);
     if (std::fabs(mInputGain - 1.0f) >= 0.0001f)
         mGainBuffer.resize(static_cast<size_t>(bufferSizeFrames) * channels);
-    mMirror.prepare(mirrorFilePath, format, mSampleRate, mChannels);
+    // The first exports overwrite an existing mirror, but never the take
+    // itself: without a path the mirror fails and the WAV records alone.
+    const bool mirrorIsWav =
+        !format.strict && isSameStudioFile(mirrorFilePath, filePath);
+    mMirror.prepare(mirrorIsWav ? std::string() : mirrorFilePath, format,
+                    mSampleRate, mChannels);
     // Read before the writer thread starts: from then on the mirror is its.
     const unsigned int mirrorFormat = mMirror.format();
     const bool mirrorActive = mMirror.active() && !mMirror.failed();

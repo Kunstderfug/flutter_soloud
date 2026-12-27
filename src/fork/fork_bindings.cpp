@@ -156,6 +156,32 @@ extern "C"
         (capacity > 0 && (names == nullptr || ids == nullptr ||
                           isDefault == nullptr || nativeChannels == nullptr)))
       return nullPointer;
+    // One pointer passed twice, or an array reaching into another, would have
+    // the results overwrite each other.
+    struct OutputRange
+    {
+      uintptr_t start;
+      uint64_t bytes;
+    };
+    const OutputRange ranges[] = {
+        {reinterpret_cast<uintptr_t>(count), sizeof(*count)},
+        {reinterpret_cast<uintptr_t>(available), sizeof(*available)},
+        {reinterpret_cast<uintptr_t>(names), uint64_t{capacity} * sizeof(*names)},
+        {reinterpret_cast<uintptr_t>(ids), uint64_t{capacity} * sizeof(*ids)},
+        {reinterpret_cast<uintptr_t>(isDefault),
+         uint64_t{capacity} * sizeof(*isDefault)},
+        {reinterpret_cast<uintptr_t>(nativeChannels),
+         uint64_t{capacity} * sizeof(*nativeChannels)},
+    };
+    for (const OutputRange &a : ranges)
+    {
+      for (const OutputRange &b : ranges)
+      {
+        if (&a != &b && a.bytes > 0 && b.bytes > 0 && a.start <= b.start &&
+            b.start - a.start < a.bytes)
+          return invalidParameter;
+      }
+    }
     *count = 0;
     *available = 0;
 
@@ -168,6 +194,8 @@ extern "C"
     {
       return outOfMemory;
     }
+    unsigned int written = 0;
+    unsigned int total = 0;
     for (auto &device : devices)
     {
       if (device.name == nullptr || !hasReadableName(device.name))
@@ -175,19 +203,21 @@ extern "C"
         free(device.name);
         continue;
       }
-      ++*available;
-      if (*count == capacity)
+      ++total;
+      if (written >= capacity)
       {
         free(device.name);
         continue;
       }
       // The caller owns the name from here on.
-      names[*count] = device.name;
-      ids[*count] = device.id;
-      isDefault[*count] = device.isDefault ? 1 : 0;
-      nativeChannels[*count] = device.nativeChannels;
-      ++*count;
+      names[written] = device.name;
+      ids[written] = device.id;
+      isDefault[written] = device.isDefault ? 1 : 0;
+      nativeChannels[written] = device.nativeChannels;
+      ++written;
     }
+    *count = written;
+    *available = total;
     return noError;
   }
 
@@ -363,7 +393,9 @@ extern "C"
         playbackStartHostTimeNanos == nullptr ||
         actualMirrorFormat == nullptr || mirrorActive == nullptr)
       return nullPointer;
-    if (!std::isfinite(inputGainDb))
+    if (!std::isfinite(volume) || !std::isfinite(pan) ||
+        !std::isfinite(startAtSeconds) || !std::isfinite(loopingStartAt) ||
+        !std::isfinite(inputGainDb))
       return invalidParameter;
 
     CaptureFormat format;

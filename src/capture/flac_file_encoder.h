@@ -15,9 +15,14 @@ public:
     FlacFileEncoder();
     ~FlacFileEncoder();
 
-    // A failed open leaves no file behind.
+    // The rates every FLAC player has to take (the streamable subset), which
+    // are also the only ones libFLAC writes here.
+    static bool supportsSampleRate(unsigned int sampleRate);
+
+    // A failed open leaves no file behind, and one that was there untouched.
     StudioCodecResult open(const std::string &path, unsigned int sampleRate,
-                           unsigned int channels, unsigned int bitsPerSample);
+                           unsigned int channels, unsigned int bitsPerSample,
+                           StudioFileCreation creation = studioFileNew);
     StudioCodecResult encode(const int32_t *samples, uint32_t frameCount);
     // Pushes finished FLAC frames to the file. The encoder keeps its current
     // partial block, which the next samples complete.

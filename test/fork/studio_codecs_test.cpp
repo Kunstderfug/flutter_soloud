@@ -12,6 +12,7 @@
 #include <FLAC/stream_decoder.h>
 #include <ogg/ogg.h>
 
+#include <cctype>
 #include <cerrno>
 #include <cmath>
 #include <cstdlib>
@@ -19,8 +20,11 @@
 #include <functional>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <string>
+#include <sys/stat.h>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 #define CHECK(condition)                                              \
@@ -67,6 +71,13 @@ namespace
         if (file != nullptr)
             fclose(file);
         return file != nullptr;
+    }
+
+    // The path, with nothing at it: outputs have to be new files.
+    std::string freshPath(const std::string &name)
+    {
+        remove(path(name).c_str());
+        return path(name);
     }
 
     uint32_t le32(const std::vector<uint8_t> &bytes, size_t at)
@@ -384,6 +395,18 @@ namespace
         CHECK(check(makeFormat(24, captureMirrorNone), 44100, 1) == noError);
         CHECK(check(makeFormat(32, captureMirrorFlac), 44100, 2) == noError);
         CHECK(check(makeFormat(24, captureMirrorOpus), 48000, 2) == noError);
+        CHECK(check(makeFormat(24, captureMirrorWavPack), 48000, 2) ==
+              noError);
+        // The rates FLAC can store in a file every player takes.
+        for (const unsigned int rate : {8000u, 65535u, 88200u, 96000u, 192000u,
+                                        655350u})
+            CHECK(check(makeFormat(24, captureMirrorFlac), rate, 2) ==
+                  noError);
+        for (const unsigned int rate : {65536u, 96001u, 655351u, 655360u,
+                                        4294967290u})
+            CHECK(check(makeFormat(24, captureMirrorFlac), rate, 2) ==
+                  audioFormatNotSupported);
+        CHECK(check(makeFormat(24, captureMirrorNone), 96001, 2) == noError);
         for (const unsigned int bits : {0u, 8u, 16u, 25u, 64u})
             CHECK(check(makeFormat(bits, captureMirrorNone), 48000, 1) ==
                   invalidParameter);
@@ -407,6 +430,34 @@ namespace
               invalidParameter);
         CHECK(validateCaptureFormat(format, 48000, 1, "a.wav", "a.wav") ==
               invalidParameter);
+    }
+
+    // What a V2 capture accepts from the opened device.
+    void testDeviceFormat()
+    {
+        // Too large for the stack.
+        const auto device = std::make_unique<ma_device>();
+        const auto delivers = [&](unsigned int inputChannels,
+                                  unsigned int inputRate,
+                                  unsigned int channels) {
+            memset(static_cast<void *>(device.get()), 0, sizeof(ma_device));
+            device->sampleRate = 48000;
+            device->capture.channels = channels;
+            device->capture.internalChannels = inputChannels;
+            device->capture.internalSampleRate = inputRate;
+            return captureDeviceDelivers(*device, 48000, channels);
+        };
+        CHECK(!delivers(1, 48000, 2));
+        CHECK(delivers(1, 48000, 1));
+        CHECK(delivers(2, 48000, 1));
+        CHECK(delivers(2, 48000, 2));
+        CHECK(delivers(4, 48000, 2));
+        // The system does not say.
+        CHECK(delivers(0, 0, 2));
+        // The hardware rate is converted; the delivered one has to match.
+        CHECK(delivers(2, 44100, 2));
+        CHECK(!captureDeviceDelivers(*device, 44100, 2));
+        CHECK(!captureDeviceDelivers(*device, 48000, 1));
     }
 
     void testNativeChannels()
@@ -466,7 +517,7 @@ namespace
             {
                 const Take take = record(
                     samples, channels, makeFormat(bits, captureMirrorFlac),
-                    path("live.wav"), path("live.flac"), 333, 7);
+                    path("live.wav"), freshPath("live.flac"), 333, 7);
                 CHECK(take.mirrorSucceeded);
                 const DecodedFlac live = decodeFlac(path("live.flac"));
                 CHECK(!live.failed);
@@ -476,7 +527,7 @@ namespace
                 CHECK(live.samples == expected);
                 // The same WAV encoded afterwards gives the same samples.
                 CHECK(studioEncodeWavToFlac(path("live.wav").c_str(),
-                                            path("late.flac").c_str(),
+                                            freshPath("late.flac").c_str(),
                                             24) == studioCodecOk);
                 const DecodedFlac late = decodeFlac(path("late.flac"));
                 CHECK(!late.failed);
@@ -510,13 +561,13 @@ namespace
                     makeSignal(frames, channels);
                 const Take take = record(
                     samples, channels, makeFormat(24, captureMirrorOpus),
-                    path("live.wav"), path("live.opus"), 441, 3);
+                    path("live.wav"), freshPath("live.opus"), 441, 3);
                 CHECK(take.mirrorSucceeded);
                 checkOpusFile(path("live.opus"), samples, channels);
                 // Pauses leave no trace in the sound, and encoding the WAV
                 // afterwards hears the same input.
                 CHECK(studioEncodeWavToOpus(path("live.wav").c_str(),
-                                            path("late.opus").c_str(),
+                                            freshPath("late.opus").c_str(),
                                             128000) == studioCodecOk);
                 StudioOpusInfo info{};
                 CHECK(decodeOpus(path("live.opus"), &info) ==
@@ -542,13 +593,13 @@ namespace
                 std::vector<float> samples = makeSignal(12345, channels);
                 writeWav(path("in.wav"), samples, channels, bits);
                 CHECK(studioEncodeWavToFlac(path("in.wav").c_str(),
-                                            path("out.flac").c_str(),
+                                            freshPath("out.flac").c_str(),
                                             24) == studioCodecOk);
                 const DecodedFlac flac = decodeFlac(path("out.flac"));
                 CHECK(!flac.failed);
                 CHECK(flac.samples == pcm24Of(samples));
                 CHECK(studioEncodeWavToOpus(path("in.wav").c_str(),
-                                            path("out.opus").c_str(),
+                                            freshPath("out.opus").c_str(),
                                             128000) == studioCodecOk);
                 checkOpusFile(path("out.opus"), samples, channels);
             }
@@ -644,6 +695,202 @@ namespace
         CHECK(!exists(out));
         studioFileFaultForTesting = nullptr;
         CHECK(flac(in) == studioCodecOk);
+    }
+
+    // Other ways to name the file at [take]: another spelling, both kinds of
+    // link, and another letter case where the disk ignores case.
+    std::vector<std::string> aliasesOf(const std::string &name)
+    {
+        const std::string take = path(name);
+        const std::string symbolic = freshPath("symbolic-" + name);
+        const std::string hard = freshPath("hard-" + name);
+        CHECK(symlink(take.c_str(), symbolic.c_str()) == 0);
+        CHECK(link(take.c_str(), hard.c_str()) == 0);
+        std::vector<std::string> aliases = {take, gDir + "/./" + name,
+                                            symbolic, hard};
+        std::string upper = name;
+        for (char &c : upper)
+            c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        if (exists(path(upper)))
+            aliases.push_back(path(upper));
+        else
+            std::cout << "  (letter case matters here: no case alias)\n";
+        return aliases;
+    }
+
+    void testEncodersNeverTouchExistingFiles()
+    {
+        writeWav(path("take.wav"), makeSignal(48000, 1), 1, 24);
+        const std::string take = path("take.wav");
+        const std::vector<uint8_t> original = readFile(take);
+        const auto refused = [&](const std::string &output) {
+            CHECK(studioEncodeWavToFlac(take.c_str(), output.c_str(), 24) ==
+                  studioCodecInvalidArgument);
+            CHECK(studioEncodeWavToOpus(take.c_str(), output.c_str(),
+                                        128000) == studioCodecInvalidArgument);
+        };
+        for (const std::string &alias : aliasesOf("take.wav"))
+        {
+            refused(alias);
+            CHECK(readFile(take) == original);
+            CHECK(readFile(alias) == original);
+        }
+        // The input under another name, the output under its real one.
+        CHECK(studioEncodeWavToFlac(path("symbolic-take.wav").c_str(),
+                                    take.c_str(), 24) ==
+              studioCodecInvalidArgument);
+        CHECK(readFile(take) == original);
+        // Any other file, and a link that leads nowhere.
+        writeFile(path("other.out"), {1, 2, 3});
+        refused(path("other.out"));
+        CHECK(readFile(path("other.out")) == std::vector<uint8_t>({1, 2, 3}));
+        const std::string nowhere = freshPath("nowhere.out");
+        CHECK(symlink(freshPath("target.out").c_str(), nowhere.c_str()) == 0);
+        refused(nowhere);
+        CHECK(!exists(path("target.out")));
+        CHECK(studioFileExists(nowhere));
+    }
+
+    // The files of a V2 take, opened as CaptureSession::start() does.
+    PlayerErrors openTake(const std::string &wav, const std::string &mirror,
+                          const CaptureFormat &format)
+    {
+        PlayerErrors result =
+            validateCaptureFormat(format, 48000, 1, wav, mirror);
+        if (result != noError)
+            return result;
+        FILE *file = nullptr;
+        result = createCaptureWav(wav, mirror, format, &file);
+        if (result != noError)
+        {
+            CHECK(file == nullptr);
+            return result;
+        }
+        CHECK(writeCaptureWavHeader(file, 48000, 1, format.wavBitsPerSample));
+        CaptureMirror opened;
+        CHECK(opened.prepare(mirror, format, 48000, 1));
+        CHECK(opened.active() == (format.mirrorFormat != captureMirrorNone));
+        opened.finish(false);
+        fclose(file);
+        return noError;
+    }
+
+    void testCaptureNeverTouchesExistingFiles()
+    {
+        writeWav(path("take.wav"), makeSignal(48000, 1), 1, 24);
+        const std::string take = path("take.wav");
+        const std::vector<uint8_t> original = readFile(take);
+        const std::vector<std::string> aliases = aliasesOf("take.wav");
+        const bool caseAlias = aliases.size() == 5;
+        for (const unsigned int kind :
+             {captureMirrorFlac, captureMirrorOpus, captureMirrorWavPack})
+        {
+            const CaptureFormat format = makeFormat(24, kind);
+            const std::string wav = freshPath("new.wav");
+            const std::string mirror = freshPath("new.mirror");
+            for (const std::string &alias : aliases)
+            {
+                // An earlier take under any name, as the WAV or the mirror.
+                CHECK(openTake(alias, mirror, format) == invalidParameter);
+                CHECK(!exists(mirror));
+                CHECK(openTake(wav, alias, format) == invalidParameter);
+                CHECK(!exists(wav));
+                // And from the mirror alone, should the file appear late.
+                CaptureMirror late;
+                CHECK(late.prepare(alias, format, 48000, 1));
+                CHECK(late.failed());
+                CHECK(!late.finish(true));
+                CHECK(readFile(take) == original);
+                CHECK(readFile(alias) == original);
+            }
+            // The mirror path leads to the WAV this take is about to create.
+            const std::string leading = freshPath("leading.mirror");
+            CHECK(symlink(wav.c_str(), leading.c_str()) == 0);
+            std::vector<std::string> own = {wav, gDir + "/./new.wav", leading};
+            if (caseAlias)
+                own.push_back(path("NEW.WAV"));
+            for (const std::string &alias : own)
+            {
+                CHECK(openTake(wav, alias, format) == invalidParameter);
+                CHECK(!exists(wav));
+            }
+            CHECK(openTake(wav, mirror, format) == noError);
+            CHECK(exists(wav));
+            CHECK(exists(mirror));
+        }
+        CHECK(openTake(path("no/such/dir.wav"), "",
+                       makeFormat(24, captureMirrorNone)) == fileLoadFailed);
+        // A refused format does not get as far as creating the WAV.
+        const std::string rate = freshPath("rate-refused.wav");
+        CHECK(validateCaptureFormat(makeFormat(24, captureMirrorFlac), 96001,
+                                    1, rate, path("rate.flac")) ==
+              audioFormatNotSupported);
+        CHECK(!exists(rate));
+        CHECK(!exists(path("rate.flac")));
+
+        // How the first exports, which overwrite, tell that the mirror is the
+        // WAV itself.
+        for (const std::string &alias : aliases)
+            CHECK(isSameStudioFile(alias, take));
+        CHECK(!isSameStudioFile(path("new.wav"), take));
+        CHECK(!isSameStudioFile(path("missing.wav"), take));
+        CHECK(!isSameStudioFile("", take));
+    }
+
+    // A mirror that never opened its file has nothing to delete.
+    void testMirrorOwnsOnlyWhatItOpened()
+    {
+        const std::string name = path("kept.mirror");
+        const std::vector<uint8_t> kept = {1, 2, 3, 4};
+        for (const unsigned int kind :
+             {captureMirrorFlac, captureMirrorOpus, captureMirrorWavPack})
+        {
+            for (const bool strict : {true, false})
+            {
+                CaptureFormat format = makeFormat(24, kind);
+                format.strict = strict;
+                freshPath("kept.mirror");
+                writeFile(name, kept);
+                CHECK(chmod(name.c_str(), 0444) == 0);
+                gFaultOperation = studioFileOpen;
+                gFaultError = EACCES;
+                gFaultAfter = 0;
+                studioFileFaultForTesting = injectFault;
+                {
+                    CaptureMirror mirror;
+                    CHECK(mirror.prepare(name, format, 48000, 1));
+                    CHECK(mirror.failed());
+                    CHECK(!mirror.active());
+                    CHECK(!mirror.finish(true));
+                    mirror.reset();
+                }
+                studioFileFaultForTesting = nullptr;
+                CHECK(readFile(name) == kept);
+            }
+        }
+        // The first exports still overwrite, and a file that was opened goes
+        // with a cancelled take.
+        freshPath("kept.mirror");
+        writeFile(name, kept);
+        CaptureFormat format = makeFormat(32, captureMirrorFlac);
+        format.strict = false;
+        CaptureMirror mirror;
+        CHECK(mirror.prepare(name, format, 48000, 1));
+        CHECK(mirror.active());
+        CHECK(!mirror.finish(true));
+        CHECK(!exists(name));
+        // A file whose header cannot be written is removed by whoever made it.
+        gFaultOperation = studioFileWrite;
+        gFaultError = ENOSPC;
+        for (const unsigned int kind : {captureMirrorFlac, captureMirrorOpus})
+        {
+            gFaultAfter = 0;
+            studioFileFaultForTesting = injectFault;
+            CHECK(mirror.prepare(name, makeFormat(24, kind), 48000, 1));
+            studioFileFaultForTesting = nullptr;
+            CHECK(mirror.failed());
+            CHECK(!exists(name));
+        }
     }
 
     struct Page
@@ -780,7 +1027,7 @@ namespace
     {
         const CaptureFormat format = makeFormat(24, mirrorFormat);
         const std::string wavPath = path("timed.wav");
-        const std::string mirrorPath = path("timed.mirror");
+        const std::string mirrorPath = freshPath("timed.mirror");
         const std::vector<float> samples = makeSignal(480, 1);
         FILE *file = openStudioFile(wavPath, "wb+");
         CHECK(writeCaptureWavHeader(file, 48000, 1, 24));
@@ -980,12 +1227,18 @@ int main(int argc, char **argv)
     run("quantizer", testQuantizer);
     run("levels", testLevelsAreAfterGainAndBeforeClipping);
     run("format validation", testFormatValidation);
+    run("device format", testDeviceFormat);
     run("native channels", testNativeChannels);
     run("wav files", testWavFiles);
     run("live flac", testLiveFlac);
     run("live opus", testLiveOpus);
     run("standalone encoders", testStandaloneEncoders);
     run("errors", testErrors);
+    run("encoders never touch existing files",
+        testEncodersNeverTouchExistingFiles);
+    run("capture never touches existing files",
+        testCaptureNeverTouchesExistingFiles);
+    run("a mirror owns only what it opened", testMirrorOwnsOnlyWhatItOpened);
     run("malformed opus", testMalformedOpus);
     run("timed flush flac", [] { testTimedFlush(captureMirrorFlac); });
     run("timed flush opus", [] { testTimedFlush(captureMirrorOpus); });

@@ -1376,6 +1376,49 @@ CASE("readSamples") {
 }
 
 // --- buses --------------------------------------------------------------------
+// startCaptureAndPlayV2() refuses every number that is not finite, before it
+// creates a file or opens a device. Without the check the null backend would
+// record.
+CASE("captureV2NotFinite") {
+  const char *tmp = std::getenv("TMPDIR");
+  std::string path = std::string(tmp != nullptr ? tmp : "/tmp") +
+                     "/not_finite_" + std::to_string(getpid()) + ".wav";
+  const unsigned int hash = validSound();
+  const auto check = [&](PlayerErrors result) {
+    // Without an engine either answer will do.
+    if (result != invalidParameter &&
+        (inited() || result != backendNotInited))
+      failNoError("unexpected result for not finite");
+    FILE *file = fopen(path.c_str(), "rb");
+    if (file == nullptr) return;
+    fclose(file);
+    std::remove(path.c_str());
+    failNoError("a refused capture left a file");
+  };
+  unsigned int handle = 0, rate = 0, channels = 0, mirror = 0, active = 0;
+  uint64_t session = 0, capture = 0, playback = 0;
+  for (const double bad : {std::nan(""), HUGE_VAL, -HUGE_VAL}) {
+    for (int which = 0; which < 5; ++which) {
+      ctx("argument %d = %f", which, bad);
+      const float volume = which == 0 ? static_cast<float>(bad) : 1.0f;
+      const float pan = which == 1 ? static_cast<float>(bad) : 0.0f;
+      const double startAt = which == 2 ? bad : 0.0;
+      const double loopAt = which == 3 ? bad : 0.0;
+      const float gain = which == 4 ? static_cast<float>(bad) : 0.0f;
+      if (step("startCaptureAndPlayV2"))
+        check(startCaptureAndPlayV2(
+            &path[0], hash, 0, 48000, 1, 256, volume, pan, startAt, false,
+            loopAt, gain, -1, 24, nullptr, 0, 24, 128000, &handle, &rate,
+            &channels, &session, &capture, &playback, &mirror, &active));
+    }
+    ctx("gain = %f", bad);
+    if (step("startCaptureV2"))
+      check(startCaptureV2(&path[0], 48000, 1, 256, static_cast<float>(bad), -1,
+                           24, nullptr, 0, 24, 128000, &rate, &channels,
+                           &session, &capture, &mirror, &active));
+  }
+}
+
 CASE("buses") {
   unsigned int handle = 0;
   FOR_BUSES {

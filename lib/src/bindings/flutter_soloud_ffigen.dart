@@ -688,6 +688,15 @@ external void freeListCaptureDevices(
   int n_devices,
 );
 
+/// Frees the [count] names listCaptureDevicesV2() returned and clears them.
+@ffi.Native<
+  ffi.Void Function(ffi.Pointer<ffi.Pointer<ffi.Char>>, ffi.UnsignedInt)
+>()
+external void freeListCaptureDevicesV2(
+  ffi.Pointer<ffi.Pointer<ffi.Char>> names,
+  int count,
+);
+
 /// Free the list of playback devices.
 @ffi.Native<
   ffi.Void Function(
@@ -1643,6 +1652,55 @@ external void listCaptureDevices(
   ffi.Pointer<ffi.Pointer<ffi.Int>> isDefault,
   ffi.Pointer<ffi.Int> n_devices,
 );
+
+/// listCaptureDevices() with the size of the caller's arrays and each
+/// device's input channels: 1, 2 (also for more than 2), or 0 when the
+/// system does not say. At most [capacity] entries are written to each
+/// array and [count] of them are set; [available] is how many devices there
+/// are. Ids are the ones startCapture() and startCaptureV2() take. Release
+/// the names with freeListCaptureDevicesV2(); the arrays stay the caller's.
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.Pointer<ffi.Pointer<ffi.Char>>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.UnsignedInt,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+  )
+>(symbol: 'listCaptureDevicesV2')
+external int _listCaptureDevicesV2(
+  ffi.Pointer<ffi.Pointer<ffi.Char>> names,
+  ffi.Pointer<ffi.UnsignedInt> ids,
+  ffi.Pointer<ffi.UnsignedInt> isDefault,
+  ffi.Pointer<ffi.UnsignedInt> nativeChannels,
+  int capacity,
+  ffi.Pointer<ffi.UnsignedInt> count,
+  ffi.Pointer<ffi.UnsignedInt> available,
+);
+
+PlayerErrors listCaptureDevicesV2(
+  ffi.Pointer<ffi.Pointer<ffi.Char>> names,
+  ffi.Pointer<ffi.UnsignedInt> ids,
+  ffi.Pointer<ffi.UnsignedInt> isDefault,
+  ffi.Pointer<ffi.UnsignedInt> nativeChannels,
+  int capacity,
+  ffi.Pointer<ffi.UnsignedInt> count,
+  ffi.Pointer<ffi.UnsignedInt> available,
+) {
+  return PlayerErrors.fromValue(
+    _listCaptureDevicesV2(
+      names,
+      ids,
+      isDefault,
+      nativeChannels,
+      capacity,
+      count,
+      available,
+    ),
+  );
+}
 
 /// List playback devices, at most 50 of them. This export takes no
 /// capacity, and the web bindings, which still call it, allocate arrays of
@@ -5825,6 +5883,216 @@ PlayerErrors startCaptureAndPlay(
   );
 }
 
+/// startCaptureAndPlay() with the file format of startCaptureV2().
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.Pointer<ffi.Char>,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.Float,
+    ffi.Float,
+    ffi.Double,
+    ffi.Bool,
+    ffi.Double,
+    ffi.Float,
+    ffi.Int,
+    ffi.UnsignedInt,
+    ffi.Pointer<ffi.Char>,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+  )
+>(symbol: 'startCaptureAndPlayV2')
+external int _startCaptureAndPlayV2(
+  ffi.Pointer<ffi.Char> path,
+  int soundHash,
+  int busId,
+  int sampleRate,
+  int channels,
+  int bufferSizeFrames,
+  double volume,
+  double pan,
+  double startAtSeconds,
+  bool looping,
+  double loopingStartAt,
+  double inputGainDb,
+  int captureDeviceID,
+  int wavBitsPerSample,
+  ffi.Pointer<ffi.Char> mirrorPath,
+  int mirrorFormat,
+  int mirrorBitsPerSample,
+  int mirrorBitrate,
+  ffi.Pointer<ffi.UnsignedInt> handle,
+  ffi.Pointer<ffi.UnsignedInt> actualSampleRate,
+  ffi.Pointer<ffi.UnsignedInt> actualChannels,
+  ffi.Pointer<ffi.Uint64> sessionStartHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> captureStartHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> playbackStartHostTimeNanos,
+  ffi.Pointer<ffi.UnsignedInt> actualMirrorFormat,
+  ffi.Pointer<ffi.UnsignedInt> mirrorActive,
+);
+
+PlayerErrors startCaptureAndPlayV2(
+  ffi.Pointer<ffi.Char> path,
+  int soundHash,
+  int busId,
+  int sampleRate,
+  int channels,
+  int bufferSizeFrames,
+  double volume,
+  double pan,
+  double startAtSeconds,
+  bool looping,
+  double loopingStartAt,
+  double inputGainDb,
+  int captureDeviceID,
+  int wavBitsPerSample,
+  ffi.Pointer<ffi.Char> mirrorPath,
+  int mirrorFormat,
+  int mirrorBitsPerSample,
+  int mirrorBitrate,
+  ffi.Pointer<ffi.UnsignedInt> handle,
+  ffi.Pointer<ffi.UnsignedInt> actualSampleRate,
+  ffi.Pointer<ffi.UnsignedInt> actualChannels,
+  ffi.Pointer<ffi.Uint64> sessionStartHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> captureStartHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> playbackStartHostTimeNanos,
+  ffi.Pointer<ffi.UnsignedInt> actualMirrorFormat,
+  ffi.Pointer<ffi.UnsignedInt> mirrorActive,
+) {
+  return PlayerErrors.fromValue(
+    _startCaptureAndPlayV2(
+      path,
+      soundHash,
+      busId,
+      sampleRate,
+      channels,
+      bufferSizeFrames,
+      volume,
+      pan,
+      startAtSeconds,
+      looping,
+      loopingStartAt,
+      inputGainDb,
+      captureDeviceID,
+      wavBitsPerSample,
+      mirrorPath,
+      mirrorFormat,
+      mirrorBitsPerSample,
+      mirrorBitrate,
+      handle,
+      actualSampleRate,
+      actualChannels,
+      sessionStartHostTimeNanos,
+      captureStartHostTimeNanos,
+      playbackStartHostTimeNanos,
+      actualMirrorFormat,
+      mirrorActive,
+    ),
+  );
+}
+
+/// startCapture() with the file format spelled out. [wavBitsPerSample] is
+/// 24 (PCM) or 32 (float). [mirrorFormat] is 0 none, 1 FLAC, 2 WavPack or
+/// 3 Ogg Opus. A FLAC mirror needs [mirrorBitsPerSample] 24. An Opus mirror
+/// needs 48000 Hz and [mirrorBitrate] from 6000 to 510000 bits per second;
+/// the others ignore the bitrate. A format that cannot be recorded exactly
+/// as asked is refused before any file or device is opened:
+/// invalidParameter, audioFormatNotSupported, or xiphLibsNotFound.
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.Pointer<ffi.Char>,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.Float,
+    ffi.Int,
+    ffi.UnsignedInt,
+    ffi.Pointer<ffi.Char>,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+  )
+>(symbol: 'startCaptureV2')
+external int _startCaptureV2(
+  ffi.Pointer<ffi.Char> path,
+  int sampleRate,
+  int channels,
+  int bufferSizeFrames,
+  double inputGainDb,
+  int captureDeviceID,
+  int wavBitsPerSample,
+  ffi.Pointer<ffi.Char> mirrorPath,
+  int mirrorFormat,
+  int mirrorBitsPerSample,
+  int mirrorBitrate,
+  ffi.Pointer<ffi.UnsignedInt> actualSampleRate,
+  ffi.Pointer<ffi.UnsignedInt> actualChannels,
+  ffi.Pointer<ffi.Uint64> sessionStartHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> captureStartHostTimeNanos,
+  ffi.Pointer<ffi.UnsignedInt> actualMirrorFormat,
+  ffi.Pointer<ffi.UnsignedInt> mirrorActive,
+);
+
+PlayerErrors startCaptureV2(
+  ffi.Pointer<ffi.Char> path,
+  int sampleRate,
+  int channels,
+  int bufferSizeFrames,
+  double inputGainDb,
+  int captureDeviceID,
+  int wavBitsPerSample,
+  ffi.Pointer<ffi.Char> mirrorPath,
+  int mirrorFormat,
+  int mirrorBitsPerSample,
+  int mirrorBitrate,
+  ffi.Pointer<ffi.UnsignedInt> actualSampleRate,
+  ffi.Pointer<ffi.UnsignedInt> actualChannels,
+  ffi.Pointer<ffi.Uint64> sessionStartHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> captureStartHostTimeNanos,
+  ffi.Pointer<ffi.UnsignedInt> actualMirrorFormat,
+  ffi.Pointer<ffi.UnsignedInt> mirrorActive,
+) {
+  return PlayerErrors.fromValue(
+    _startCaptureV2(
+      path,
+      sampleRate,
+      channels,
+      bufferSizeFrames,
+      inputGainDb,
+      captureDeviceID,
+      wavBitsPerSample,
+      mirrorPath,
+      mirrorFormat,
+      mirrorBitsPerSample,
+      mirrorBitrate,
+      actualSampleRate,
+      actualChannels,
+      sessionStartHostTimeNanos,
+      captureStartHostTimeNanos,
+      actualMirrorFormat,
+      mirrorActive,
+    ),
+  );
+}
+
 /// Start capturing the master mixer output.
 ///
 /// [format] the output format from the MixerOutputFormat enum.
@@ -6167,6 +6435,140 @@ external int _stopWithFade(int handle, double fadeTime);
 
 PlayerErrors stopWithFade(int handle, double fadeTime) {
   return PlayerErrors.fromValue(_stopWithFade(handle, fadeTime));
+}
+
+/// Decodes the whole file and checks that it yields the frames its granule
+/// positions promise. [outInfo] is only filled in when it does.
+@ffi.Native<
+  ffi.UnsignedInt Function(ffi.Pointer<ffi.Char>, ffi.Pointer<StudioOpusInfo>)
+>(symbol: 'studioCountOpusFrames')
+external int _studioCountOpusFrames(
+  ffi.Pointer<ffi.Char> path,
+  ffi.Pointer<StudioOpusInfo> outInfo,
+);
+
+StudioCodecResult studioCountOpusFrames(
+  ffi.Pointer<ffi.Char> path,
+  ffi.Pointer<StudioOpusInfo> outInfo,
+) {
+  return StudioCodecResult.fromValue(_studioCountOpusFrames(path, outInfo));
+}
+
+/// Writes a mono or stereo 24-bit PCM or 32-bit float WAV as FLAC.
+/// [bitsPerSample] must be 24. 24-bit samples are copied exactly; float
+/// samples are converted like a 24-bit recording. A failed call deletes the
+/// output file.
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.Pointer<ffi.Char>,
+    ffi.Pointer<ffi.Char>,
+    ffi.Uint32,
+  )
+>(symbol: 'studioEncodeWavToFlac')
+external int _studioEncodeWavToFlac(
+  ffi.Pointer<ffi.Char> wavPath,
+  ffi.Pointer<ffi.Char> flacPath,
+  int bitsPerSample,
+);
+
+StudioCodecResult studioEncodeWavToFlac(
+  ffi.Pointer<ffi.Char> wavPath,
+  ffi.Pointer<ffi.Char> flacPath,
+  int bitsPerSample,
+) {
+  return StudioCodecResult.fromValue(
+    _studioEncodeWavToFlac(wavPath, flacPath, bitsPerSample),
+  );
+}
+
+/// Writes a 48 kHz mono or stereo 24-bit PCM or 32-bit float WAV as Ogg Opus
+/// with exactly the same number of frames. [bitrate] is 6000 to 510000 bits
+/// per second. A failed call deletes the output file.
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.Pointer<ffi.Char>,
+    ffi.Pointer<ffi.Char>,
+    ffi.Uint32,
+  )
+>(symbol: 'studioEncodeWavToOpus')
+external int _studioEncodeWavToOpus(
+  ffi.Pointer<ffi.Char> wavPath,
+  ffi.Pointer<ffi.Char> opusPath,
+  int bitrate,
+);
+
+StudioCodecResult studioEncodeWavToOpus(
+  ffi.Pointer<ffi.Char> wavPath,
+  ffi.Pointer<ffi.Char> opusPath,
+  int bitrate,
+) {
+  return StudioCodecResult.fromValue(
+    _studioEncodeWavToOpus(wavPath, opusPath, bitrate),
+  );
+}
+
+/// Idempotent. A read running on another thread finishes first.
+@ffi.Native<ffi.UnsignedInt Function(ffi.Uint64)>(
+  symbol: 'studioOpusDecoderClose',
+)
+external int _studioOpusDecoderClose(int handle);
+
+StudioCodecResult studioOpusDecoderClose(int handle) {
+  return StudioCodecResult.fromValue(_studioOpusDecoderClose(handle));
+}
+
+/// Opens a mono or stereo Ogg Opus file for decoding, after checking the
+/// structure of the whole file. Close the handle when done.
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.Pointer<ffi.Char>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<StudioOpusInfo>,
+  )
+>(symbol: 'studioOpusDecoderOpen')
+external int _studioOpusDecoderOpen(
+  ffi.Pointer<ffi.Char> path,
+  ffi.Pointer<ffi.Uint64> outHandle,
+  ffi.Pointer<StudioOpusInfo> outInfo,
+);
+
+StudioCodecResult studioOpusDecoderOpen(
+  ffi.Pointer<ffi.Char> path,
+  ffi.Pointer<ffi.Uint64> outHandle,
+  ffi.Pointer<StudioOpusInfo> outInfo,
+) {
+  return StudioCodecResult.fromValue(
+    _studioOpusDecoderOpen(path, outHandle, outInfo),
+  );
+}
+
+/// Decodes up to [maxFrames] interleaved float frames, already trimmed at
+/// both ends. [outFrames] is less than [maxFrames] only at the end, and 0
+/// once everything was read.
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.Uint64,
+    ffi.Pointer<ffi.Float>,
+    ffi.Uint32,
+    ffi.Pointer<ffi.Uint32>,
+  )
+>(symbol: 'studioOpusDecoderRead')
+external int _studioOpusDecoderRead(
+  int handle,
+  ffi.Pointer<ffi.Float> outSamples,
+  int maxFrames,
+  ffi.Pointer<ffi.Uint32> outFrames,
+);
+
+StudioCodecResult studioOpusDecoderRead(
+  int handle,
+  ffi.Pointer<ffi.Float> outSamples,
+  int maxFrames,
+  ffi.Pointer<ffi.Uint32> outFrames,
+) {
+  return StudioCodecResult.fromValue(
+    _studioOpusDecoderRead(handle, outSamples, maxFrames, outFrames),
+  );
 }
 
 /// Claim the capture packet a mixer output notification names by [token].
@@ -7116,6 +7518,99 @@ final class SoloudPeakInfo extends ffi.Struct {
     ..ref.channels = channels
     ..ref.bucketCount = bucketCount
     ..ref.state = state;
+}
+
+/// What went wrong, so a caller can tell a damaged file from a full disk.
+enum StudioCodecResult {
+  studioCodecOk(0),
+
+  /// A null or empty path, equal input and output paths, an unknown handle.
+  studioCodecInvalidArgument(1),
+
+  /// The source is not the expected format or is damaged, or a codec refused
+  /// the audio.
+  studioCodecDamagedAudio(2),
+
+  /// Ogg Opus only: a granule position or the pre-skip is missing or does not
+  /// match the audio, so the exact length cannot be trusted. A file cut short
+  /// before its last page reports this too.
+  studioCodecMalformedGranule(3),
+
+  /// Opening, reading, writing, flushing, seeking or closing a file failed.
+  studioCodecIoError(4),
+
+  /// Writing failed because the disk (or the user's quota) is full.
+  studioCodecDiskFull(5),
+
+  /// Out of memory, or the file exceeds a limit that keeps memory bounded.
+  studioCodecResourceLimit(6),
+
+  /// A valid file or parameter this build or these functions do not handle,
+  /// including every call in a NO_XIPH_LIBS build.
+  studioCodecUnsupported(7);
+
+  final int value;
+  const StudioCodecResult(this.value);
+
+  static StudioCodecResult fromValue(int value) => switch (value) {
+    0 => studioCodecOk,
+    1 => studioCodecInvalidArgument,
+    2 => studioCodecDamagedAudio,
+    3 => studioCodecMalformedGranule,
+    4 => studioCodecIoError,
+    5 => studioCodecDiskFull,
+    6 => studioCodecResourceLimit,
+    7 => studioCodecUnsupported,
+    _ => throw ArgumentError('Unknown value for StudioCodecResult: $value'),
+  };
+}
+
+/// Facts about an Ogg Opus file. Frame counts are per channel at 48 kHz.
+final class StudioOpusInfo extends ffi.Struct {
+  /// Always 48000: Opus decodes at that rate.
+  @ffi.Uint32()
+  external int sampleRate;
+
+  @ffi.Uint32()
+  external int channels;
+
+  /// Encoder start-up frames dropped from the beginning.
+  @ffi.Uint32()
+  external int preSkip;
+
+  /// Granule position of the last page.
+  @ffi.Int64()
+  external int finalGranule;
+
+  /// Frames the packets decode to, before any trimming.
+  @ffi.Uint64()
+  external int rawDecodedFrames;
+
+  /// Encoder padding dropped from the end.
+  @ffi.Uint64()
+  external int endTrim;
+
+  /// rawDecodedFrames - preSkip - endTrim.
+  @ffi.Uint64()
+  external int playableFrames;
+
+  static ffi.Pointer<StudioOpusInfo> $allocate(
+    ffi.Allocator $allocator, {
+    required int sampleRate,
+    required int channels,
+    required int preSkip,
+    required int finalGranule,
+    required int rawDecodedFrames,
+    required int endTrim,
+    required int playableFrames,
+  }) => $allocator<StudioOpusInfo>()
+    ..ref.sampleRate = sampleRate
+    ..ref.channels = channels
+    ..ref.preSkip = preSkip
+    ..ref.finalGranule = finalGranule
+    ..ref.rawDecodedFrames = rawDecodedFrames
+    ..ref.endTrim = endTrim
+    ..ref.playableFrames = playableFrames;
 }
 
 /// Result of atomically scheduling a prepared voice group.

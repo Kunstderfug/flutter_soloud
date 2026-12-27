@@ -32,22 +32,32 @@ Future<OutputBuffer> testInputCapture() async {
         SoLoudCaptureMirrorFormat.none => null,
         SoLoudCaptureMirrorFormat.flac => File('$stem.flac'),
         SoLoudCaptureMirrorFormat.wavPack => File('$stem.wv'),
+        SoLoudCaptureMirrorFormat.opus => File('$stem.opus'),
       };
       generatedFiles
         ..add(wavFile)
         ..addAll([if (mirrorFile != null) mirrorFile]);
 
-      final start = SoLoud.instance.startCapture(
-        wavFile.path,
-        sampleRate: 48000,
-        channels: Channels.stereo,
-        bufferSizeFrames: 256,
-        inputGainDb: 6,
-        device: device,
-        mirrorPath: mirrorFile?.path,
-        mirrorFormat: mirrorFormat,
-        mirrorBitsPerSample: 24,
-      );
+      // Opus is one of the formats of the V2 call, which writes a 24-bit WAV.
+      final start = mirrorFormat == SoLoudCaptureMirrorFormat.opus
+          ? SoLoud.instance.startCaptureV2(
+              wavFile.path,
+              inputGainDb: 6,
+              device: device,
+              mirrorPath: mirrorFile?.path,
+              mirrorFormat: mirrorFormat,
+            )
+          : SoLoud.instance.startCapture(
+              wavFile.path,
+              sampleRate: 48000,
+              channels: Channels.stereo,
+              bufferSizeFrames: 256,
+              inputGainDb: 6,
+              device: device,
+              mirrorPath: mirrorFile?.path,
+              mirrorFormat: mirrorFormat,
+              mirrorBitsPerSample: 24,
+            );
       assert(start.sampleRate == 48000, 'Capture did not start at 48 kHz');
       assert(start.channels == 2, 'Capture did not start in stereo');
       assert(SoLoud.instance.isCaptureRecording, 'Capture did not start');

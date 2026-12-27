@@ -19,6 +19,7 @@ const forkNotBoundOnWeb = {
   // Native input capture: the web bindings return notImplemented.
   '_cancelCapture': 'native capture only (web: notImplemented)',
   '_freeListCaptureDevices': 'native capture only (web: notImplemented)',
+  '_freeListCaptureDevicesV2': 'native capture only (web: notImplemented)',
   '_getCaptureClockSnapshot': 'native capture only (web: notImplemented)',
   '_getCaptureClockSnapshotWithPause':
       'native capture only (web: notImplemented)',
@@ -26,10 +27,13 @@ const forkNotBoundOnWeb = {
   '_getCaptureLevelSnapshot': 'native capture only (web: notImplemented)',
   '_isCaptureRecording': 'native capture only (web: notImplemented)',
   '_listCaptureDevices': 'native capture only (web: notImplemented)',
+  '_listCaptureDevicesV2': 'native capture only (web: notImplemented)',
   '_pauseCapture': 'native capture only (web: notImplemented)',
   '_resumeCapture': 'native capture only (web: notImplemented)',
   '_startCapture': 'native capture only (web: notImplemented)',
   '_startCaptureAndPlay': 'native capture only (web: notImplemented)',
+  '_startCaptureAndPlayV2': 'native capture only (web: notImplemented)',
+  '_startCaptureV2': 'native capture only (web: notImplemented)',
   '_stopCapture': 'native capture only (web: notImplemented)',
   '_requestAudioDeviceIdleStop': 'the device always runs on the web',
   // Playback anchors: the web reports every anchor as unsupported, and
@@ -44,16 +48,20 @@ const forkFfiSymbols = {
   // Native input capture.
   'cancelCapture',
   'freeListCaptureDevices',
+  'freeListCaptureDevicesV2',
   'getCaptureClockSnapshot',
   'getCaptureClockSnapshotWithPause',
   'getCaptureInputLatency',
   'getCaptureLevelSnapshot',
   'isCaptureRecording',
   'listCaptureDevices',
+  'listCaptureDevicesV2',
   'pauseCapture',
   'resumeCapture',
   'startCapture',
   'startCaptureAndPlay',
+  'startCaptureAndPlayV2',
+  'startCaptureV2',
   'stopCapture',
   // Device idle stop.
   'requestAudioDeviceIdleStop',
@@ -73,6 +81,7 @@ const forkFfiSymbols = {
 const forkFfiSymbolPrefixes = {
   'setLoopGap': 'native loop delay only (#ifndef __EMSCRIPTEN__)',
   'soloud_peak': 'file peak jobs are native only (#ifndef __EMSCRIPTEN__)',
+  'studio': 'Studio file codecs are native only (#ifndef __EMSCRIPTEN__)',
   'soloud_clap':
       'CLAP hosting is desktop only (#ifndef __EMSCRIPTEN__ in src/bindings.h)',
   'soloud_vst3Reset': 'VST3 hosting is desktop only (#ifndef __EMSCRIPTEN__)',

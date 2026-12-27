@@ -1,17 +1,14 @@
 #include "capture_mirror.h"
+#include "studio_file.h"
 #include "wavpack_capture_encoder.h"
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
-
-#if !defined(NO_XIPH_LIBS)
-#include <FLAC/stream_encoder.h>
-#endif
 
 namespace
 {
-#if !defined(NO_XIPH_LIBS)
+    // The first capture exports' FLAC scale, kept so they write the same
+    // files. The V2 exports use quantizePcm24().
     int32_t floatToFlacPcm(float sample, unsigned int bitsPerSample)
     {
         if (!std::isfinite(sample))
@@ -25,7 +22,6 @@ namespace
             static_cast<int64_t>(std::lrintf(clamped * maxValue)),
             minValue, maxValue));
     }
-#endif
 
     unsigned int normalizeCaptureMirrorBits(unsigned int format,
                                             unsigned int bits)
@@ -38,101 +34,112 @@ namespace
     }
 }
 
-bool CaptureMirror::prepare(const std::string &filePath, unsigned int format,
-                            unsigned int bitsPerSample,
+bool CaptureMirror::prepare(const std::string &filePath,
+                            const CaptureFormat &format,
                             unsigned int sampleRate, unsigned int channels)
 {
     reset();
-    if (format == captureMirrorNone)
+    if (format.mirrorFormat == captureMirrorNone)
         return true;
     mFilePath = filePath;
-    mFormat = format;
-    mBitsPerSample = normalizeCaptureMirrorBits(format, bitsPerSample);
+    mFormat = format.mirrorFormat;
+    mBitsPerSample =
+        normalizeCaptureMirrorBits(mFormat, format.mirrorBitsPerSample);
     mChannels = channels;
-    if (filePath.empty() || mBitsPerSample == 0)
+    // Opus came with the V2 exports; the first ones never had it.
+    const bool opus = mFormat == captureMirrorOpus && format.strict;
+    if (filePath.empty() || (mBitsPerSample == 0 && !opus))
     {
         mFailed = true;
         return true;
     }
 
-    if (format == captureMirrorFlac)
+    try
     {
-#if defined(NO_XIPH_LIBS)
-        mFailed = true;
-#else
-        auto *encoder = FLAC__stream_encoder_new();
-        if (encoder == nullptr)
+        if (opus)
         {
-            mFailed = true;
+            mTakesPcm24 = true;
+            mActive = mOpus.open(filePath, channels, format.mirrorBitrate) ==
+                      studioCodecOk;
+        }
+        else if (mFormat == captureMirrorFlac)
+        {
+            mTakesPcm24 = format.strict;
+            mActive = mFlac.open(filePath, sampleRate, channels,
+                                 mBitsPerSample) == studioCodecOk;
         }
         else
         {
-            const bool configured =
-                FLAC__stream_encoder_set_channels(encoder, channels) &&
-                FLAC__stream_encoder_set_sample_rate(encoder, sampleRate) &&
-                FLAC__stream_encoder_set_bits_per_sample(
-                    encoder, mBitsPerSample) &&
-                FLAC__stream_encoder_set_compression_level(encoder, 3);
-            const auto status = configured
-                ? FLAC__stream_encoder_init_file(
-                      encoder, filePath.c_str(), nullptr, nullptr)
-                : FLAC__STREAM_ENCODER_INIT_STATUS_ENCODER_ERROR;
-            if (!configured ||
-                status != FLAC__STREAM_ENCODER_INIT_STATUS_OK)
-            {
-                FLAC__stream_encoder_delete(encoder);
-                mFailed = true;
-            }
-            else
-            {
-                mEncoder = encoder;
-                mActive = true;
-            }
+            mTakesPcm24 = format.wavBitsPerSample == 24;
+            mActive = prepareWavPackCaptureMirror(
+                filePath, sampleRate, channels, mBitsPerSample, &mWavPack);
         }
-#endif
     }
-    else if (format == captureMirrorWavPack)
+    catch (...)
     {
-        if (prepareWavPackCaptureMirror(filePath, sampleRate, channels,
-                                        mBitsPerSample, &mEncoder))
-            mActive = true;
-        else
-            mFailed = true;
+        mActive = false;
     }
-    else
-    {
-        mFailed = true;
-    }
-
+    mFailed = !mActive;
     if (mFailed)
-        remove(filePath.c_str());
+        removeStudioFile(filePath);
     return true;
 }
 
 bool CaptureMirror::encode(const float *samples, ma_uint32 frameCount)
 {
-    if (!mActive || mEncoder == nullptr || samples == nullptr ||
-        frameCount == 0)
+    if (!mActive || samples == nullptr || frameCount == 0)
         return true;
     bool succeeded = false;
-    if (mFormat == captureMirrorFlac)
+    // Runs on the writer thread, where an exception would end the app.
+    try
     {
-#if !defined(NO_XIPH_LIBS)
-        const size_t sampleCount =
-            static_cast<size_t>(frameCount) * mChannels;
-        mIntBuffer.resize(sampleCount);
-        for (size_t i = 0; i < sampleCount; ++i)
-            mIntBuffer[i] = floatToFlacPcm(samples[i], mBitsPerSample);
-        succeeded = FLAC__stream_encoder_process_interleaved(
-            static_cast<FLAC__StreamEncoder *>(mEncoder),
-            mIntBuffer.data(), frameCount);
-#endif
+        if (mFormat == captureMirrorFlac)
+        {
+            const size_t sampleCount =
+                static_cast<size_t>(frameCount) * mChannels;
+            mIntBuffer.resize(sampleCount);
+            for (size_t i = 0; i < sampleCount; ++i)
+                mIntBuffer[i] = floatToFlacPcm(samples[i], mBitsPerSample);
+            succeeded =
+                mFlac.encode(mIntBuffer.data(), frameCount) == studioCodecOk;
+        }
+        else if (mFormat == captureMirrorWavPack)
+        {
+            succeeded =
+                encodeWavPackCaptureMirror(mWavPack, samples, frameCount);
+        }
     }
-    else if (mFormat == captureMirrorWavPack)
+    catch (...)
     {
-        succeeded =
-            encodeWavPackCaptureMirror(mEncoder, samples, frameCount);
+        succeeded = false;
     }
+    return finishEncode(succeeded, frameCount);
+}
+
+bool CaptureMirror::encodePcm24(const int32_t *samples, ma_uint32 frameCount)
+{
+    if (!mActive || samples == nullptr || frameCount == 0)
+        return true;
+    bool succeeded = false;
+    try
+    {
+        if (mFormat == captureMirrorFlac)
+            succeeded = mFlac.encode(samples, frameCount) == studioCodecOk;
+        else if (mFormat == captureMirrorOpus)
+            succeeded = mOpus.encode(samples, frameCount) == studioCodecOk;
+        else
+            succeeded = encodeWavPackCaptureMirrorPcm24(mWavPack, samples,
+                                                        frameCount);
+    }
+    catch (...)
+    {
+        succeeded = false;
+    }
+    return finishEncode(succeeded, frameCount);
+}
+
+bool CaptureMirror::finishEncode(bool succeeded, ma_uint32 frameCount)
+{
     if (succeeded)
         mFrameCount += frameCount;
     else
@@ -140,37 +147,55 @@ bool CaptureMirror::encode(const float *samples, ma_uint32 frameCount)
     return succeeded;
 }
 
+bool CaptureMirror::flush()
+{
+    if (!mActive)
+        return true;
+    bool succeeded = false;
+    if (mFormat == captureMirrorFlac)
+        succeeded = mFlac.flush() == studioCodecOk;
+    else if (mFormat == captureMirrorOpus)
+        succeeded = mOpus.flush() == studioCodecOk;
+    else
+        succeeded = flushWavPackCaptureMirror(mWavPack);
+    if (!succeeded)
+        mFailed = true;
+    return succeeded;
+}
+
 bool CaptureMirror::finish(bool deleteOutput)
 {
     bool succeeded = !mFailed;
-    if (mEncoder != nullptr && mFormat == captureMirrorFlac)
+    if (mActive)
     {
-#if !defined(NO_XIPH_LIBS)
-        auto *encoder = static_cast<FLAC__StreamEncoder *>(mEncoder);
-        succeeded = FLAC__stream_encoder_finish(encoder) && succeeded;
-        FLAC__stream_encoder_delete(encoder);
-#endif
+        bool closed = false;
+        if (mFormat == captureMirrorFlac)
+            closed = mFlac.finish() == studioCodecOk;
+        else if (mFormat == captureMirrorOpus)
+            closed = mOpus.finish() == studioCodecOk;
+        else
+            closed = finishWavPackCaptureMirror(mWavPack);
+        succeeded = closed && succeeded;
     }
-    else if (mEncoder != nullptr && mFormat == captureMirrorWavPack)
-    {
-        succeeded = finishWavPackCaptureMirror(mEncoder) && succeeded;
-    }
-    mEncoder = nullptr;
+    mWavPack = nullptr;
     mActive = false;
-    if ((deleteOutput || !succeeded) && !mFilePath.empty())
-        remove(mFilePath.c_str());
+    if (deleteOutput || !succeeded)
+        removeStudioFile(mFilePath);
     return succeeded && !deleteOutput;
 }
 
 void CaptureMirror::reset()
 {
+    if (mActive)
+        finish(true);
     mFilePath.clear();
     mFormat = captureMirrorNone;
     mBitsPerSample = 0;
     mChannels = 0;
     mActive = false;
     mFailed = false;
-    mEncoder = nullptr;
+    mTakesPcm24 = false;
+    mWavPack = nullptr;
     mIntBuffer.clear();
     mFrameCount = 0;
 }

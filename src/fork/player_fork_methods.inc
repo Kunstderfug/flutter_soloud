@@ -13,7 +13,10 @@
 
   /// @brief Enumerate OS capture/input devices. Static for the same reason as
   /// [listPlaybackDevices]: it must not depend on engine lifetime.
-  static std::vector<CaptureDevice> listCaptureDevices();
+  /// [withNativeChannels] also asks each device for its input channels;
+  /// otherwise nativeChannels is 0.
+  static std::vector<CaptureDevice>
+  listCaptureDevices(bool withNativeChannels = false);
 
   /// @brief Start recording the native miniaudio capture device to a WAV file.
   PlayerErrors startCapture(const std::string &filePath,
@@ -23,8 +26,7 @@
                             float inputGainDb,
                             int captureDeviceID,
                             const std::string &mirrorFilePath,
-                            unsigned int mirrorFormat,
-                            unsigned int mirrorBitsPerSample,
+                            const CaptureFormat &format,
                             CaptureStartInfo *info);
 
   /// @brief Start native capture and a SoLoud voice from one native command.
@@ -42,8 +44,7 @@
                                    float inputGainDb,
                                    int captureDeviceID,
                                    const std::string &mirrorFilePath,
-                                   unsigned int mirrorFormat,
-                                   unsigned int mirrorBitsPerSample,
+                                   const CaptureFormat &format,
                                    CapturePlaybackStartInfo *info);
 
   /// @brief Stop recording the native miniaudio capture device.

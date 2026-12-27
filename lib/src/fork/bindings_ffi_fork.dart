@@ -62,6 +62,53 @@ mixin _FlutterSoLoudFfiFork on FlutterSoLoud {
   }
 
   @override
+  List<CaptureDevice> listCaptureDevicesV2() {
+    var capacity = 32;
+    while (true) {
+      final (devices, available) = _listCaptureDevicesV2(capacity);
+      if (available <= capacity) return devices;
+      capacity = available;
+    }
+  }
+
+  (List<CaptureDevice>, int available) _listCaptureDevicesV2(int capacity) {
+    return using((arena) {
+      final names = arena<ffi.Pointer<ffi.Char>>(capacity);
+      final ids = arena<ffi.UnsignedInt>(capacity);
+      final isDefault = arena<ffi.UnsignedInt>(capacity);
+      final nativeChannels = arena<ffi.UnsignedInt>(capacity);
+      final count = arena<ffi.UnsignedInt>();
+      final available = arena<ffi.UnsignedInt>();
+      final error = native.listCaptureDevicesV2(
+        names,
+        ids,
+        isDefault,
+        nativeChannels,
+        capacity,
+        count,
+        available,
+      );
+      if (error != native.PlayerErrors.noError) return (const [], 0);
+      try {
+        return (
+          [
+            for (var i = 0; i < count.value; i++)
+              CaptureDevice(
+                ids[i],
+                isDefault[i] == 1,
+                names[i].cast<Utf8>().toDartString(),
+                nativeChannels: nativeChannels[i],
+              ),
+          ],
+          available.value,
+        );
+      } finally {
+        native.freeListCaptureDevicesV2(names, count.value);
+      }
+    });
+  }
+
+  @override
   ({PlayerErrors error, SoLoudCaptureStartResult? result}) startCapture(
     String path,
     int sampleRate,
@@ -212,6 +259,147 @@ mixin _FlutterSoLoudFfiFork on FlutterSoLoud {
       ..free(actualMirrorFormat)
       ..free(mirrorActive);
     return (error: PlayerErrors.values[error.value], result: result);
+  }
+
+  @override
+  ({PlayerErrors error, SoLoudCaptureStartResult? result}) startCaptureV2(
+    String path, {
+    required int sampleRate,
+    required int channels,
+    required int bufferSizeFrames,
+    required double inputGainDb,
+    required CaptureDevice? device,
+    required int wavBitsPerSample,
+    required String? mirrorPath,
+    required SoLoudCaptureMirrorFormat mirrorFormat,
+    required int mirrorBitsPerSample,
+    required int mirrorBitrate,
+  }) {
+    return using((arena) {
+      final actualSampleRate = arena<ffi.UnsignedInt>();
+      final actualChannels = arena<ffi.UnsignedInt>();
+      final sessionStart = arena<ffi.Uint64>();
+      final captureStart = arena<ffi.Uint64>();
+      final actualMirrorFormat = arena<ffi.UnsignedInt>();
+      final mirrorActive = arena<ffi.UnsignedInt>();
+      final error = native.startCaptureV2(
+        path.toNativeUtf8(allocator: arena).cast(),
+        sampleRate,
+        channels,
+        bufferSizeFrames,
+        inputGainDb,
+        device?.id ?? -1,
+        wavBitsPerSample,
+        (mirrorPath ?? '').toNativeUtf8(allocator: arena).cast(),
+        mirrorFormat.index,
+        mirrorBitsPerSample,
+        mirrorBitrate,
+        actualSampleRate,
+        actualChannels,
+        sessionStart,
+        captureStart,
+        actualMirrorFormat,
+        mirrorActive,
+      );
+      final result = error == native.PlayerErrors.noError
+          ? SoLoudCaptureStartResult(
+              path: path,
+              sampleRate: actualSampleRate.value,
+              channels: actualChannels.value,
+              bufferSizeFrames: bufferSizeFrames,
+              sessionStartHostTimeNanos: sessionStart.value,
+              captureStartHostTimeNanos: captureStart.value,
+              mirrorPath: mirrorPath,
+              mirrorFormat: soLoudCaptureMirrorFormatFromValue(
+                actualMirrorFormat.value,
+              ),
+              mirrorBitsPerSample: mirrorBitsPerSample,
+              mirrorActive: mirrorActive.value != 0,
+            )
+          : null;
+      return (error: PlayerErrors.values[error.value], result: result);
+    });
+  }
+
+  @override
+  ({PlayerErrors error, SoLoudCapturePlaybackStartResult? result})
+  startCaptureAndPlayV2(
+    String path,
+    SoundHash soundHash, {
+    required int busId,
+    required int sampleRate,
+    required int channels,
+    required int bufferSizeFrames,
+    required double volume,
+    required double pan,
+    required Duration startAt,
+    required bool looping,
+    required Duration loopingStartAt,
+    required double inputGainDb,
+    required CaptureDevice? device,
+    required int wavBitsPerSample,
+    required String? mirrorPath,
+    required SoLoudCaptureMirrorFormat mirrorFormat,
+    required int mirrorBitsPerSample,
+    required int mirrorBitrate,
+  }) {
+    return using((arena) {
+      final handle = arena<ffi.UnsignedInt>();
+      final actualSampleRate = arena<ffi.UnsignedInt>();
+      final actualChannels = arena<ffi.UnsignedInt>();
+      final sessionStart = arena<ffi.Uint64>();
+      final captureStart = arena<ffi.Uint64>();
+      final playbackStart = arena<ffi.Uint64>();
+      final actualMirrorFormat = arena<ffi.UnsignedInt>();
+      final mirrorActive = arena<ffi.UnsignedInt>();
+      final error = native.startCaptureAndPlayV2(
+        path.toNativeUtf8(allocator: arena).cast(),
+        soundHash.hash,
+        busId,
+        sampleRate,
+        channels,
+        bufferSizeFrames,
+        volume,
+        pan,
+        startAt.toDouble(),
+        looping,
+        loopingStartAt.toDouble(),
+        inputGainDb,
+        device?.id ?? -1,
+        wavBitsPerSample,
+        (mirrorPath ?? '').toNativeUtf8(allocator: arena).cast(),
+        mirrorFormat.index,
+        mirrorBitsPerSample,
+        mirrorBitrate,
+        handle,
+        actualSampleRate,
+        actualChannels,
+        sessionStart,
+        captureStart,
+        playbackStart,
+        actualMirrorFormat,
+        mirrorActive,
+      );
+      final result = error == native.PlayerErrors.noError
+          ? SoLoudCapturePlaybackStartResult(
+              path: path,
+              handle: handle.value,
+              sampleRate: actualSampleRate.value,
+              channels: actualChannels.value,
+              bufferSizeFrames: bufferSizeFrames,
+              sessionStartHostTimeNanos: sessionStart.value,
+              captureStartHostTimeNanos: captureStart.value,
+              playbackStartHostTimeNanos: playbackStart.value,
+              mirrorPath: mirrorPath,
+              mirrorFormat: soLoudCaptureMirrorFormatFromValue(
+                actualMirrorFormat.value,
+              ),
+              mirrorBitsPerSample: mirrorBitsPerSample,
+              mirrorActive: mirrorActive.value != 0,
+            )
+          : null;
+      return (error: PlayerErrors.values[error.value], result: result);
+    });
   }
 
   @override

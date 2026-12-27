@@ -62,8 +62,11 @@ void main() {
     // Each tear-off compiles only while the member is declared on SoLoud.
     final members = <Object>[
       soloud.listCaptureDevices,
+      soloud.listCaptureDevicesV2,
       soloud.startCapture,
       soloud.startCaptureAndPlay,
+      soloud.startCaptureV2,
+      soloud.startCaptureAndPlayV2,
       soloud.stopCapture,
       soloud.cancelCapture,
       soloud.captureClockSnapshot,

@@ -13,6 +13,9 @@ c++ -std=c++17 -O2 -Wall -Wextra -Werror \
   "$repo_root/src/capture/capture_processing.cpp" \
   "$repo_root/src/capture/capture_writer.cpp" \
   "$repo_root/src/capture/capture_mirror.cpp" \
+  "$repo_root/src/capture/flac_file_encoder.cpp" \
+  "$repo_root/src/capture/opus_file_encoder.cpp" \
+  "$repo_root/src/capture/studio_file.cpp" \
   "$repo_root/src/capture/wavpack_capture_encoder.cpp" \
   -o "$binary"
 

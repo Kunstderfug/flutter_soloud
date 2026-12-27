@@ -1,5 +1,7 @@
 #include "wavpack_capture_encoder.h"
 
+#include "studio_file.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -86,7 +88,7 @@ bool prepareWavPackCaptureMirror(const std::string &filePath,
     encoder->channels = channels;
     encoder->bitsPerSample = bitsPerSample;
     encoder->isFloat = bitsPerSample == 32;
-    encoder->file = fopen(filePath.c_str(), "wb");
+    encoder->file = openStudioFile(filePath, "wb");
     if (encoder->file == nullptr)
     {
         delete encoder;
@@ -164,6 +166,45 @@ bool encodeWavPackCaptureMirror(void *opaque, const float *samples,
     return true;
 }
 
+bool encodeWavPackCaptureMirrorPcm24(void *opaque, const int32_t *samples,
+                                     ma_uint32 frameCount)
+{
+    auto *encoder = static_cast<WavPackCaptureEncoderState *>(opaque);
+    if (encoder == nullptr || encoder->context == nullptr ||
+        samples == nullptr || frameCount == 0 ||
+        encoder->bitsPerSample != 24)
+        return false;
+    // WavPack works in the buffer it is given, so hand it a copy.
+    try
+    {
+        encoder->sampleBuffer.assign(
+            samples,
+            samples + static_cast<size_t>(frameCount) * encoder->channels);
+    }
+    catch (...)
+    {
+        encoder->failed = true;
+        return false;
+    }
+    if (!WavpackPackSamples(encoder->context, encoder->sampleBuffer.data(),
+                            frameCount))
+    {
+        encoder->failed = true;
+        return false;
+    }
+    return true;
+}
+
+bool flushWavPackCaptureMirror(void *opaque)
+{
+    auto *encoder = static_cast<WavPackCaptureEncoderState *>(opaque);
+    if (encoder == nullptr || encoder->file == nullptr || encoder->failed)
+        return false;
+    if (fflush(encoder->file) != 0)
+        encoder->failed = true;
+    return !encoder->failed;
+}
+
 bool finishWavPackCaptureMirror(void *opaque)
 {
     auto *encoder = static_cast<WavPackCaptureEncoderState *>(opaque);
@@ -188,6 +229,14 @@ bool prepareWavPackCaptureMirror(const std::string &, unsigned int,
     return false;
 }
 bool encodeWavPackCaptureMirror(void *, const float *, ma_uint32)
+{
+    return false;
+}
+bool encodeWavPackCaptureMirrorPcm24(void *, const int32_t *, ma_uint32)
+{
+    return false;
+}
+bool flushWavPackCaptureMirror(void *)
 {
     return false;
 }

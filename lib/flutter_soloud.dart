@@ -30,6 +30,7 @@ export 'src/fork/loaded_source_loudness.dart' // fork:
         LoadedSourceLoudness,
         LoadedSourceLoudnessOutcome,
         LoadedSourceLoudnessValidity;
+export 'src/fork/studio_codecs.dart'; // fork:
 export 'src/helpers/capture_device.dart'; // fork:
 export 'src/helpers/playback_device.dart';
 export 'src/metadata.dart';

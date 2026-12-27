@@ -15,6 +15,10 @@ void main() {
         SoLoudCaptureMirrorFormat.wavPack,
       );
       expect(
+        soLoudCaptureMirrorFormatFromValue(3),
+        SoLoudCaptureMirrorFormat.opus,
+      );
+      expect(
         soLoudCaptureMirrorFormatFromValue(-1),
         SoLoudCaptureMirrorFormat.none,
       );

@@ -60,11 +60,17 @@ list(APPEND PLUGIN_SOURCES
   "${SRC_DIR}/fork/loaded_source_loudness.cpp"
   "${SRC_DIR}/fork/peak_job.cpp"
   "${SRC_DIR}/fork/peak_reducer.cpp"
+  "${SRC_DIR}/fork/studio_codecs.cpp"
   "${SRC_DIR}/capture/capture_mirror.cpp"
   "${SRC_DIR}/capture/capture_processing.cpp"
   "${SRC_DIR}/capture/capture_session.cpp"
   "${SRC_DIR}/capture/capture_writer.cpp"
   "${SRC_DIR}/capture/wavpack_capture_encoder.cpp"
+  "${SRC_DIR}/capture/flac_file_encoder.cpp"
+  "${SRC_DIR}/capture/opus_file_decoder.cpp"
+  "${SRC_DIR}/capture/opus_file_encoder.cpp"
+  "${SRC_DIR}/capture/studio_file.cpp"
+  "${SRC_DIR}/capture/wav_file.cpp"
   # Empty translation unit unless SOLOUD_LIFECYCLE_TEST_HOOKS is defined, which
   # no shipping build does. Listed so the test hooks link if it ever is.
   "${SRC_DIR}/device_lifecycle_test_hooks.cpp"

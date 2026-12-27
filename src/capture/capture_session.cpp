@@ -1,8 +1,11 @@
 #include "capture_session.h"
 
+#include "capture_format.h"
 #include "capture_processing.h"
 #include "player.h"
 #include "soloud.h"
+#include "studio_file.h"
+#include "wav_file.h"
 
 #include <algorithm>
 #include <chrono>
@@ -22,41 +25,9 @@
 namespace SoLoud
 {
     extern ma_context context;
-    ma_result miniaudio_listCaptureDevices(std::vector<ma_device_info> &aDevices);
+    ma_result miniaudio_listCaptureDevices(std::vector<ma_device_info> &aDevices,
+                                           bool aWithNativeFormats);
     double miniaudio_getCaptureInputLatency(ma_device *pDevice);
-}
-
-namespace
-{
-    bool writeCaptureBytes(FILE *file, const void *data, size_t size)
-    {
-        return file != nullptr && fwrite(data, 1, size, file) == size;
-    }
-
-    bool writeCaptureU16le(FILE *file, uint16_t value)
-    {
-        const unsigned char bytes[2] = {
-            static_cast<unsigned char>(value & 0xff),
-            static_cast<unsigned char>((value >> 8) & 0xff),
-        };
-        return writeCaptureBytes(file, bytes, sizeof(bytes));
-    }
-
-    bool writeCaptureU32le(FILE *file, uint32_t value)
-    {
-        const unsigned char bytes[4] = {
-            static_cast<unsigned char>(value & 0xff),
-            static_cast<unsigned char>((value >> 8) & 0xff),
-            static_cast<unsigned char>((value >> 16) & 0xff),
-            static_cast<unsigned char>((value >> 24) & 0xff),
-        };
-        return writeCaptureBytes(file, bytes, sizeof(bytes));
-    }
-
-    uint32_t clampCaptureWavSize(uint64_t value)
-    {
-        return value > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(value);
-    }
 }
 
 CaptureSession::CaptureSession(Player &player) : mPlayer(player)
@@ -68,7 +39,7 @@ CaptureSession::~CaptureSession()
     cancel();
 }
 
-std::vector<CaptureDevice> CaptureSession::listDevices()
+std::vector<CaptureDevice> CaptureSession::listDevices(bool withNativeChannels)
 {
     std::vector<CaptureDevice> result;
     std::vector<ma_device_info> infos;
@@ -77,7 +48,7 @@ std::vector<CaptureDevice> CaptureSession::listDevices()
     // the same context settings. On iOS a default context would set the
     // session category and deactivate the session on uninit, which stops
     // the engine's output.
-    if (SoLoud::miniaudio_listCaptureDevices(infos) != MA_SUCCESS)
+    if (SoLoud::miniaudio_listCaptureDevices(infos, withNativeChannels) != MA_SUCCESS)
         return result;
 #else
     // Capture opens without a context here, so list on the same default one
@@ -96,6 +67,23 @@ std::vector<CaptureDevice> CaptureSession::listDevices()
         return result;
     }
     infos.assign(captureInfos, captureInfos + captureCount);
+    if (withNativeChannels)
+    {
+        // Listing alone leaves the formats empty. Ask while the context is
+        // still open; a device that does not answer stays unknown.
+        for (auto &info : infos)
+        {
+            ma_device_info detailed;
+            if (ma_context_get_device_info(&context, ma_device_type_capture,
+                                           &info.id,
+                                           &detailed) == MA_SUCCESS)
+            {
+                info.nativeDataFormatCount = detailed.nativeDataFormatCount;
+                memcpy(info.nativeDataFormats, detailed.nativeDataFormats,
+                       sizeof(info.nativeDataFormats));
+            }
+        }
+    }
     ma_context_uninit(&context);
 #endif
     for (size_t i = 0; i < infos.size(); ++i)
@@ -105,6 +93,8 @@ std::vector<CaptureDevice> CaptureSession::listDevices()
         device.isDefault = infos[i].isDefault;
         device.id = static_cast<unsigned int>(i);
         device.deviceId = infos[i].id;
+        device.nativeChannels =
+            withNativeChannels ? captureNativeChannels(infos[i]) : 0;
         result.push_back(device);
     }
     return result;
@@ -123,44 +113,6 @@ void CaptureSession::atomicMaxFloat(std::atomic<float> &target, float value)
     while (value > current && !target.compare_exchange_weak(current, value))
     {
     }
-}
-
-bool CaptureSession::writeWavHeader(FILE *file, unsigned int sampleRate,
-                                    unsigned int channels)
-{
-    if (file == nullptr || sampleRate == 0 || channels == 0)
-        return false;
-    const uint16_t blockAlign =
-        static_cast<uint16_t>(channels * sizeof(float));
-    return writeCaptureBytes(file, "RIFF", 4) &&
-           writeCaptureU32le(file, 36) &&
-           writeCaptureBytes(file, "WAVE", 4) &&
-           writeCaptureBytes(file, "fmt ", 4) &&
-           writeCaptureU32le(file, 16) && writeCaptureU16le(file, 3) &&
-           writeCaptureU16le(file, static_cast<uint16_t>(channels)) &&
-           writeCaptureU32le(file, sampleRate) &&
-           writeCaptureU32le(file, sampleRate * blockAlign) &&
-           writeCaptureU16le(file, blockAlign) &&
-           writeCaptureU16le(file, 32) &&
-           writeCaptureBytes(file, "data", 4) &&
-           writeCaptureU32le(file, 0);
-}
-
-bool CaptureSession::finalizeWav(FILE *file, uint64_t dataSizeBytes)
-{
-    if (file == nullptr)
-        return false;
-    bool succeeded = fseek(file, 4, SEEK_SET) == 0;
-    succeeded =
-        writeCaptureU32le(file, clampCaptureWavSize(dataSizeBytes + 36)) &&
-        succeeded;
-    succeeded = fseek(file, 40, SEEK_SET) == 0 && succeeded;
-    succeeded =
-        writeCaptureU32le(file, clampCaptureWavSize(dataSizeBytes)) &&
-        succeeded;
-    succeeded = fseek(file, 0, SEEK_END) == 0 && succeeded;
-    succeeded = fflush(file) == 0 && succeeded;
-    return succeeded;
 }
 
 void CaptureSession::dataCallback(ma_device *device, void *output,
@@ -210,15 +162,10 @@ void CaptureSession::handleFrames(const void *input, ma_uint32 frameCount)
     }
 
     float peak = 0.0f;
-    double sumSquares = 0.0;
-    for (size_t i = 0; i < sampleCount; ++i)
-    {
-        peak = std::max(peak, std::fabs(samples[i]));
-        sumSquares += static_cast<double>(samples[i]) * samples[i];
-    }
+    float rms = 0.0f;
+    measureCaptureLevel(samples, sampleCount, &peak, &rms);
     mCurrentPeak.store(peak);
-    mCurrentRms.store(static_cast<float>(
-        std::sqrt(sumSquares / static_cast<double>(sampleCount))));
+    mCurrentRms.store(rms);
     atomicMaxFloat(mPeakSinceLastRead, peak);
     atomicMaxFloat(mHeldPeak, peak);
     mWriter.enqueue(samples, frameCount);
@@ -278,8 +225,7 @@ PlayerErrors CaptureSession::start(
     const std::string &filePath, unsigned int sampleRate,
     unsigned int channels, unsigned int bufferSizeFrames, float inputGainDb,
     int captureDeviceID, const std::string &mirrorFilePath,
-    unsigned int mirrorFormat, unsigned int mirrorBitsPerSample,
-    CaptureStartInfo *info)
+    const CaptureFormat &format, CaptureStartInfo *info)
 {
     if (!mPlayer.mInited)
         return backendNotInited;
@@ -288,14 +234,22 @@ PlayerErrors CaptureSession::start(
     if (filePath.empty() || sampleRate == 0 || channels == 0 || channels > 2 ||
         bufferSizeFrames == 0 || info == nullptr)
         return invalidParameter;
+    if (format.strict)
+    {
+        const PlayerErrors formatResult = validateCaptureFormat(
+            format, sampleRate, channels, filePath, mirrorFilePath);
+        if (formatResult != noError)
+            return formatResult;
+    }
 
-    FILE *file = fopen(filePath.c_str(), "wb");
+    FILE *file = openStudioFile(filePath.c_str(), "wb");
     if (file == nullptr)
         return fileLoadFailed;
-    if (!writeWavHeader(file, sampleRate, channels))
+    if (!writeCaptureWavHeader(file, sampleRate, channels,
+                               format.wavBitsPerSample))
     {
         fclose(file);
-        remove(filePath.c_str());
+        removeStudioFile(filePath.c_str());
         return fileLoadFailed;
     }
 
@@ -315,7 +269,7 @@ PlayerErrors CaptureSession::start(
             for (auto &device : devices)
                 free(device.name);
             fclose(file);
-            remove(filePath.c_str());
+            removeStudioFile(filePath.c_str());
             return invalidParameter;
         }
         selectedId = devices[captureDeviceID].deviceId;
@@ -333,8 +287,19 @@ PlayerErrors CaptureSession::start(
     if (initResult != MA_SUCCESS)
     {
         fclose(file);
-        remove(filePath.c_str());
+        removeStudioFile(filePath.c_str());
         return unknownError;
+    }
+
+    // The header is written already, so a device that opened with another
+    // format cannot be recorded into this file.
+    if (format.strict && (mDevice.sampleRate != sampleRate ||
+                          mDevice.capture.channels != channels))
+    {
+        ma_device_uninit(&mDevice);
+        fclose(file);
+        removeStudioFile(filePath.c_str());
+        return audioFormatNotSupported;
     }
 
     mDeviceInitialized = true;
@@ -342,18 +307,21 @@ PlayerErrors CaptureSession::start(
     mFilePath = filePath;
     mSampleRate = mDevice.sampleRate;
     mChannels = mDevice.capture.channels;
+    mWavBitsPerSample = format.wavBitsPerSample;
     mInputGain = std::pow(10.0f, inputGainDb / 20.0f);
     if (std::fabs(mInputGain - 1.0f) >= 0.0001f)
         mGainBuffer.resize(static_cast<size_t>(bufferSizeFrames) * channels);
-    mMirror.prepare(mirrorFilePath, mirrorFormat, mirrorBitsPerSample,
-                    mSampleRate, mChannels);
+    mMirror.prepare(mirrorFilePath, format, mSampleRate, mChannels);
+    // Read before the writer thread starts: from then on the mirror is its.
+    const unsigned int mirrorFormat = mMirror.format();
+    const bool mirrorActive = mMirror.active() && !mMirror.failed();
     if (!mWriter.start(file, mSampleRate, mChannels, bufferSizeFrames,
-                       &mMirror))
+                       &mMirror, mWavBitsPerSample))
     {
         ma_device_uninit(&mDevice);
         mMirror.finish(true);
         fclose(file);
-        remove(filePath.c_str());
+        removeStudioFile(filePath.c_str());
         reset();
         return unknownError;
     }
@@ -367,7 +335,7 @@ PlayerErrors CaptureSession::start(
         mWriter.stop();
         mMirror.finish(true);
         fclose(file);
-        remove(filePath.c_str());
+        removeStudioFile(filePath.c_str());
         reset();
         return unknownError;
     }
@@ -377,8 +345,8 @@ PlayerErrors CaptureSession::start(
     info->channels = mChannels;
     info->sessionStartHostTimeNanos = mSessionStartHostTimeNanos;
     info->captureStartHostTimeNanos = mStartHostTimeNanos;
-    info->mirrorFormat = mMirror.format();
-    info->mirrorActive = mMirror.active() && !mMirror.failed();
+    info->mirrorFormat = mirrorFormat;
+    info->mirrorActive = mirrorActive;
     return noError;
 }
 
@@ -388,8 +356,8 @@ PlayerErrors CaptureSession::startAndPlay(
     unsigned int bufferSizeFrames, float volume, float pan,
     double startAtSeconds, bool looping, double loopingStartAt,
     float inputGainDb, int captureDeviceID,
-    const std::string &mirrorFilePath, unsigned int mirrorFormat,
-    unsigned int mirrorBitsPerSample, CapturePlaybackStartInfo *info)
+    const std::string &mirrorFilePath, const CaptureFormat &format,
+    CapturePlaybackStartInfo *info)
 {
     if (info == nullptr)
         return nullPointer;
@@ -398,8 +366,7 @@ PlayerErrors CaptureSession::startAndPlay(
     CaptureStartInfo captureInfo;
     PlayerErrors result =
         start(filePath, sampleRate, channels, bufferSizeFrames, inputGainDb,
-              captureDeviceID, mirrorFilePath, mirrorFormat,
-              mirrorBitsPerSample, &captureInfo);
+              captureDeviceID, mirrorFilePath, format, &captureInfo);
     if (result != noError)
         return result;
     unsigned int handle = 0;
@@ -447,7 +414,7 @@ PlayerErrors CaptureSession::stop(CaptureStopInfo *info)
     mWriter.stop();
     const CaptureWriterStats writerStats = mWriter.stats();
     const uint64_t dataBytes =
-        writerStats.frameCount * mChannels * sizeof(float);
+        writerStats.frameCount * mChannels * (mWavBitsPerSample / 8);
     const unsigned int mirrorFormat = mMirror.format();
     const uint64_t mirrorFrames = mMirror.frameCount();
     bool mirrorSucceeded =
@@ -456,7 +423,7 @@ PlayerErrors CaptureSession::stop(CaptureStopInfo *info)
     if (mirrorFormat != captureMirrorNone)
         mirrorSucceeded =
             mMirror.finish(!mirrorSucceeded) && mirrorSucceeded;
-    const bool wavFinalized = finalizeWav(mFile, dataBytes);
+    const bool wavFinalized = finalizeCaptureWav(mFile, dataBytes);
     const bool wavClosed = fclose(mFile) == 0;
 
     info->sampleRate = mSampleRate;
@@ -495,7 +462,7 @@ PlayerErrors CaptureSession::cancel()
     mMirror.finish(true);
     reset();
     if (!path.empty())
-        remove(path.c_str());
+        removeStudioFile(path.c_str());
     return noError;
 }
 
@@ -596,9 +563,10 @@ CaptureControlResult CaptureSession::pause(CapturePauseInfo *info)
     mCurrentRms.store(0.0f);
     mPeakSinceLastRead.store(0.0f);
 
-    // Nothing enqueues now, so the queue can be written out and flushed. The
-    // WAV header keeps its sizes until stop, as while recording.
-    const bool flushed = mWriter.waitUntilWritten(2000);
+    // Nothing enqueues now, so the writer thread can write out the queue and
+    // flush the WAV and the mirror. The WAV header keeps its sizes until
+    // stop, as while recording.
+    const CaptureFlushResult flush = mWriter.flushForPause(2000);
     const CaptureWriterStats writerStats = mWriter.stats();
 
     mPauseHostTimeNanos = pauseTime;
@@ -606,12 +574,12 @@ CaptureControlResult CaptureSession::pause(CapturePauseInfo *info)
 
     info->pauseHostTimeNanos = pauseTime;
     info->takeFrameCount = mFrameCount.load();
-    info->fileFrameCount = writerStats.frameCount;
-    info->mirrorFrameCount = mMirror.frameCount();
+    info->fileFrameCount = flush.fileFrameCount;
+    info->mirrorFrameCount = flush.mirrorFrameCount;
     info->writerOverflowFrames = writerStats.overflowFrames;
     info->writerSilenceFrames = writerStats.silenceFrames;
     info->writerFailed = writerStats.failed;
-    info->flushed = flushed;
+    info->flushed = flush.flushed;
     info->inputDeviceStopped = deviceStopped;
     return captureControlOk;
 }
@@ -667,6 +635,7 @@ void CaptureSession::reset()
     mFilePath.clear();
     mSampleRate = 0;
     mChannels = 0;
+    mWavBitsPerSample = 32;
     mSessionStartHostTimeNanos = 0;
     mStartHostTimeNanos = 0;
     mInputGain = 1.0f;
@@ -689,22 +658,20 @@ void CaptureSession::reset()
     mMirror.reset();
 }
 
-std::vector<CaptureDevice> Player::listCaptureDevices()
+std::vector<CaptureDevice> Player::listCaptureDevices(bool withNativeChannels)
 {
-    return CaptureSession::listDevices();
+    return CaptureSession::listDevices(withNativeChannels);
 }
 
 PlayerErrors Player::startCapture(
     const std::string &filePath, unsigned int sampleRate,
     unsigned int channels, unsigned int bufferSizeFrames, float inputGainDb,
     int captureDeviceID, const std::string &mirrorFilePath,
-    unsigned int mirrorFormat, unsigned int mirrorBitsPerSample,
-    CaptureStartInfo *info)
+    const CaptureFormat &format, CaptureStartInfo *info)
 {
     return mCaptureSession->start(
         filePath, sampleRate, channels, bufferSizeFrames, inputGainDb,
-        captureDeviceID, mirrorFilePath, mirrorFormat, mirrorBitsPerSample,
-        info);
+        captureDeviceID, mirrorFilePath, format, info);
 }
 
 PlayerErrors Player::startCaptureAndPlay(
@@ -713,14 +680,13 @@ PlayerErrors Player::startCaptureAndPlay(
     unsigned int bufferSizeFrames, float volume, float pan,
     double startAtSeconds, bool looping, double loopingStartAt,
     float inputGainDb, int captureDeviceID,
-    const std::string &mirrorFilePath, unsigned int mirrorFormat,
-    unsigned int mirrorBitsPerSample, CapturePlaybackStartInfo *info)
+    const std::string &mirrorFilePath, const CaptureFormat &format,
+    CapturePlaybackStartInfo *info)
 {
     return mCaptureSession->startAndPlay(
         filePath, soundHash, busId, sampleRate, channels, bufferSizeFrames,
         volume, pan, startAtSeconds, looping, loopingStartAt, inputGainDb,
-        captureDeviceID, mirrorFilePath, mirrorFormat, mirrorBitsPerSample,
-        info);
+        captureDeviceID, mirrorFilePath, format, info);
 }
 
 PlayerErrors Player::stopCapture(CaptureStopInfo *info)

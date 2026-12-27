@@ -18,13 +18,15 @@ public:
     explicit CaptureSession(Player &player);
     ~CaptureSession();
 
-    static std::vector<CaptureDevice> listDevices();
+    // [withNativeChannels] also asks each device how many channels it has,
+    // which takes longer; otherwise nativeChannels stays 0.
+    static std::vector<CaptureDevice>
+    listDevices(bool withNativeChannels = false);
     PlayerErrors start(const std::string &filePath, unsigned int sampleRate,
                        unsigned int channels, unsigned int bufferSizeFrames,
                        float inputGainDb, int captureDeviceID,
                        const std::string &mirrorFilePath,
-                       unsigned int mirrorFormat,
-                       unsigned int mirrorBitsPerSample,
+                       const CaptureFormat &format,
                        CaptureStartInfo *info);
     PlayerErrors startAndPlay(const std::string &filePath,
                               unsigned int soundHash, unsigned int busId,
@@ -34,8 +36,7 @@ public:
                               double loopingStartAt, float inputGainDb,
                               int captureDeviceID,
                               const std::string &mirrorFilePath,
-                              unsigned int mirrorFormat,
-                              unsigned int mirrorBitsPerSample,
+                              const CaptureFormat &format,
                               CapturePlaybackStartInfo *info);
     PlayerErrors stop(CaptureStopInfo *info);
     PlayerErrors cancel();
@@ -51,9 +52,6 @@ private:
                              const void *input, ma_uint32 frameCount);
     static uint64_t nowHostTimeNanos();
     static void atomicMaxFloat(std::atomic<float> &target, float value);
-    static bool writeWavHeader(FILE *file, unsigned int sampleRate,
-                               unsigned int channels);
-    static bool finalizeWav(FILE *file, uint64_t dataSizeBytes);
     void handleFrames(const void *input, ma_uint32 frameCount);
     void publishLastInputBuffer(uint64_t endFrame, uint64_t hostTimeNanos);
     void readLastInputBuffer(uint64_t *endFrame,
@@ -68,6 +66,7 @@ private:
     std::string mFilePath;
     unsigned int mSampleRate = 0;
     unsigned int mChannels = 0;
+    unsigned int mWavBitsPerSample = 32;
     uint64_t mSessionStartHostTimeNanos = 0;
     uint64_t mStartHostTimeNanos = 0;
     float mInputGain = 1.0f;

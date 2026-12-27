@@ -332,15 +332,23 @@ if(NOT WIN32)
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
     ${REPO_ROOT}/src/fork/fork_bindings.cpp
+    ${REPO_ROOT}/src/fork/fork_stretch_web.cpp
     ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
     ${REPO_ROOT}/src/fork/peak_job.cpp
     ${REPO_ROOT}/src/fork/peak_reducer.cpp
     ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
     ${REPO_ROOT}/src/fork/player_voice_group.cpp
+    ${REPO_ROOT}/src/fork/studio_codecs.cpp
+    ${REPO_ROOT}/src/fork/vst3_reset.cpp
     ${REPO_ROOT}/src/capture/capture_mirror.cpp
     ${REPO_ROOT}/src/capture/capture_processing.cpp
     ${REPO_ROOT}/src/capture/capture_session.cpp
     ${REPO_ROOT}/src/capture/capture_writer.cpp
+    ${REPO_ROOT}/src/capture/flac_file_encoder.cpp
+    ${REPO_ROOT}/src/capture/opus_file_decoder.cpp
+    ${REPO_ROOT}/src/capture/opus_file_encoder.cpp
+    ${REPO_ROOT}/src/capture/studio_file.cpp
+    ${REPO_ROOT}/src/capture/wav_file.cpp
     ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
     ${REPO_ROOT}/src/clap_bindings.cpp
     ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
@@ -468,15 +476,23 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
     ${REPO_ROOT}/src/fork/fork_bindings.cpp
+    ${REPO_ROOT}/src/fork/fork_stretch_web.cpp
     ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
     ${REPO_ROOT}/src/fork/peak_job.cpp
     ${REPO_ROOT}/src/fork/peak_reducer.cpp
     ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
     ${REPO_ROOT}/src/fork/player_voice_group.cpp
+    ${REPO_ROOT}/src/fork/studio_codecs.cpp
+    ${REPO_ROOT}/src/fork/vst3_reset.cpp
     ${REPO_ROOT}/src/capture/capture_mirror.cpp
     ${REPO_ROOT}/src/capture/capture_processing.cpp
     ${REPO_ROOT}/src/capture/capture_session.cpp
     ${REPO_ROOT}/src/capture/capture_writer.cpp
+    ${REPO_ROOT}/src/capture/flac_file_encoder.cpp
+    ${REPO_ROOT}/src/capture/opus_file_decoder.cpp
+    ${REPO_ROOT}/src/capture/opus_file_encoder.cpp
+    ${REPO_ROOT}/src/capture/studio_file.cpp
+    ${REPO_ROOT}/src/capture/wav_file.cpp
     ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
     ${REPO_ROOT}/src/clap_bindings.cpp
     ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
@@ -604,15 +620,23 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
     ${REPO_ROOT}/src/fork/fork_bindings.cpp
+    ${REPO_ROOT}/src/fork/fork_stretch_web.cpp
     ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
     ${REPO_ROOT}/src/fork/peak_job.cpp
     ${REPO_ROOT}/src/fork/peak_reducer.cpp
     ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
     ${REPO_ROOT}/src/fork/player_voice_group.cpp
+    ${REPO_ROOT}/src/fork/studio_codecs.cpp
+    ${REPO_ROOT}/src/fork/vst3_reset.cpp
     ${REPO_ROOT}/src/capture/capture_mirror.cpp
     ${REPO_ROOT}/src/capture/capture_processing.cpp
     ${REPO_ROOT}/src/capture/capture_session.cpp
     ${REPO_ROOT}/src/capture/capture_writer.cpp
+    ${REPO_ROOT}/src/capture/flac_file_encoder.cpp
+    ${REPO_ROOT}/src/capture/opus_file_decoder.cpp
+    ${REPO_ROOT}/src/capture/opus_file_encoder.cpp
+    ${REPO_ROOT}/src/capture/studio_file.cpp
+    ${REPO_ROOT}/src/capture/wav_file.cpp
     ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
     ${REPO_ROOT}/src/clap_bindings.cpp
     ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
@@ -883,15 +907,23 @@ add_executable(bus_samplerate_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
+  ${REPO_ROOT}/src/fork/fork_stretch_web.cpp
   ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
   ${REPO_ROOT}/src/fork/peak_job.cpp
   ${REPO_ROOT}/src/fork/peak_reducer.cpp
   ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
+  ${REPO_ROOT}/src/fork/studio_codecs.cpp
+  ${REPO_ROOT}/src/fork/vst3_reset.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
   ${REPO_ROOT}/src/capture/capture_processing.cpp
   ${REPO_ROOT}/src/capture/capture_session.cpp
   ${REPO_ROOT}/src/capture/capture_writer.cpp
+  ${REPO_ROOT}/src/capture/flac_file_encoder.cpp
+  ${REPO_ROOT}/src/capture/opus_file_decoder.cpp
+  ${REPO_ROOT}/src/capture/opus_file_encoder.cpp
+  ${REPO_ROOT}/src/capture/studio_file.cpp
+  ${REPO_ROOT}/src/capture/wav_file.cpp
   ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
   ${REPO_ROOT}/src/clap_bindings.cpp
   ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
@@ -1364,15 +1396,23 @@ add_executable(device_coordinator_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
+  ${REPO_ROOT}/src/fork/fork_stretch_web.cpp
   ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
   ${REPO_ROOT}/src/fork/peak_job.cpp
   ${REPO_ROOT}/src/fork/peak_reducer.cpp
   ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
+  ${REPO_ROOT}/src/fork/studio_codecs.cpp
+  ${REPO_ROOT}/src/fork/vst3_reset.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
   ${REPO_ROOT}/src/capture/capture_processing.cpp
   ${REPO_ROOT}/src/capture/capture_session.cpp
   ${REPO_ROOT}/src/capture/capture_writer.cpp
+  ${REPO_ROOT}/src/capture/flac_file_encoder.cpp
+  ${REPO_ROOT}/src/capture/opus_file_decoder.cpp
+  ${REPO_ROOT}/src/capture/opus_file_encoder.cpp
+  ${REPO_ROOT}/src/capture/studio_file.cpp
+  ${REPO_ROOT}/src/capture/wav_file.cpp
   ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
   ${REPO_ROOT}/src/clap_bindings.cpp
   ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
@@ -1498,15 +1538,23 @@ add_executable(device_list_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
+  ${REPO_ROOT}/src/fork/fork_stretch_web.cpp
   ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
   ${REPO_ROOT}/src/fork/peak_job.cpp
   ${REPO_ROOT}/src/fork/peak_reducer.cpp
   ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
+  ${REPO_ROOT}/src/fork/studio_codecs.cpp
+  ${REPO_ROOT}/src/fork/vst3_reset.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
   ${REPO_ROOT}/src/capture/capture_processing.cpp
   ${REPO_ROOT}/src/capture/capture_session.cpp
   ${REPO_ROOT}/src/capture/capture_writer.cpp
+  ${REPO_ROOT}/src/capture/flac_file_encoder.cpp
+  ${REPO_ROOT}/src/capture/opus_file_decoder.cpp
+  ${REPO_ROOT}/src/capture/opus_file_encoder.cpp
+  ${REPO_ROOT}/src/capture/studio_file.cpp
+  ${REPO_ROOT}/src/capture/wav_file.cpp
   ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
   ${REPO_ROOT}/src/clap_bindings.cpp
   ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
@@ -1640,15 +1688,23 @@ add_executable(engine_lifecycle_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
+  ${REPO_ROOT}/src/fork/fork_stretch_web.cpp
   ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
   ${REPO_ROOT}/src/fork/peak_job.cpp
   ${REPO_ROOT}/src/fork/peak_reducer.cpp
   ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
+  ${REPO_ROOT}/src/fork/studio_codecs.cpp
+  ${REPO_ROOT}/src/fork/vst3_reset.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
   ${REPO_ROOT}/src/capture/capture_processing.cpp
   ${REPO_ROOT}/src/capture/capture_session.cpp
   ${REPO_ROOT}/src/capture/capture_writer.cpp
+  ${REPO_ROOT}/src/capture/flac_file_encoder.cpp
+  ${REPO_ROOT}/src/capture/opus_file_decoder.cpp
+  ${REPO_ROOT}/src/capture/opus_file_encoder.cpp
+  ${REPO_ROOT}/src/capture/studio_file.cpp
+  ${REPO_ROOT}/src/capture/wav_file.cpp
   ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
   ${REPO_ROOT}/src/clap_bindings.cpp
   ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
@@ -2032,15 +2088,23 @@ add_executable(filter_params_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
+  ${REPO_ROOT}/src/fork/fork_stretch_web.cpp
   ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
   ${REPO_ROOT}/src/fork/peak_job.cpp
   ${REPO_ROOT}/src/fork/peak_reducer.cpp
   ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
+  ${REPO_ROOT}/src/fork/studio_codecs.cpp
+  ${REPO_ROOT}/src/fork/vst3_reset.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
   ${REPO_ROOT}/src/capture/capture_processing.cpp
   ${REPO_ROOT}/src/capture/capture_session.cpp
   ${REPO_ROOT}/src/capture/capture_writer.cpp
+  ${REPO_ROOT}/src/capture/flac_file_encoder.cpp
+  ${REPO_ROOT}/src/capture/opus_file_decoder.cpp
+  ${REPO_ROOT}/src/capture/opus_file_encoder.cpp
+  ${REPO_ROOT}/src/capture/studio_file.cpp
+  ${REPO_ROOT}/src/capture/wav_file.cpp
   ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
   ${REPO_ROOT}/src/clap_bindings.cpp
   ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
@@ -2228,15 +2292,23 @@ add_executable(load_mem_ownership_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
+  ${REPO_ROOT}/src/fork/fork_stretch_web.cpp
   ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
   ${REPO_ROOT}/src/fork/peak_job.cpp
   ${REPO_ROOT}/src/fork/peak_reducer.cpp
   ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
+  ${REPO_ROOT}/src/fork/studio_codecs.cpp
+  ${REPO_ROOT}/src/fork/vst3_reset.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
   ${REPO_ROOT}/src/capture/capture_processing.cpp
   ${REPO_ROOT}/src/capture/capture_session.cpp
   ${REPO_ROOT}/src/capture/capture_writer.cpp
+  ${REPO_ROOT}/src/capture/flac_file_encoder.cpp
+  ${REPO_ROOT}/src/capture/opus_file_decoder.cpp
+  ${REPO_ROOT}/src/capture/opus_file_encoder.cpp
+  ${REPO_ROOT}/src/capture/studio_file.cpp
+  ${REPO_ROOT}/src/capture/wav_file.cpp
   ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
   ${REPO_ROOT}/src/clap_bindings.cpp
   ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
@@ -2362,15 +2434,23 @@ add_executable(lock_wait_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
+  ${REPO_ROOT}/src/fork/fork_stretch_web.cpp
   ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
   ${REPO_ROOT}/src/fork/peak_job.cpp
   ${REPO_ROOT}/src/fork/peak_reducer.cpp
   ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
+  ${REPO_ROOT}/src/fork/studio_codecs.cpp
+  ${REPO_ROOT}/src/fork/vst3_reset.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
   ${REPO_ROOT}/src/capture/capture_processing.cpp
   ${REPO_ROOT}/src/capture/capture_session.cpp
   ${REPO_ROOT}/src/capture/capture_writer.cpp
+  ${REPO_ROOT}/src/capture/flac_file_encoder.cpp
+  ${REPO_ROOT}/src/capture/opus_file_decoder.cpp
+  ${REPO_ROOT}/src/capture/opus_file_encoder.cpp
+  ${REPO_ROOT}/src/capture/studio_file.cpp
+  ${REPO_ROOT}/src/capture/wav_file.cpp
   ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
   ${REPO_ROOT}/src/clap_bindings.cpp
   ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
@@ -2888,15 +2968,23 @@ if(NOT WIN32)
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
     ${REPO_ROOT}/src/fork/fork_bindings.cpp
+    ${REPO_ROOT}/src/fork/fork_stretch_web.cpp
     ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
     ${REPO_ROOT}/src/fork/peak_job.cpp
     ${REPO_ROOT}/src/fork/peak_reducer.cpp
     ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
     ${REPO_ROOT}/src/fork/player_voice_group.cpp
+    ${REPO_ROOT}/src/fork/studio_codecs.cpp
+    ${REPO_ROOT}/src/fork/vst3_reset.cpp
     ${REPO_ROOT}/src/capture/capture_mirror.cpp
     ${REPO_ROOT}/src/capture/capture_processing.cpp
     ${REPO_ROOT}/src/capture/capture_session.cpp
     ${REPO_ROOT}/src/capture/capture_writer.cpp
+    ${REPO_ROOT}/src/capture/flac_file_encoder.cpp
+    ${REPO_ROOT}/src/capture/opus_file_decoder.cpp
+    ${REPO_ROOT}/src/capture/opus_file_encoder.cpp
+    ${REPO_ROOT}/src/capture/studio_file.cpp
+    ${REPO_ROOT}/src/capture/wav_file.cpp
     ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
     ${REPO_ROOT}/src/clap_bindings.cpp
     ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
@@ -3134,15 +3222,23 @@ add_executable(play_dispose_race_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
+  ${REPO_ROOT}/src/fork/fork_stretch_web.cpp
   ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
   ${REPO_ROOT}/src/fork/peak_job.cpp
   ${REPO_ROOT}/src/fork/peak_reducer.cpp
   ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
+  ${REPO_ROOT}/src/fork/studio_codecs.cpp
+  ${REPO_ROOT}/src/fork/vst3_reset.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
   ${REPO_ROOT}/src/capture/capture_processing.cpp
   ${REPO_ROOT}/src/capture/capture_session.cpp
   ${REPO_ROOT}/src/capture/capture_writer.cpp
+  ${REPO_ROOT}/src/capture/flac_file_encoder.cpp
+  ${REPO_ROOT}/src/capture/opus_file_decoder.cpp
+  ${REPO_ROOT}/src/capture/opus_file_encoder.cpp
+  ${REPO_ROOT}/src/capture/studio_file.cpp
+  ${REPO_ROOT}/src/capture/wav_file.cpp
   ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
   ${REPO_ROOT}/src/clap_bindings.cpp
   ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
@@ -3268,15 +3364,23 @@ add_executable(play_filter_race_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
+  ${REPO_ROOT}/src/fork/fork_stretch_web.cpp
   ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
   ${REPO_ROOT}/src/fork/peak_job.cpp
   ${REPO_ROOT}/src/fork/peak_reducer.cpp
   ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
+  ${REPO_ROOT}/src/fork/studio_codecs.cpp
+  ${REPO_ROOT}/src/fork/vst3_reset.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
   ${REPO_ROOT}/src/capture/capture_processing.cpp
   ${REPO_ROOT}/src/capture/capture_session.cpp
   ${REPO_ROOT}/src/capture/capture_writer.cpp
+  ${REPO_ROOT}/src/capture/flac_file_encoder.cpp
+  ${REPO_ROOT}/src/capture/opus_file_decoder.cpp
+  ${REPO_ROOT}/src/capture/opus_file_encoder.cpp
+  ${REPO_ROOT}/src/capture/studio_file.cpp
+  ${REPO_ROOT}/src/capture/wav_file.cpp
   ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
   ${REPO_ROOT}/src/clap_bindings.cpp
   ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
@@ -3402,15 +3506,23 @@ add_executable(play_missing_file_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
+  ${REPO_ROOT}/src/fork/fork_stretch_web.cpp
   ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
   ${REPO_ROOT}/src/fork/peak_job.cpp
   ${REPO_ROOT}/src/fork/peak_reducer.cpp
   ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
+  ${REPO_ROOT}/src/fork/studio_codecs.cpp
+  ${REPO_ROOT}/src/fork/vst3_reset.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
   ${REPO_ROOT}/src/capture/capture_processing.cpp
   ${REPO_ROOT}/src/capture/capture_session.cpp
   ${REPO_ROOT}/src/capture/capture_writer.cpp
+  ${REPO_ROOT}/src/capture/flac_file_encoder.cpp
+  ${REPO_ROOT}/src/capture/opus_file_decoder.cpp
+  ${REPO_ROOT}/src/capture/opus_file_encoder.cpp
+  ${REPO_ROOT}/src/capture/studio_file.cpp
+  ${REPO_ROOT}/src/capture/wav_file.cpp
   ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
   ${REPO_ROOT}/src/clap_bindings.cpp
   ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
@@ -3536,15 +3648,23 @@ add_executable(player_concurrency_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
+  ${REPO_ROOT}/src/fork/fork_stretch_web.cpp
   ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
   ${REPO_ROOT}/src/fork/peak_job.cpp
   ${REPO_ROOT}/src/fork/peak_reducer.cpp
   ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
+  ${REPO_ROOT}/src/fork/studio_codecs.cpp
+  ${REPO_ROOT}/src/fork/vst3_reset.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
   ${REPO_ROOT}/src/capture/capture_processing.cpp
   ${REPO_ROOT}/src/capture/capture_session.cpp
   ${REPO_ROOT}/src/capture/capture_writer.cpp
+  ${REPO_ROOT}/src/capture/flac_file_encoder.cpp
+  ${REPO_ROOT}/src/capture/opus_file_decoder.cpp
+  ${REPO_ROOT}/src/capture/opus_file_encoder.cpp
+  ${REPO_ROOT}/src/capture/studio_file.cpp
+  ${REPO_ROOT}/src/capture/wav_file.cpp
   ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
   ${REPO_ROOT}/src/clap_bindings.cpp
   ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
@@ -3670,15 +3790,23 @@ add_executable(published_voice_state_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
+  ${REPO_ROOT}/src/fork/fork_stretch_web.cpp
   ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
   ${REPO_ROOT}/src/fork/peak_job.cpp
   ${REPO_ROOT}/src/fork/peak_reducer.cpp
   ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
+  ${REPO_ROOT}/src/fork/studio_codecs.cpp
+  ${REPO_ROOT}/src/fork/vst3_reset.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
   ${REPO_ROOT}/src/capture/capture_processing.cpp
   ${REPO_ROOT}/src/capture/capture_session.cpp
   ${REPO_ROOT}/src/capture/capture_writer.cpp
+  ${REPO_ROOT}/src/capture/flac_file_encoder.cpp
+  ${REPO_ROOT}/src/capture/opus_file_decoder.cpp
+  ${REPO_ROOT}/src/capture/opus_file_encoder.cpp
+  ${REPO_ROOT}/src/capture/studio_file.cpp
+  ${REPO_ROOT}/src/capture/wav_file.cpp
   ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
   ${REPO_ROOT}/src/clap_bindings.cpp
   ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
@@ -3806,15 +3934,23 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
     ${REPO_ROOT}/src/fork/fork_bindings.cpp
+    ${REPO_ROOT}/src/fork/fork_stretch_web.cpp
     ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
     ${REPO_ROOT}/src/fork/peak_job.cpp
     ${REPO_ROOT}/src/fork/peak_reducer.cpp
     ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
     ${REPO_ROOT}/src/fork/player_voice_group.cpp
+    ${REPO_ROOT}/src/fork/studio_codecs.cpp
+    ${REPO_ROOT}/src/fork/vst3_reset.cpp
     ${REPO_ROOT}/src/capture/capture_mirror.cpp
     ${REPO_ROOT}/src/capture/capture_processing.cpp
     ${REPO_ROOT}/src/capture/capture_session.cpp
     ${REPO_ROOT}/src/capture/capture_writer.cpp
+    ${REPO_ROOT}/src/capture/flac_file_encoder.cpp
+    ${REPO_ROOT}/src/capture/opus_file_decoder.cpp
+    ${REPO_ROOT}/src/capture/opus_file_encoder.cpp
+    ${REPO_ROOT}/src/capture/studio_file.cpp
+    ${REPO_ROOT}/src/capture/wav_file.cpp
     ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
     ${REPO_ROOT}/src/clap_bindings.cpp
     ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
@@ -3948,15 +4084,23 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
     ${REPO_ROOT}/src/fork/fork_bindings.cpp
+    ${REPO_ROOT}/src/fork/fork_stretch_web.cpp
     ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
     ${REPO_ROOT}/src/fork/peak_job.cpp
     ${REPO_ROOT}/src/fork/peak_reducer.cpp
     ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
     ${REPO_ROOT}/src/fork/player_voice_group.cpp
+    ${REPO_ROOT}/src/fork/studio_codecs.cpp
+    ${REPO_ROOT}/src/fork/vst3_reset.cpp
     ${REPO_ROOT}/src/capture/capture_mirror.cpp
     ${REPO_ROOT}/src/capture/capture_processing.cpp
     ${REPO_ROOT}/src/capture/capture_session.cpp
     ${REPO_ROOT}/src/capture/capture_writer.cpp
+    ${REPO_ROOT}/src/capture/flac_file_encoder.cpp
+    ${REPO_ROOT}/src/capture/opus_file_decoder.cpp
+    ${REPO_ROOT}/src/capture/opus_file_encoder.cpp
+    ${REPO_ROOT}/src/capture/studio_file.cpp
+    ${REPO_ROOT}/src/capture/wav_file.cpp
     ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
     ${REPO_ROOT}/src/clap_bindings.cpp
     ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
@@ -4084,15 +4228,23 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
     ${REPO_ROOT}/src/fork/fork_bindings.cpp
+    ${REPO_ROOT}/src/fork/fork_stretch_web.cpp
     ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
     ${REPO_ROOT}/src/fork/peak_job.cpp
     ${REPO_ROOT}/src/fork/peak_reducer.cpp
     ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
     ${REPO_ROOT}/src/fork/player_voice_group.cpp
+    ${REPO_ROOT}/src/fork/studio_codecs.cpp
+    ${REPO_ROOT}/src/fork/vst3_reset.cpp
     ${REPO_ROOT}/src/capture/capture_mirror.cpp
     ${REPO_ROOT}/src/capture/capture_processing.cpp
     ${REPO_ROOT}/src/capture/capture_session.cpp
     ${REPO_ROOT}/src/capture/capture_writer.cpp
+    ${REPO_ROOT}/src/capture/flac_file_encoder.cpp
+    ${REPO_ROOT}/src/capture/opus_file_decoder.cpp
+    ${REPO_ROOT}/src/capture/opus_file_encoder.cpp
+    ${REPO_ROOT}/src/capture/studio_file.cpp
+    ${REPO_ROOT}/src/capture/wav_file.cpp
     ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
     ${REPO_ROOT}/src/clap_bindings.cpp
     ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
@@ -4220,15 +4372,23 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
     ${REPO_ROOT}/src/fork/fork_bindings.cpp
+    ${REPO_ROOT}/src/fork/fork_stretch_web.cpp
     ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
     ${REPO_ROOT}/src/fork/peak_job.cpp
     ${REPO_ROOT}/src/fork/peak_reducer.cpp
     ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
     ${REPO_ROOT}/src/fork/player_voice_group.cpp
+    ${REPO_ROOT}/src/fork/studio_codecs.cpp
+    ${REPO_ROOT}/src/fork/vst3_reset.cpp
     ${REPO_ROOT}/src/capture/capture_mirror.cpp
     ${REPO_ROOT}/src/capture/capture_processing.cpp
     ${REPO_ROOT}/src/capture/capture_session.cpp
     ${REPO_ROOT}/src/capture/capture_writer.cpp
+    ${REPO_ROOT}/src/capture/flac_file_encoder.cpp
+    ${REPO_ROOT}/src/capture/opus_file_decoder.cpp
+    ${REPO_ROOT}/src/capture/opus_file_encoder.cpp
+    ${REPO_ROOT}/src/capture/studio_file.cpp
+    ${REPO_ROOT}/src/capture/wav_file.cpp
     ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
     ${REPO_ROOT}/src/clap_bindings.cpp
     ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
@@ -4356,15 +4516,23 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
     ${REPO_ROOT}/src/fork/fork_bindings.cpp
+    ${REPO_ROOT}/src/fork/fork_stretch_web.cpp
     ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
     ${REPO_ROOT}/src/fork/peak_job.cpp
     ${REPO_ROOT}/src/fork/peak_reducer.cpp
     ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
     ${REPO_ROOT}/src/fork/player_voice_group.cpp
+    ${REPO_ROOT}/src/fork/studio_codecs.cpp
+    ${REPO_ROOT}/src/fork/vst3_reset.cpp
     ${REPO_ROOT}/src/capture/capture_mirror.cpp
     ${REPO_ROOT}/src/capture/capture_processing.cpp
     ${REPO_ROOT}/src/capture/capture_session.cpp
     ${REPO_ROOT}/src/capture/capture_writer.cpp
+    ${REPO_ROOT}/src/capture/flac_file_encoder.cpp
+    ${REPO_ROOT}/src/capture/opus_file_decoder.cpp
+    ${REPO_ROOT}/src/capture/opus_file_encoder.cpp
+    ${REPO_ROOT}/src/capture/studio_file.cpp
+    ${REPO_ROOT}/src/capture/wav_file.cpp
     ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
     ${REPO_ROOT}/src/clap_bindings.cpp
     ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
@@ -4492,15 +4660,23 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
     ${REPO_ROOT}/src/fork/fork_bindings.cpp
+    ${REPO_ROOT}/src/fork/fork_stretch_web.cpp
     ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
     ${REPO_ROOT}/src/fork/peak_job.cpp
     ${REPO_ROOT}/src/fork/peak_reducer.cpp
     ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
     ${REPO_ROOT}/src/fork/player_voice_group.cpp
+    ${REPO_ROOT}/src/fork/studio_codecs.cpp
+    ${REPO_ROOT}/src/fork/vst3_reset.cpp
     ${REPO_ROOT}/src/capture/capture_mirror.cpp
     ${REPO_ROOT}/src/capture/capture_processing.cpp
     ${REPO_ROOT}/src/capture/capture_session.cpp
     ${REPO_ROOT}/src/capture/capture_writer.cpp
+    ${REPO_ROOT}/src/capture/flac_file_encoder.cpp
+    ${REPO_ROOT}/src/capture/opus_file_decoder.cpp
+    ${REPO_ROOT}/src/capture/opus_file_encoder.cpp
+    ${REPO_ROOT}/src/capture/studio_file.cpp
+    ${REPO_ROOT}/src/capture/wav_file.cpp
     ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
     ${REPO_ROOT}/src/clap_bindings.cpp
     ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
@@ -4842,15 +5018,23 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
     ${REPO_ROOT}/src/fork/fork_bindings.cpp
+    ${REPO_ROOT}/src/fork/fork_stretch_web.cpp
     ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
     ${REPO_ROOT}/src/fork/peak_job.cpp
     ${REPO_ROOT}/src/fork/peak_reducer.cpp
     ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
     ${REPO_ROOT}/src/fork/player_voice_group.cpp
+    ${REPO_ROOT}/src/fork/studio_codecs.cpp
+    ${REPO_ROOT}/src/fork/vst3_reset.cpp
     ${REPO_ROOT}/src/capture/capture_mirror.cpp
     ${REPO_ROOT}/src/capture/capture_processing.cpp
     ${REPO_ROOT}/src/capture/capture_session.cpp
     ${REPO_ROOT}/src/capture/capture_writer.cpp
+    ${REPO_ROOT}/src/capture/flac_file_encoder.cpp
+    ${REPO_ROOT}/src/capture/opus_file_decoder.cpp
+    ${REPO_ROOT}/src/capture/opus_file_encoder.cpp
+    ${REPO_ROOT}/src/capture/studio_file.cpp
+    ${REPO_ROOT}/src/capture/wav_file.cpp
     ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
     ${REPO_ROOT}/src/clap_bindings.cpp
     ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
@@ -5101,15 +5285,23 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
     ${REPO_ROOT}/src/fork/fork_bindings.cpp
+    ${REPO_ROOT}/src/fork/fork_stretch_web.cpp
     ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
     ${REPO_ROOT}/src/fork/peak_job.cpp
     ${REPO_ROOT}/src/fork/peak_reducer.cpp
     ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
     ${REPO_ROOT}/src/fork/player_voice_group.cpp
+    ${REPO_ROOT}/src/fork/studio_codecs.cpp
+    ${REPO_ROOT}/src/fork/vst3_reset.cpp
     ${REPO_ROOT}/src/capture/capture_mirror.cpp
     ${REPO_ROOT}/src/capture/capture_processing.cpp
     ${REPO_ROOT}/src/capture/capture_session.cpp
     ${REPO_ROOT}/src/capture/capture_writer.cpp
+    ${REPO_ROOT}/src/capture/flac_file_encoder.cpp
+    ${REPO_ROOT}/src/capture/opus_file_decoder.cpp
+    ${REPO_ROOT}/src/capture/opus_file_encoder.cpp
+    ${REPO_ROOT}/src/capture/studio_file.cpp
+    ${REPO_ROOT}/src/capture/wav_file.cpp
     ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
     ${REPO_ROOT}/src/clap_bindings.cpp
     ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
@@ -5429,15 +5621,23 @@ if(SOLOUD_XIPH_FOUND)
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
     ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
     ${REPO_ROOT}/src/fork/fork_bindings.cpp
+    ${REPO_ROOT}/src/fork/fork_stretch_web.cpp
     ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
     ${REPO_ROOT}/src/fork/peak_job.cpp
     ${REPO_ROOT}/src/fork/peak_reducer.cpp
     ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
     ${REPO_ROOT}/src/fork/player_voice_group.cpp
+    ${REPO_ROOT}/src/fork/studio_codecs.cpp
+    ${REPO_ROOT}/src/fork/vst3_reset.cpp
     ${REPO_ROOT}/src/capture/capture_mirror.cpp
     ${REPO_ROOT}/src/capture/capture_processing.cpp
     ${REPO_ROOT}/src/capture/capture_session.cpp
     ${REPO_ROOT}/src/capture/capture_writer.cpp
+    ${REPO_ROOT}/src/capture/flac_file_encoder.cpp
+    ${REPO_ROOT}/src/capture/opus_file_decoder.cpp
+    ${REPO_ROOT}/src/capture/opus_file_encoder.cpp
+    ${REPO_ROOT}/src/capture/studio_file.cpp
+    ${REPO_ROOT}/src/capture/wav_file.cpp
     ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
     ${REPO_ROOT}/src/clap_bindings.cpp
     ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
@@ -5586,15 +5786,23 @@ add_executable(stress_soak_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
+  ${REPO_ROOT}/src/fork/fork_stretch_web.cpp
   ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
   ${REPO_ROOT}/src/fork/peak_job.cpp
   ${REPO_ROOT}/src/fork/peak_reducer.cpp
   ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
+  ${REPO_ROOT}/src/fork/studio_codecs.cpp
+  ${REPO_ROOT}/src/fork/vst3_reset.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
   ${REPO_ROOT}/src/capture/capture_processing.cpp
   ${REPO_ROOT}/src/capture/capture_session.cpp
   ${REPO_ROOT}/src/capture/capture_writer.cpp
+  ${REPO_ROOT}/src/capture/flac_file_encoder.cpp
+  ${REPO_ROOT}/src/capture/opus_file_decoder.cpp
+  ${REPO_ROOT}/src/capture/opus_file_encoder.cpp
+  ${REPO_ROOT}/src/capture/studio_file.cpp
+  ${REPO_ROOT}/src/capture/wav_file.cpp
   ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
   ${REPO_ROOT}/src/clap_bindings.cpp
   ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp
@@ -5937,15 +6145,23 @@ add_executable(waveform_synth_test
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wav.cpp
   ${REPO_ROOT}/src/soloud/src/audiosource/wav/soloud_wavstream.cpp
   ${REPO_ROOT}/src/fork/fork_bindings.cpp
+  ${REPO_ROOT}/src/fork/fork_stretch_web.cpp
   ${REPO_ROOT}/src/fork/loaded_source_loudness.cpp
   ${REPO_ROOT}/src/fork/peak_job.cpp
   ${REPO_ROOT}/src/fork/peak_reducer.cpp
   ${REPO_ROOT}/src/fork/player_playback_anchor.cpp
   ${REPO_ROOT}/src/fork/player_voice_group.cpp
+  ${REPO_ROOT}/src/fork/studio_codecs.cpp
+  ${REPO_ROOT}/src/fork/vst3_reset.cpp
   ${REPO_ROOT}/src/capture/capture_mirror.cpp
   ${REPO_ROOT}/src/capture/capture_processing.cpp
   ${REPO_ROOT}/src/capture/capture_session.cpp
   ${REPO_ROOT}/src/capture/capture_writer.cpp
+  ${REPO_ROOT}/src/capture/flac_file_encoder.cpp
+  ${REPO_ROOT}/src/capture/opus_file_decoder.cpp
+  ${REPO_ROOT}/src/capture/opus_file_encoder.cpp
+  ${REPO_ROOT}/src/capture/studio_file.cpp
+  ${REPO_ROOT}/src/capture/wav_file.cpp
   ${REPO_ROOT}/src/capture/wavpack_capture_encoder.cpp
   ${REPO_ROOT}/src/clap_bindings.cpp
   ${REPO_ROOT}/src/soloud/src/backend/miniaudio/soloud_miniaudio.cpp

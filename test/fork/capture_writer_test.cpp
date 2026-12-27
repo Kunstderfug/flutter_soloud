@@ -61,9 +61,9 @@ int main()
 
     fclose(file);
 
-    // Pause support: waitUntilWritten() returns once the writer thread has
+    // Pause support: flushForPause() returns once the writer thread has
     // written every queued frame, and the file then holds all of them. With
-    // no writer thread nothing can drain, so it reports false.
+    // no writer thread nobody answers, so it reports false.
     {
         FILE *noThread = tmpfile();
         assert(noThread != nullptr);
@@ -71,7 +71,7 @@ int main()
         assert(idle.startForTesting(noThread, 1, 8, nullptr));
         const float one[] = {1.0f};
         assert(idle.enqueue(one, 1));
-        assert(!idle.waitUntilWritten(20));
+        assert(!idle.flushForPause(20).flushed);
         idle.drainForTesting();
         fclose(noThread);
     }
@@ -85,16 +85,19 @@ int main()
             block[i] = static_cast<float>(i + 1);
         for (int i = 0; i < 40; ++i)
             assert(live.enqueue(block.data(), 256));
-        assert(live.waitUntilWritten(2000));
+        const CaptureFlushResult paused = live.flushForPause(2000);
+        assert(paused.flushed);
+        assert(paused.fileFrameCount == 40 * 256);
+        assert(paused.mirrorFrameCount == 0);
         assert(live.stats().frameCount == 40 * 256);
         // The flush leaves every queued byte in the file.
         const long size = ftell(threaded);
         assert(size == static_cast<long>(40 * 256 * 2 * sizeof(float)));
-        // Nothing was queued meanwhile, so a second wait returns at once.
-        assert(live.waitUntilWritten(0));
+        // Nothing was queued meanwhile: a second pause reports the same.
+        assert(live.flushForPause(2000).fileFrameCount == 40 * 256);
         // Writing resumes after the wait as before.
         assert(live.enqueue(block.data(), 256));
-        assert(live.waitUntilWritten(2000));
+        assert(live.flushForPause(2000).flushed);
         assert(live.stats().frameCount == 41 * 256);
         live.stop();
         fclose(threaded);

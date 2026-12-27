@@ -7151,6 +7151,12 @@ interface class SoLoud with _SoLoudForkApi {
   /// Could be called safely even if the engine has not been initialized yet.
   List<CaptureDevice> listCaptureDevices() => _forkListCaptureDevices();
 
+  /// [listCaptureDevices] with [CaptureDevice.nativeChannels] filled in.
+  ///
+  /// Asks each device for its formats, so it can take longer than
+  /// [listCaptureDevices]. Works before [init] too.
+  List<CaptureDevice> listCaptureDevicesV2() => _forkListCaptureDevicesV2();
+
   /// Whether the native miniaudio capture device is currently recording.
   bool get isCaptureRecording => _forkIsCaptureRecording;
 
@@ -7221,6 +7227,88 @@ interface class SoLoud with _SoLoudForkApi {
     mirrorPath: mirrorPath,
     mirrorFormat: mirrorFormat,
     mirrorBitsPerSample: mirrorBitsPerSample,
+  );
+
+  /// [startCapture] with the file formats spelled out.
+  ///
+  /// [wavBitsPerSample] is 24 (PCM) or 32 (float, which keeps samples above
+  /// full scale). [inputGainDb] is applied before the level is measured, so
+  /// [captureLevelSnapshot] shows clipping a 24-bit file cannot hold.
+  ///
+  /// A mirror file is written when [mirrorFormat] is not `none`. FLAC needs
+  /// [mirrorBitsPerSample] 24. Opus needs a [sampleRate] of 48000 and a
+  /// [mirrorBitrate] of 6000 to 510000 bits per second. The Opus and FLAC
+  /// mirrors hold the same 24-bit samples as a 24-bit WAV would.
+  ///
+  /// A combination that cannot be recorded exactly as asked throws a
+  /// [SoLoudCppException] before any file or device is opened. When only the
+  /// mirror file cannot be created, recording starts without it: check
+  /// [SoLoudCaptureStartResult.mirrorActive].
+  SoLoudCaptureStartResult startCaptureV2(
+    String path, {
+    int sampleRate = 48000,
+    Channels channels = Channels.stereo,
+    int bufferSizeFrames = 256,
+    double inputGainDb = 0,
+    CaptureDevice? device,
+    int wavBitsPerSample = 24,
+    String? mirrorPath,
+    SoLoudCaptureMirrorFormat mirrorFormat = SoLoudCaptureMirrorFormat.none,
+    int mirrorBitsPerSample = 24,
+    int mirrorBitrate = 128000,
+  }) => _forkStartCaptureV2(
+    path,
+    sampleRate: sampleRate,
+    channels: channels,
+    bufferSizeFrames: bufferSizeFrames,
+    inputGainDb: inputGainDb,
+    device: device,
+    wavBitsPerSample: wavBitsPerSample,
+    mirrorPath: mirrorPath,
+    mirrorFormat: mirrorFormat,
+    mirrorBitsPerSample: mirrorBitsPerSample,
+    mirrorBitrate: mirrorBitrate,
+  );
+
+  /// [startCaptureAndPlay] with the file formats of [startCaptureV2].
+  SoLoudCapturePlaybackStartResult startCaptureAndPlayV2(
+    String path,
+    AudioSource sound, {
+    int busId = 0,
+    int sampleRate = 48000,
+    Channels channels = Channels.stereo,
+    int bufferSizeFrames = 256,
+    double volume = 1,
+    double pan = 0,
+    Duration startAt = Duration.zero,
+    bool looping = false,
+    Duration loopingStartAt = Duration.zero,
+    double inputGainDb = 0,
+    CaptureDevice? device,
+    int wavBitsPerSample = 24,
+    String? mirrorPath,
+    SoLoudCaptureMirrorFormat mirrorFormat = SoLoudCaptureMirrorFormat.none,
+    int mirrorBitsPerSample = 24,
+    int mirrorBitrate = 128000,
+  }) => _forkStartCaptureAndPlayV2(
+    path,
+    sound,
+    busId: busId,
+    sampleRate: sampleRate,
+    channels: channels,
+    bufferSizeFrames: bufferSizeFrames,
+    volume: volume,
+    pan: pan,
+    startAt: startAt,
+    looping: looping,
+    loopingStartAt: loopingStartAt,
+    inputGainDb: inputGainDb,
+    device: device,
+    wavBitsPerSample: wavBitsPerSample,
+    mirrorPath: mirrorPath,
+    mirrorFormat: mirrorFormat,
+    mirrorBitsPerSample: mirrorBitsPerSample,
+    mirrorBitrate: mirrorBitrate,
   );
 
   /// Stop the active native miniaudio capture device.

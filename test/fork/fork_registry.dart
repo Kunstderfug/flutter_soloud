@@ -17,6 +17,9 @@ forkBeforeInitCalls = {
   // Native input capture.
   'startCapture': (s, _, _) => s.startCapture('capture.wav'),
   'startCaptureAndPlay': (s, a, _) => s.startCaptureAndPlay('capture.wav', a),
+  'startCaptureV2': (s, _, _) => s.startCaptureV2('capture.wav'),
+  'startCaptureAndPlayV2': (s, a, _) =>
+      s.startCaptureAndPlayV2('capture.wav', a),
   // Atomic voice-group handoff.
   'handoffVoiceGroups': (s, _, h) =>
       s.handoffVoiceGroups(outgoing: [h], incoming: [h], fade: Duration.zero),
@@ -38,6 +41,7 @@ const forkBeforeInitExempt = {
   'loadedSourceLoudnessValidity':
       'returns LoadedSourceLoudnessValidity.changed before init',
   'listCaptureDevices': 'the capture device is separate from the engine',
+  'listCaptureDevicesV2': 'the capture device is separate from the engine',
   'get isCaptureRecording': 'false without a capture session',
   'cancelCapture': 'throws its own error without a capture session',
   'stopCapture': 'throws its own error without a capture session',

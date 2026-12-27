@@ -1032,6 +1032,141 @@ void testImplausibleWavPastInt()
 			  what + ": Wav channel " + std::to_string(ch) + " holds the link");
 }
 
+// Reads [voice] to its end, channel 0 only.
+std::vector<float> readRest(SoLoud::AudioSourceInstance &voice, unsigned int channels)
+{
+	std::vector<float> out;
+	std::vector<float> buffer(channels * kBlock);
+	for (int block = 0; block < 2000 && !voice.hasEnded(); block++)
+	{
+		const unsigned int got = voice.getAudio(buffer.data(), kBlock, kBlock);
+		out.insert(out.end(), buffer.begin(), buffer.begin() + got);
+	}
+	return out;
+}
+
+// Checks that [heard] is exactly the last [heard.size()] frames of a tone link
+// of [frames] frames: no other shift by up to 3 frames fits better, and the
+// last frames are still the tone.
+void checkToneEnd(const std::string &what, const std::vector<float> &heard, int serial, long frames)
+{
+	const long offset = frames - (long)heard.size();
+	double best = 1e30;
+	int bestLag = 99;
+	for (int lag = -3; lag <= 3; lag++)
+	{
+		double error = 0;
+		for (long i = 1000; i < (long)heard.size(); i++)
+		{
+			const double d = heard[i] - tone(serial, 0, offset + i + lag, kOpusRate);
+			error += d * d;
+		}
+		if (error < best)
+		{
+			best = error;
+			bestLag = lag;
+		}
+	}
+	check(bestLag == 0, what + ": the audio is in place, not off by " + std::to_string(bestLag));
+	double worst = 0;
+	for (long i = (long)heard.size() - 50; i < (long)heard.size(); i++)
+		worst = std::max(worst,
+						 (double)std::fabs(heard[i] - tone(serial, 0, offset + i, kOpusRate)));
+	check(worst < 0.15, what + ": the last frames are the tone, off by " + std::to_string(worst));
+}
+
+// What plays from a stream, not only the length it reports, ends where the
+// last granule position says.
+void checkPlayedFrames(const std::string &what, const Bytes &file, unsigned int frames)
+{
+	SoLoud::WavStream ws;
+	if (!loadStream(ws, file, what))
+		return;
+	const Planar streamed = streamAll(ws, what, 10.0);
+	check(streamed.frames() == frames, what + ": plays " + std::to_string(frames) +
+										   " frames, not " + std::to_string(streamed.frames()));
+}
+
+void testOpusEndExact()
+{
+	// 312 frames of pre-skip: 47688 fills the last packet exactly, one more
+	// starts a new one, 648 is a single packet and 1 the shortest there is.
+	for (const long frames : {1L, 100L, 647L, 648L, 649L, 960L, 47687L, 47688L, 47689L, 96000L})
+	{
+		for (const int channels : {1, 2})
+		{
+			const std::string what = std::to_string(frames) + "-frame Opus link with " +
+									 std::to_string(channels) + " channel(s)";
+			std::printf("%s\n", what.c_str());
+			const Bytes file =
+				makeOpusLink({channels, channels, 151, (double)frames / kOpusRate});
+			checkPlayedFrames(what, file, (unsigned int)frames);
+			if (frames < 40000)
+				continue;
+			SoLoud::WavStream ws;
+			if (loadStream(ws, file, what))
+				checkToneEnd(what, streamAll(ws, what, 5.0).planes[0], 151, frames);
+		}
+	}
+}
+
+void testOpusEndSeekAndRewind()
+{
+	const std::string what = "1.99 s Opus link, replayed and sought";
+	std::printf("%s\n", what.c_str());
+	const long frames = 95520;
+	const Bytes file = makeOpusLink({2, 2, 152, (double)frames / kOpusRate});
+	SoLoud::WavStream ws;
+	if (!loadStream(ws, file, what))
+		return;
+	SoLoud::AudioSourceInstance *voice = ws.createInstance();
+	voice->init(ws, 0);
+	const std::vector<float> first = readRest(*voice, 2);
+	check(first.size() == (size_t)frames, what + ": plays its length");
+	check(voice->rewind() == SoLoud::SO_NO_ERROR, what + ": rewinds");
+	const std::vector<float> again = readRest(*voice, 2);
+	check(again == first, what + ": plays the same after a rewind, " +
+							  std::to_string(again.size()) + " frames");
+	std::vector<float> scratch(kBlock * 2);
+	check(voice->seek(1.5, scratch.data(), (unsigned int)scratch.size()) == SoLoud::SO_NO_ERROR,
+		  what + ": seeks");
+	const std::vector<float> rest = readRest(*voice, 2);
+	check(rest.size() == (size_t)frames - 72000,
+		  what + ": plays the rest after a seek, " + std::to_string(rest.size()) + " frames");
+	checkToneEnd(what + " after a seek", rest, 152, frames);
+	delete voice;
+}
+
+void testOpusEndChain()
+{
+	const std::string what = "three Opus links with ends inside a packet";
+	std::printf("%s\n", what.c_str());
+	const Bytes a = makeOpusLink({2, 2, 153, 0.51});
+	const Bytes b = makeOpusLink({1, 1, 154, 0.003});
+	const Bytes c = makeOpusLink({2, 2, 155, 0.77});
+	checkPlayedFrames(what, chain({a, b, c}), 24480 + 144 + 36960);
+}
+
+void testOpusEndUnusableGranule()
+{
+	// 1 s and 312 frames of pre-skip take 51 packets; without a usable end all
+	// of what they hold plays.
+	const unsigned int untrimmed = 51 * 960 - 312;
+	for (const ogg_int64_t granule : {(ogg_int64_t)-1, (ogg_int64_t)311, (ogg_int64_t)400,
+									  (ogg_int64_t)1 << 40, (ogg_int64_t)INT64_MAX})
+	{
+		const std::string what =
+			"1 s Opus link whose last granule position is " + std::to_string(granule);
+		std::printf("%s\n", what.c_str());
+		Bytes file = makeOpusLink({2, 2, 156, 1.0});
+		setLastGranule(file, granule);
+		// Followed by a good link, which ends where it says.
+		const Bytes next = makeOpusLink({2, 2, 157, 0.5});
+		checkPlayedFrames(what, file, untrimmed);
+		checkPlayedFrames(what + ", then a 0.5 s one", chain({file, next}), untrimmed + 24000);
+	}
+}
+
 // A case runs when no argument is given, or when an argument names it or its
 // group ("opus-channels" runs "opus-channels/zero").
 bool wanted(int argc, char **argv, const std::string &name)
@@ -1067,6 +1202,10 @@ const Case kCases[] = {
 	{"opus-length/no-granule", testOpusLengthNoGranule},
 	{"opus-length/granule-below-pre-skip", testOpusLengthGranuleBelowPreSkip},
 	{"opus-length/skipped-link-no-granule", testOpusLengthSkippedLinkNoGranule},
+	{"opus-end/exact", testOpusEndExact},
+	{"opus-end/seek-rewind", testOpusEndSeekAndRewind},
+	{"opus-end/chain", testOpusEndChain},
+	{"opus-end/unusable-granule", testOpusEndUnusableGranule},
 	{"implausible-length/opus-past-32-bits", testImplausibleOpusPast32Bits},
 	{"implausible-length/opus-overflow", testImplausibleOpusOverflow},
 	{"implausible-length/opus-past-file-size", testImplausibleOpusPastFileSize},

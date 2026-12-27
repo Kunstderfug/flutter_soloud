@@ -1,5 +1,6 @@
 import 'package:flutter_soloud/src/exceptions/exceptions.dart';
 import 'package:flutter_soloud/src/fork/fork_enums.dart';
+import 'package:flutter_soloud/src/soloud.dart';
 
 /// Native capture mirror formats supported by SoLoud capture.
 ///
@@ -16,6 +17,11 @@ enum SoLoudCaptureMirrorFormat {
 
   /// Native WavPack sidecar encoder.
   wavPack,
+
+  /// Native Ogg Opus sidecar encoder. Only [SoLoud.startCaptureV2] and
+  /// [SoLoud.startCaptureAndPlayV2] record it; the older calls leave the
+  /// mirror out.
+  opus,
 }
 
 /// Resolve a native integer mirror format value.

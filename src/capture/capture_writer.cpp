@@ -1,8 +1,17 @@
 #include "capture_writer.h"
 
+#include "pcm24.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+
+namespace
+{
+    // Long runs are written in pieces, so the timed flush keeps its pace and
+    // the scratch buffers stay small.
+    constexpr ma_uint32 writeChunkFrames = 4096;
+}
 
 CaptureWriter::~CaptureWriter()
 {
@@ -12,25 +21,30 @@ CaptureWriter::~CaptureWriter()
 bool CaptureWriter::start(FILE *file, unsigned int sampleRate,
                           unsigned int channels,
                           unsigned int bufferSizeFrames,
-                          CaptureMirror *mirror)
+                          CaptureMirror *mirror,
+                          unsigned int bitsPerSample)
 {
     const uint64_t capacityFrames = std::max<uint64_t>(
         static_cast<uint64_t>(bufferSizeFrames) * 64,
         static_cast<uint64_t>(sampleRate) * 2);
     return initialize(file, channels, capacityFrames,
-                      std::max(bufferSizeFrames, 4096u), mirror, true);
+                      std::max(bufferSizeFrames, 4096u), mirror,
+                      bitsPerSample, true);
 }
 
 bool CaptureWriter::initialize(FILE *file, unsigned int channels,
                                uint64_t capacityFrames,
                                unsigned int silenceChunkFrames,
-                               CaptureMirror *mirror, bool startThread)
+                               CaptureMirror *mirror,
+                               unsigned int bitsPerSample, bool startThread)
 {
     stop();
-    if (file == nullptr || channels == 0 || capacityFrames == 0)
+    if (file == nullptr || channels == 0 || capacityFrames == 0 ||
+        (bitsPerSample != 24 && bitsPerSample != 32))
         return false;
     mFile = file;
     mChannels = channels;
+    mBitsPerSample = bitsPerSample;
     mMirror = mirror;
     mCapacitySamples = capacityFrames * channels;
     try
@@ -38,6 +52,8 @@ bool CaptureWriter::initialize(FILE *file, unsigned int channels,
         mRing.assign(static_cast<size_t>(mCapacitySamples), 0.0f);
         mSilence.assign(
             static_cast<size_t>(silenceChunkFrames) * channels, 0.0f);
+        mPcm24.assign(static_cast<size_t>(writeChunkFrames) * channels, 0);
+        mPcm24Bytes.assign(mPcm24.size() * 3, 0);
         mReadSample.store(0);
         mWriteSample.store(0);
         mStopRequested.store(false);
@@ -45,6 +61,11 @@ bool CaptureWriter::initialize(FILE *file, unsigned int channels,
         mWrittenFrames.store(0);
         mOverflowFrames.store(0);
         mSilenceFrames.store(0);
+        mMirrorFrames.store(0);
+        mTimedFlushes.store(0);
+        mLastFlush = std::chrono::steady_clock::now();
+        mUnflushedFrames = false;
+        mPauseHandled = mPauseRequested.load();
         {
             std::lock_guard<std::mutex> lock(mOverflowMutex);
             mDropUntilSilenceDrained = false;
@@ -176,11 +197,22 @@ void CaptureWriter::writerLoop()
 {
     while (true)
     {
-        if (drainAvailable())
+        // Read before the queue is checked: a pause is requested after the
+        // last frame was queued, so a request seen here means the checks
+        // below see that frame too.
+        const uint64_t pauseRequest =
+            mPauseRequested.load(std::memory_order_acquire);
+        const bool stopRequested =
+            mStopRequested.load(std::memory_order_acquire);
+        if (drainAvailable() || drainSilence())
             continue;
-        if (drainSilence())
+        if (pauseRequest != mPauseHandled)
+        {
+            answerPause(pauseRequest);
             continue;
-        if (mStopRequested.load(std::memory_order_acquire))
+        }
+        flushIfDue();
+        if (stopRequested)
             break;
         std::unique_lock<std::mutex> lock(mConditionMutex);
         mCondition.wait_for(lock, std::chrono::milliseconds(5));
@@ -189,48 +221,130 @@ void CaptureWriter::writerLoop()
 
 bool CaptureWriter::writeFrames(const float *samples, ma_uint32 frameCount)
 {
-    const size_t bytes =
-        static_cast<size_t>(frameCount) * mChannels * sizeof(float);
-    if (mFile == nullptr || fwrite(samples, 1, bytes, mFile) != bytes)
+    while (frameCount > 0)
+    {
+        const ma_uint32 chunk = std::min(frameCount, writeChunkFrames);
+        if (!writeChunk(samples, chunk))
+            return false;
+        samples += static_cast<size_t>(chunk) * mChannels;
+        frameCount -= chunk;
+        flushIfDue();
+    }
+    return !mFailed.load();
+}
+
+bool CaptureWriter::writeChunk(const float *samples, ma_uint32 frameCount)
+{
+    // After a failed write the end of the file is unknown, so nothing more is
+    // written and what is there stays readable.
+    if (mFile == nullptr || mFailed.load())
     {
         mFailed.store(true);
         return false;
     }
-    if (mMirror != nullptr && mMirror->active() &&
-        !mMirror->encode(samples, frameCount))
-        mMirror->finish(true);
+    const size_t sampleCount = static_cast<size_t>(frameCount) * mChannels;
+    const bool mirrorActive = mMirror != nullptr && mMirror->active();
+    const bool mirrorPcm24 = mirrorActive && mMirror->takesPcm24();
+    if (mBitsPerSample == 24 || mirrorPcm24)
+    {
+        for (size_t i = 0; i < sampleCount; ++i)
+            mPcm24[i] = quantizePcm24(samples[i]);
+    }
+
+    const void *data = samples;
+    size_t bytes = sampleCount * sizeof(float);
+    if (mBitsPerSample == 24)
+    {
+        for (size_t i = 0; i < sampleCount; ++i)
+            packPcm24(mPcm24[i], &mPcm24Bytes[i * 3]);
+        data = mPcm24Bytes.data();
+        bytes = sampleCount * 3;
+    }
+    if (fwrite(data, 1, bytes, mFile) != bytes)
+    {
+        mFailed.store(true);
+        return false;
+    }
     mWrittenFrames.fetch_add(frameCount);
+    mUnflushedFrames = true;
+
+    if (mirrorActive)
+    {
+        const bool encoded =
+            mirrorPcm24 ? mMirror->encodePcm24(mPcm24.data(), frameCount)
+                        : mMirror->encode(samples, frameCount);
+        if (encoded)
+            mMirrorFrames.store(mMirror->frameCount());
+        else
+            failMirror();
+    }
     return true;
 }
 
-bool CaptureWriter::waitUntilWritten(unsigned int timeoutMs)
+// The recording goes on without its mirror.
+void CaptureWriter::failMirror()
 {
-    if (mFile == nullptr)
-        return false;
-    const auto deadline = std::chrono::steady_clock::now() +
-                          std::chrono::milliseconds(timeoutMs);
-    while (true)
+    mMirror->finish(true);
+    mMirrorFrames.store(0);
+}
+
+void CaptureWriter::flushIfDue()
+{
+    if (!mUnflushedFrames ||
+        std::chrono::steady_clock::now() - mLastFlush < mFlushInterval)
+        return;
+    flushFiles();
+    mTimedFlushes.fetch_add(1);
+}
+
+void CaptureWriter::flushFiles()
+{
+    if (mFile == nullptr || fflush(mFile) != 0)
+        mFailed.store(true);
+    if (mMirror != nullptr && mMirror->active() && !mMirror->flush())
+        failMirror();
+    mUnflushedFrames = false;
+    mLastFlush = std::chrono::steady_clock::now();
+}
+
+void CaptureWriter::answerPause(uint64_t generation)
+{
+    flushFiles();
+    CaptureFlushResult answer;
+    answer.flushed = !mFailed.load();
+    answer.fileFrameCount = mWrittenFrames.load();
+    answer.mirrorFrameCount = mMirrorFrames.load();
+#if defined(FLUTTER_SOLOUD_CAPTURE_TESTING)
+    if (beforePauseAnswerForTesting != nullptr)
+        beforePauseAnswerForTesting(generation);
+#endif
+    mPauseHandled = generation;
     {
-        bool pendingSilence;
-        {
-            std::lock_guard<std::mutex> lock(mOverflowMutex);
-            pendingSilence = mDropUntilSilenceDrained;
-        }
-        // mReadSample moves only after writeFrames() returns, so equal
-        // indexes mean the last queued frames are in the file. The writer
-        // thread then finds nothing to write and does not touch the file.
-        const bool queued = mReadSample.load(std::memory_order_acquire) !=
-                            mWriteSample.load(std::memory_order_acquire);
-        if (!queued && !pendingSilence)
-            break;
-        // Without a writer thread (tests, or after stop) nothing drains.
-        if (!mThread.joinable() ||
-            std::chrono::steady_clock::now() >= deadline)
-            return false;
-        mCondition.notify_one();
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        std::lock_guard<std::mutex> lock(mPauseMutex);
+        mPauseAnswered = generation;
+        mPauseAnswer = answer;
     }
-    return fflush(mFile) == 0 && !mFailed.load();
+    mPauseCondition.notify_all();
+}
+
+CaptureFlushResult CaptureWriter::flushForPause(unsigned int timeoutMs)
+{
+    CaptureFlushResult result;
+    // Without a writer thread (tests, or after stop) nobody answers.
+    if (mThread.joinable())
+    {
+        const uint64_t generation =
+            mPauseRequested.fetch_add(1, std::memory_order_acq_rel) + 1;
+        mCondition.notify_one();
+        std::unique_lock<std::mutex> lock(mPauseMutex);
+        if (mPauseCondition.wait_for(
+                lock, std::chrono::milliseconds(timeoutMs),
+                [&] { return mPauseAnswered == generation; }))
+            return mPauseAnswer;
+    }
+    result.fileFrameCount = mWrittenFrames.load();
+    result.mirrorFrameCount = mMirrorFrames.load();
+    return result;
 }
 
 CaptureWriterStats CaptureWriter::stats() const
@@ -246,9 +360,12 @@ CaptureWriterStats CaptureWriter::stats() const
 #if defined(FLUTTER_SOLOUD_CAPTURE_TESTING)
 bool CaptureWriter::startForTesting(FILE *file, unsigned int channels,
                                     uint64_t capacityFrames,
-                                    CaptureMirror *mirror)
+                                    CaptureMirror *mirror,
+                                    unsigned int bitsPerSample,
+                                    bool startThread)
 {
-    return initialize(file, channels, capacityFrames, 16, mirror, false);
+    return initialize(file, channels, capacityFrames, 16, mirror,
+                      bitsPerSample, startThread);
 }
 
 void CaptureWriter::drainForTesting()

@@ -44,6 +44,10 @@ mixin _SoLoudForkApi {
     return _soloud._controller.soLoudFFI.listCaptureDevices();
   }
 
+  List<CaptureDevice> _forkListCaptureDevicesV2() {
+    return _soloud._controller.soLoudFFI.listCaptureDevicesV2();
+  }
+
   bool get _forkIsCaptureRecording =>
       _soloud._controller.soLoudFFI.isCaptureRecording();
 
@@ -131,6 +135,105 @@ mixin _SoLoudForkApi {
       sound,
       SoundHandle(result.handle),
       from: 'startCaptureAndPlay()',
+    );
+
+    _capturePath = path;
+    _captureMirrorPath = result.mirrorActive ? mirrorPath : null;
+    return result;
+  }
+
+  SoLoudCaptureStartResult _forkStartCaptureV2(
+    String path, {
+    required int sampleRate,
+    required Channels channels,
+    required int bufferSizeFrames,
+    required double inputGainDb,
+    required CaptureDevice? device,
+    required int wavBitsPerSample,
+    required String? mirrorPath,
+    required SoLoudCaptureMirrorFormat mirrorFormat,
+    required int mirrorBitsPerSample,
+    required int mirrorBitrate,
+  }) {
+    if (!_soloud.isInitialized) {
+      throw const SoLoudNotInitializedException();
+    }
+    final ret = _soloud._controller.soLoudFFI.startCaptureV2(
+      path,
+      sampleRate: sampleRate,
+      channels: channels.count,
+      bufferSizeFrames: bufferSizeFrames,
+      inputGainDb: inputGainDb,
+      device: device,
+      wavBitsPerSample: wavBitsPerSample,
+      mirrorPath: mirrorPath,
+      mirrorFormat: mirrorFormat,
+      mirrorBitsPerSample: mirrorBitsPerSample,
+      mirrorBitrate: mirrorBitrate,
+    );
+    _soloud._logPlayerError(ret.error, from: 'startCaptureV2() result');
+    if (ret.error != PlayerErrors.noError || ret.result == null) {
+      throw SoLoudCppException.fromPlayerError(ret.error);
+    }
+    _capturePath = path;
+    final result = ret.result!;
+    _captureMirrorPath = result.mirrorActive ? mirrorPath : null;
+    return result;
+  }
+
+  SoLoudCapturePlaybackStartResult _forkStartCaptureAndPlayV2(
+    String path,
+    AudioSource sound, {
+    required int busId,
+    required int sampleRate,
+    required Channels channels,
+    required int bufferSizeFrames,
+    required double volume,
+    required double pan,
+    required Duration startAt,
+    required bool looping,
+    required Duration loopingStartAt,
+    required double inputGainDb,
+    required CaptureDevice? device,
+    required int wavBitsPerSample,
+    required String? mirrorPath,
+    required SoLoudCaptureMirrorFormat mirrorFormat,
+    required int mirrorBitsPerSample,
+    required int mirrorBitrate,
+  }) {
+    if (!_soloud.isInitialized) {
+      throw const SoLoudNotInitializedException();
+    }
+    final ret = _soloud._controller.soLoudFFI.startCaptureAndPlayV2(
+      path,
+      sound.soundHash,
+      busId: busId,
+      sampleRate: sampleRate,
+      channels: channels.count,
+      bufferSizeFrames: bufferSizeFrames,
+      volume: volume,
+      pan: pan,
+      startAt: startAt,
+      looping: looping,
+      loopingStartAt: loopingStartAt,
+      inputGainDb: inputGainDb,
+      device: device,
+      wavBitsPerSample: wavBitsPerSample,
+      mirrorPath: mirrorPath,
+      mirrorFormat: mirrorFormat,
+      mirrorBitsPerSample: mirrorBitsPerSample,
+      mirrorBitrate: mirrorBitrate,
+    );
+    _soloud._logPlayerError(ret.error, from: 'startCaptureAndPlayV2() result');
+    if (ret.error != PlayerErrors.noError || ret.result == null) {
+      throw SoLoudCppException.fromPlayerError(ret.error);
+    }
+
+    final result = ret.result!;
+    _soloud._registerHandle(
+      sound,
+      SoundHandle(result.handle),
+      from: 'startCaptureAndPlayV2()',
     );
 
     _capturePath = path;

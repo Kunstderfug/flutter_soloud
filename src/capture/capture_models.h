@@ -9,6 +9,21 @@ enum CaptureMirrorFormat
   captureMirrorNone = 0,
   captureMirrorFlac = 1,
   captureMirrorWavPack = 2,
+  captureMirrorOpus = 3,
+};
+
+// What a session writes. The defaults are the first capture exports' format:
+// a 32-bit float WAV, and a mirror scaled the way it always was.
+struct CaptureFormat
+{
+  unsigned int wavBitsPerSample = 32;
+  unsigned int mirrorFormat = captureMirrorNone;
+  unsigned int mirrorBitsPerSample = 0;
+  unsigned int mirrorBitrate = 0;
+  // Set by the V2 exports: a FLAC or Opus mirror takes the same 24-bit
+  // samples as a 24-bit WAV (pcm24.h), and an unusable format is refused
+  // instead of recording without a mirror.
+  bool strict = false;
 };
 
 struct CaptureDevice
@@ -17,7 +32,25 @@ struct CaptureDevice
   unsigned int isDefault;
   unsigned int id;
   ma_device_id deviceId;
+  // Input channels the hardware offers, limited to 2; 0 when not known or
+  // not asked for.
+  unsigned int nativeChannels = 0;
 };
+
+// CaptureDevice.nativeChannels for a device miniaudio described in detail.
+inline unsigned int captureNativeChannels(const ma_device_info &info)
+{
+  unsigned int channels = 0;
+  for (ma_uint32 i = 0; i < info.nativeDataFormatCount &&
+                        i < sizeof(info.nativeDataFormats) /
+                                sizeof(info.nativeDataFormats[0]);
+       ++i)
+  {
+    if (info.nativeDataFormats[i].channels > channels)
+      channels = info.nativeDataFormats[i].channels;
+  }
+  return channels > 2 ? 2 : channels;
+}
 
 struct CaptureStartInfo
 {
@@ -83,11 +116,12 @@ struct CapturePauseInfo
   // Frames the take holds at the pause (the clock snapshot's
   // inputDeviceFrame).
   uint64_t takeFrameCount;
-  // Frames written to the WAV file and flushed to disk at the pause. Equal to
+  // Frames written to the WAV file, counted right after its flush. Equal to
   // takeFrameCount unless the flush timed out or the writer failed.
   uint64_t fileFrameCount;
-  // Frames handed to the mirror encoder. The encoder may still hold the last
-  // partial block in memory until stop.
+  // Frames handed to the mirror encoder at the same moment; 0 without a
+  // working mirror. The encoder still holds its last partial block in memory,
+  // and the input after a resume completes it.
   uint64_t mirrorFrameCount;
   uint64_t writerOverflowFrames;
   uint64_t writerSilenceFrames;

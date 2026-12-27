@@ -1459,9 +1459,12 @@ namespace SoLoud
     // ###### flutter_soloud local patch (capture device list) ######
     // The playback or capture devices of `aContext`, copied out: the arrays
     // miniaudio returns belong to the context and are overwritten by the next
-    // enumeration on it.
+    // enumeration on it. The list has no formats; [aWithNativeFormats] asks
+    // each device for them, which needs the context still open. A device that
+    // does not answer keeps none.
     static ma_result copy_devices(ma_context *aContext, ma_device_type aType,
-                                  std::vector<ma_device_info> &aDevices)
+                                  std::vector<ma_device_info> &aDevices,
+                                  bool aWithNativeFormats)
     {
         ma_device_info *pPlaybackInfos;
         ma_uint32 playbackCount;
@@ -1475,12 +1478,26 @@ namespace SoLoud
             aDevices.assign(pCaptureInfos, pCaptureInfos + captureCount);
         else
             aDevices.assign(pPlaybackInfos, pPlaybackInfos + playbackCount);
+        if (aWithNativeFormats)
+        {
+            for (auto &info : aDevices)
+            {
+                ma_device_info detailed;
+                if (ma_context_get_device_info(aContext, aType, &info.id,
+                                               &detailed) != MA_SUCCESS)
+                    continue;
+                info.nativeDataFormatCount = detailed.nativeDataFormatCount;
+                memcpy(info.nativeDataFormats, detailed.nativeDataFormats,
+                       sizeof(info.nativeDataFormats));
+            }
+        }
         return MA_SUCCESS;
     }
 
     // Shared by the playback and capture lists, so both get the same context
     // and the same lifecycle handling.
-    static ma_result list_devices(ma_device_type aType, std::vector<ma_device_info> &aDevices)
+    static ma_result list_devices(ma_device_type aType, std::vector<ma_device_info> &aDevices,
+                                  bool aWithNativeFormats = false)
     {
         aDevices.clear();
         // Held throughout, including around the temporary context below.
@@ -1494,7 +1511,7 @@ namespace SoLoud
         // With the engine running, enumerate on its own context: that is the
         // backend the returned IDs will be opened on.
         if (gEngineContextInitialized)
-            return copy_devices(&context, aType, aDevices);
+            return copy_devices(&context, aType, aDevices, aWithNativeFormats);
 
         // No engine context yet, so build a temporary one the way the engine
         // will build its own.
@@ -1509,7 +1526,8 @@ namespace SoLoud
 #if defined(MA_HAS_AAUDIO)
             const ScopedEnumerationAAudioClose closeHook(enumerationContext);
 #endif
-            result = copy_devices(&enumerationContext, aType, aDevices);
+            result = copy_devices(&enumerationContext, aType, aDevices,
+                                  aWithNativeFormats);
         }
         ma_context_uninit(&enumerationContext);
         return result;
@@ -1524,9 +1542,10 @@ namespace SoLoud
     // opens on the engine's context). A default context would set the iOS
     // session category and deactivate the session on uninit, stopping the
     // engine's output.
-    ma_result miniaudio_listCaptureDevices(std::vector<ma_device_info> &aDevices)
+    ma_result miniaudio_listCaptureDevices(std::vector<ma_device_info> &aDevices,
+                                           bool aWithNativeFormats)
     {
-        return list_devices(ma_device_type_capture, aDevices);
+        return list_devices(ma_device_type_capture, aDevices, aWithNativeFormats);
     }
 
     // Input latency of an initialized capture device in seconds: how long

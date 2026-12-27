@@ -160,6 +160,10 @@ SOURCES=(
     ../src/capture/capture_session.cpp
     ../src/capture/capture_writer.cpp
     ../src/capture/wavpack_capture_encoder.cpp
+    ../src/capture/flac_file_encoder.cpp
+    ../src/capture/opus_file_encoder.cpp
+    ../src/capture/studio_file.cpp
+    ../src/capture/wav_file.cpp
     ../src/pffft/*.c*
     ../src/analyzer.cpp
     ../src/synth/*.cpp

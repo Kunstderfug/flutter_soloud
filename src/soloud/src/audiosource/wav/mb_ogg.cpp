@@ -579,6 +579,19 @@ bool MBOggDecoder::feedOpusData() {
       if (ogg_stream_pagein(&mOpusOs, &og) < 0)
         continue; // skip corrupted page
 
+      // ###### flutter_soloud local patch (opus end trim) ######
+      // The last page of an Opus stream says where its audio ends (RFC 7845,
+      // 4.4): what its packets decode to beyond that is encoder padding. The
+      // position is used only when it can be right. A missing one (-1), one
+      // inside the pre-skip and one before audio already handed out leave
+      // the stream untrimmed, so a file with a damaged position still plays.
+      if (mOpusHeaderParsed && ogg_page_eos(&og)) {
+        const int64_t granule = (int64_t)ogg_page_granulepos(&og);
+        if (granule >= mOpusPreSkip &&
+            granule - mOpusPreSkip >= mOpusTotalOutputSamples)
+          mOpusTotalSamplesExpected = granule - mOpusPreSkip;
+      }
+
       ogg_packet op;
       while (ogg_stream_packetout(&mOpusOs, &op) == 1) {
         if (!decodeOpusPacket(&op))
@@ -662,6 +675,13 @@ bool MBOggDecoder::decodeOpusPacket(ogg_packet *packet) {
       mOpusSkipSamples -= toSkip;
       usable -= toSkip;
       skipped = toSkip;
+    }
+
+    // ###### flutter_soloud local patch (opus end trim) ######
+    if (mOpusTotalSamplesExpected >= 0) {
+      const int64_t left = mOpusTotalSamplesExpected - mOpusTotalOutputSamples;
+      if (usable > left)
+        usable = (int)left;
     }
 
     if (usable <= 0)

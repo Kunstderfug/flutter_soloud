@@ -15,6 +15,7 @@
 
 // The macros, enums and typedefs these declarations use.
 #include "../bindings.h"
+#include "studio_codec_types.h"
 
 #ifdef __cplusplus
 extern "C"
@@ -53,6 +54,44 @@ extern "C"
   /// Idempotent. Retires the token; an in-flight step owns its resources
   /// until it returns. The worker should close in finally, before it exits.
   FFI_PLUGIN_EXPORT enum PlayerErrors soloud_peakClose(uint64_t handle);
+
+  // Studio file codecs (src/fork/studio_codecs.cpp). No engine or audio device
+  // is required and any thread may call them. Paths are UTF-8. Memory use does
+  // not grow with the length of the file.
+
+  /// Writes a mono or stereo 24-bit PCM or 32-bit float WAV as FLAC.
+  /// [bitsPerSample] must be 24. 24-bit samples are copied exactly; float
+  /// samples are converted like a 24-bit recording. A failed call deletes the
+  /// output file.
+  FFI_PLUGIN_EXPORT enum StudioCodecResult studioEncodeWavToFlac(
+      const char *wavPath, const char *flacPath, uint32_t bitsPerSample);
+
+  /// Writes a 48 kHz mono or stereo 24-bit PCM or 32-bit float WAV as Ogg Opus
+  /// with exactly the same number of frames. [bitrate] is 6000 to 510000 bits
+  /// per second. A failed call deletes the output file.
+  FFI_PLUGIN_EXPORT enum StudioCodecResult studioEncodeWavToOpus(
+      const char *wavPath, const char *opusPath, uint32_t bitrate);
+
+  /// Opens a mono or stereo Ogg Opus file for decoding, after checking the
+  /// structure of the whole file. Close the handle when done.
+  FFI_PLUGIN_EXPORT enum StudioCodecResult studioOpusDecoderOpen(
+      const char *path, uint64_t *outHandle, StudioOpusInfo *outInfo);
+
+  /// Decodes up to [maxFrames] interleaved float frames, already trimmed at
+  /// both ends. [outFrames] is less than [maxFrames] only at the end, and 0
+  /// once everything was read.
+  FFI_PLUGIN_EXPORT enum StudioCodecResult studioOpusDecoderRead(
+      uint64_t handle, float *outSamples, uint32_t maxFrames,
+      uint32_t *outFrames);
+
+  /// Idempotent. A read running on another thread finishes first.
+  FFI_PLUGIN_EXPORT enum StudioCodecResult studioOpusDecoderClose(
+      uint64_t handle);
+
+  /// Decodes the whole file and checks that it yields the frames its granule
+  /// positions promise. [outInfo] is only filled in when it does.
+  FFI_PLUGIN_EXPORT enum StudioCodecResult studioCountOpusFrames(
+      const char *path, StudioOpusInfo *outInfo);
 #endif
 
   // Engine power: domain-idle output stop.
@@ -71,6 +110,21 @@ extern "C"
                                                 int **deviceId, int **isDefault,
                                                 int n_devices);
 
+  /// listCaptureDevices() with the size of the caller's arrays and each
+  /// device's input channels: 1, 2 (also for more than 2), or 0 when the
+  /// system does not say. At most [capacity] entries are written to each
+  /// array and [count] of them are set; [available] is how many devices there
+  /// are. Ids are the ones startCapture() and startCaptureV2() take. Release
+  /// the names with freeListCaptureDevicesV2(); the arrays stay the caller's.
+  FFI_PLUGIN_EXPORT enum PlayerErrors listCaptureDevicesV2(
+      char **names, unsigned int *ids, unsigned int *isDefault,
+      unsigned int *nativeChannels, unsigned int capacity, unsigned int *count,
+      unsigned int *available);
+
+  /// Frees the [count] names listCaptureDevicesV2() returned and clears them.
+  FFI_PLUGIN_EXPORT void freeListCaptureDevicesV2(char **names,
+                                                  unsigned int count);
+
   FFI_PLUGIN_EXPORT enum PlayerErrors
   startCapture(char *path, unsigned int sampleRate, unsigned int channels,
                unsigned int bufferSizeFrames, float inputGainDb,
@@ -88,6 +142,39 @@ extern "C"
       double startAtSeconds, bool looping, double loopingStartAt,
       float inputGainDb, int captureDeviceID, char *mirrorPath,
       unsigned int mirrorFormat, unsigned int mirrorBitsPerSample,
+      unsigned int *handle, unsigned int *actualSampleRate,
+      unsigned int *actualChannels, uint64_t *sessionStartHostTimeNanos,
+      uint64_t *captureStartHostTimeNanos,
+      uint64_t *playbackStartHostTimeNanos, unsigned int *actualMirrorFormat,
+      unsigned int *mirrorActive);
+
+  /// startCapture() with the file format spelled out. [wavBitsPerSample] is
+  /// 24 (PCM) or 32 (float). [mirrorFormat] is 0 none, 1 FLAC, 2 WavPack or
+  /// 3 Ogg Opus. A FLAC mirror needs [mirrorBitsPerSample] 24. An Opus mirror
+  /// needs 48000 Hz and [mirrorBitrate] from 6000 to 510000 bits per second;
+  /// the others ignore the bitrate. A format that cannot be recorded exactly
+  /// as asked is refused before any file or device is opened:
+  /// invalidParameter, audioFormatNotSupported, or xiphLibsNotFound.
+  FFI_PLUGIN_EXPORT enum PlayerErrors
+  startCaptureV2(char *path, unsigned int sampleRate, unsigned int channels,
+                 unsigned int bufferSizeFrames, float inputGainDb,
+                 int captureDeviceID, unsigned int wavBitsPerSample,
+                 char *mirrorPath, unsigned int mirrorFormat,
+                 unsigned int mirrorBitsPerSample, unsigned int mirrorBitrate,
+                 unsigned int *actualSampleRate, unsigned int *actualChannels,
+                 uint64_t *sessionStartHostTimeNanos,
+                 uint64_t *captureStartHostTimeNanos,
+                 unsigned int *actualMirrorFormat, unsigned int *mirrorActive);
+
+  /// startCaptureAndPlay() with the file format of startCaptureV2().
+  FFI_PLUGIN_EXPORT enum PlayerErrors startCaptureAndPlayV2(
+      char *path, unsigned int soundHash, unsigned int busId,
+      unsigned int sampleRate, unsigned int channels,
+      unsigned int bufferSizeFrames, float volume, float pan,
+      double startAtSeconds, bool looping, double loopingStartAt,
+      float inputGainDb, int captureDeviceID, unsigned int wavBitsPerSample,
+      char *mirrorPath, unsigned int mirrorFormat,
+      unsigned int mirrorBitsPerSample, unsigned int mirrorBitrate,
       unsigned int *handle, unsigned int *actualSampleRate,
       unsigned int *actualChannels, uint64_t *sessionStartHostTimeNanos,
       uint64_t *captureStartHostTimeNanos,

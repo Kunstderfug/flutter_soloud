@@ -12,6 +12,7 @@
 #endif
 
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -31,6 +32,18 @@ namespace
 {
   /// Stateless: every use reads bindings.cpp's `player` afresh.
   const soloud_fork::EnginePlayer gPlayer{};
+
+  /// Capture devices without a name, or with control characters at its start,
+  /// are left out of the lists.
+  bool hasReadableName(const char *name)
+  {
+    for (int i = 0; i < 5 && name[i] != 0; i++)
+    {
+      if (name[i] < 0x20 && name[i] >= 0)
+        return false;
+    }
+    return name[0] != 0;
+  }
 
 #if defined(SOLOUD_LIFECYCLE_TEST_HOOKS)
   /// Dispose calls these through soloud_fork::onDispose*, inert unless a test
@@ -106,14 +119,7 @@ extern "C"
     int numDevices = 0;
     for (int i = 0; i < (int)d.size(); i++)
     {
-      bool hasSpecialChar = false;
-      const size_t nameLength = strlen(d[i].name);
-      for (int n = 0; n < 5 && n < (int)nameLength; n++)
-      {
-        if (d[i].name[n] < 0x20 && d[i].name[n] >= 0)
-          hasSpecialChar = true;
-      }
-      if (nameLength == 0 || hasSpecialChar)
+      if (!hasReadableName(d[i].name))
       {
         free(d[i].name);
         continue;
@@ -141,6 +147,62 @@ extern "C"
     }
   }
 
+  FFI_PLUGIN_EXPORT enum PlayerErrors listCaptureDevicesV2(
+      char **names, unsigned int *ids, unsigned int *isDefault,
+      unsigned int *nativeChannels, unsigned int capacity, unsigned int *count,
+      unsigned int *available)
+  {
+    if (count == nullptr || available == nullptr ||
+        (capacity > 0 && (names == nullptr || ids == nullptr ||
+                          isDefault == nullptr || nativeChannels == nullptr)))
+      return nullPointer;
+    *count = 0;
+    *available = 0;
+
+    std::vector<CaptureDevice> devices;
+    try
+    {
+      devices = Player::listCaptureDevices(true);
+    }
+    catch (...)
+    {
+      return outOfMemory;
+    }
+    for (auto &device : devices)
+    {
+      if (device.name == nullptr || !hasReadableName(device.name))
+      {
+        free(device.name);
+        continue;
+      }
+      ++*available;
+      if (*count == capacity)
+      {
+        free(device.name);
+        continue;
+      }
+      // The caller owns the name from here on.
+      names[*count] = device.name;
+      ids[*count] = device.id;
+      isDefault[*count] = device.isDefault ? 1 : 0;
+      nativeChannels[*count] = device.nativeChannels;
+      ++*count;
+    }
+    return noError;
+  }
+
+  FFI_PLUGIN_EXPORT void freeListCaptureDevicesV2(char **names,
+                                                  unsigned int count)
+  {
+    if (names == nullptr)
+      return;
+    for (unsigned int i = 0; i < count; i++)
+    {
+      free(names[i]);
+      names[i] = nullptr;
+    }
+  }
+
   FFI_PLUGIN_EXPORT enum PlayerErrors
   startCapture(char *path, unsigned int sampleRate, unsigned int channels,
                unsigned int bufferSizeFrames, float inputGainDb,
@@ -159,12 +221,15 @@ extern "C"
         mirrorActive == nullptr)
       return nullPointer;
 
+    CaptureFormat format;
+    format.mirrorFormat = mirrorFormat;
+    format.mirrorBitsPerSample = mirrorBitsPerSample;
     CaptureStartInfo info;
     PlayerErrors result = gPlayer->startCapture(
         std::string(path), sampleRate, channels, bufferSizeFrames, inputGainDb,
         captureDeviceID,
         mirrorPath == nullptr ? std::string() : std::string(mirrorPath),
-        mirrorFormat, mirrorBitsPerSample, &info);
+        format, &info);
     if (result == noError)
     {
       *actualSampleRate = info.sampleRate;
@@ -199,13 +264,129 @@ extern "C"
         actualMirrorFormat == nullptr || mirrorActive == nullptr)
       return nullPointer;
 
+    CaptureFormat format;
+    format.mirrorFormat = mirrorFormat;
+    format.mirrorBitsPerSample = mirrorBitsPerSample;
     CapturePlaybackStartInfo info;
     PlayerErrors result = gPlayer->startCaptureAndPlay(
         std::string(path), soundHash, busId, sampleRate, channels,
         bufferSizeFrames, volume, pan, startAtSeconds, looping, loopingStartAt,
         inputGainDb, captureDeviceID,
         mirrorPath == nullptr ? std::string() : std::string(mirrorPath),
-        mirrorFormat, mirrorBitsPerSample, &info);
+        format, &info);
+    if (result == noError)
+    {
+      *handle = info.handle;
+      *actualSampleRate = info.sampleRate;
+      *actualChannels = info.channels;
+      *sessionStartHostTimeNanos = info.sessionStartHostTimeNanos;
+      *captureStartHostTimeNanos = info.captureStartHostTimeNanos;
+      *playbackStartHostTimeNanos = info.playbackStartHostTimeNanos;
+      *actualMirrorFormat = info.mirrorFormat;
+      *mirrorActive = info.mirrorActive ? 1 : 0;
+    }
+    return result;
+  }
+
+  FFI_PLUGIN_EXPORT enum PlayerErrors
+  startCaptureV2(char *path, unsigned int sampleRate, unsigned int channels,
+                 unsigned int bufferSizeFrames, float inputGainDb,
+                 int captureDeviceID, unsigned int wavBitsPerSample,
+                 char *mirrorPath, unsigned int mirrorFormat,
+                 unsigned int mirrorBitsPerSample, unsigned int mirrorBitrate,
+                 unsigned int *actualSampleRate, unsigned int *actualChannels,
+                 uint64_t *sessionStartHostTimeNanos,
+                 uint64_t *captureStartHostTimeNanos,
+                 unsigned int *actualMirrorFormat, unsigned int *mirrorActive)
+  {
+    if (!gPlayer)
+      return backendNotInited;
+    if (path == nullptr || actualSampleRate == nullptr ||
+        actualChannels == nullptr || sessionStartHostTimeNanos == nullptr ||
+        captureStartHostTimeNanos == nullptr || actualMirrorFormat == nullptr ||
+        mirrorActive == nullptr)
+      return nullPointer;
+    if (!std::isfinite(inputGainDb))
+      return invalidParameter;
+
+    CaptureFormat format;
+    format.strict = true;
+    format.wavBitsPerSample = wavBitsPerSample;
+    format.mirrorBitrate = mirrorBitrate;
+    format.mirrorFormat = mirrorFormat;
+    format.mirrorBitsPerSample = mirrorBitsPerSample;
+    CaptureStartInfo info;
+    PlayerErrors result = outOfMemory;
+    try
+    {
+      result = gPlayer->startCapture(
+          std::string(path), sampleRate, channels, bufferSizeFrames, inputGainDb,
+          captureDeviceID,
+          mirrorPath == nullptr ? std::string() : std::string(mirrorPath),
+          format, &info);
+    }
+    catch (...)
+    {
+      return outOfMemory;
+    }
+    if (result == noError)
+    {
+      *actualSampleRate = info.sampleRate;
+      *actualChannels = info.channels;
+      *sessionStartHostTimeNanos = info.sessionStartHostTimeNanos;
+      *captureStartHostTimeNanos = info.captureStartHostTimeNanos;
+      *actualMirrorFormat = info.mirrorFormat;
+      *mirrorActive = info.mirrorActive ? 1 : 0;
+    }
+    return result;
+  }
+
+  FFI_PLUGIN_EXPORT enum PlayerErrors startCaptureAndPlayV2(
+      char *path, unsigned int soundHash, unsigned int busId,
+      unsigned int sampleRate, unsigned int channels,
+      unsigned int bufferSizeFrames, float volume, float pan,
+      double startAtSeconds, bool looping, double loopingStartAt,
+      float inputGainDb, int captureDeviceID, unsigned int wavBitsPerSample,
+      char *mirrorPath, unsigned int mirrorFormat,
+      unsigned int mirrorBitsPerSample, unsigned int mirrorBitrate,
+      unsigned int *handle, unsigned int *actualSampleRate,
+      unsigned int *actualChannels, uint64_t *sessionStartHostTimeNanos,
+      uint64_t *captureStartHostTimeNanos,
+      uint64_t *playbackStartHostTimeNanos, unsigned int *actualMirrorFormat,
+      unsigned int *mirrorActive)
+  {
+    if (!gPlayer)
+      return backendNotInited;
+    if (path == nullptr || handle == nullptr || actualSampleRate == nullptr ||
+        actualChannels == nullptr || sessionStartHostTimeNanos == nullptr ||
+        captureStartHostTimeNanos == nullptr ||
+        playbackStartHostTimeNanos == nullptr ||
+        actualMirrorFormat == nullptr || mirrorActive == nullptr)
+      return nullPointer;
+    if (!std::isfinite(inputGainDb))
+      return invalidParameter;
+
+    CaptureFormat format;
+    format.strict = true;
+    format.wavBitsPerSample = wavBitsPerSample;
+    format.mirrorBitrate = mirrorBitrate;
+    format.mirrorFormat = mirrorFormat;
+    format.mirrorBitsPerSample = mirrorBitsPerSample;
+    CapturePlaybackStartInfo info;
+    PlayerErrors result = outOfMemory;
+    try
+    {
+      result = gPlayer->startCaptureAndPlay(
+          std::string(path), soundHash, busId, sampleRate, channels,
+          bufferSizeFrames, volume, pan, startAtSeconds, looping, loopingStartAt,
+          inputGainDb, captureDeviceID,
+          mirrorPath == nullptr ? std::string() : std::string(mirrorPath),
+          format, &info);
+    }
+    catch (...)
+    {
+      return outOfMemory;
+    }
     if (result == noError)
     {
       *handle = info.handle;

@@ -11,7 +11,12 @@ final class CaptureDevice {
   /// Constructs a new [CaptureDevice].
   @internal
   // ignore: avoid_positional_boolean_parameters
-  const CaptureDevice(this.id, this.isDefault, this.name);
+  const CaptureDevice(
+    this.id,
+    this.isDefault,
+    this.name, {
+    this.nativeChannels = 0,
+  });
 
   /// The ID of the device.
   final int id;
@@ -22,7 +27,12 @@ final class CaptureDevice {
   /// The name of the device.
   final String name;
 
+  /// Input channels of the device: 1, 2 (also for more than 2), or 0 when
+  /// unknown. Only [SoLoud.listCaptureDevicesV2] fills it in.
+  final int nativeChannels;
+
   @override
   String toString() =>
-      '\nCaptureDevice(id: $id, isDefault: $isDefault, name: $name)';
+      '\nCaptureDevice(id: $id, isDefault: $isDefault, name: $name, '
+      'nativeChannels: $nativeChannels)';
 }

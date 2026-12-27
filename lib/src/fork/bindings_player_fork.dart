@@ -15,6 +15,10 @@ mixin _FlutterSoLoudForkApi {
   /// List available capture/input devices.
   List<CaptureDevice> listCaptureDevices();
 
+  /// [listCaptureDevices] with each device's input channel count.
+  @mustBeOverridden
+  List<CaptureDevice> listCaptureDevicesV2();
+
   /// Atomically schedule every prepared member of [voiceGroupHandle] at one
   /// absolute [engineDeadline].
   VoiceGroupStartResult scheduleVoiceGroupStartAt(
@@ -129,6 +133,46 @@ mixin _FlutterSoLoudForkApi {
     String? mirrorPath,
     SoLoudCaptureMirrorFormat mirrorFormat = SoLoudCaptureMirrorFormat.none,
     int mirrorBitsPerSample = 0,
+  });
+
+  /// [startCapture] with the WAV and mirror formats spelled out.
+  @mustBeOverridden
+  ({PlayerErrors error, SoLoudCaptureStartResult? result}) startCaptureV2(
+    String path, {
+    required int sampleRate,
+    required int channels,
+    required int bufferSizeFrames,
+    required double inputGainDb,
+    required CaptureDevice? device,
+    required int wavBitsPerSample,
+    required String? mirrorPath,
+    required SoLoudCaptureMirrorFormat mirrorFormat,
+    required int mirrorBitsPerSample,
+    required int mirrorBitrate,
+  });
+
+  /// [startCaptureAndPlay] with the file formats of [startCaptureV2].
+  @mustBeOverridden
+  ({PlayerErrors error, SoLoudCapturePlaybackStartResult? result})
+  startCaptureAndPlayV2(
+    String path,
+    SoundHash soundHash, {
+    required int busId,
+    required int sampleRate,
+    required int channels,
+    required int bufferSizeFrames,
+    required double volume,
+    required double pan,
+    required Duration startAt,
+    required bool looping,
+    required Duration loopingStartAt,
+    required double inputGainDb,
+    required CaptureDevice? device,
+    required int wavBitsPerSample,
+    required String? mirrorPath,
+    required SoLoudCaptureMirrorFormat mirrorFormat,
+    required int mirrorBitsPerSample,
+    required int mirrorBitrate,
   });
 
   /// Stop the active native miniaudio capture session.

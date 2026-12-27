@@ -16,6 +16,9 @@ mixin _FlutterSoLoudWebFork on FlutterSoLoud {
   }
 
   @override
+  List<CaptureDevice> listCaptureDevicesV2() => listCaptureDevices();
+
+  @override
   VoiceGroupStartResult scheduleVoiceGroupStartAt(
     SoundHandle voiceGroupHandle,
     SoundHandle requiredMain,
@@ -244,6 +247,48 @@ mixin _FlutterSoLoudWebFork on FlutterSoLoud {
     String? mirrorPath,
     SoLoudCaptureMirrorFormat mirrorFormat = SoLoudCaptureMirrorFormat.none,
     int mirrorBitsPerSample = 0,
+  }) {
+    return (error: PlayerErrors.notImplemented, result: null);
+  }
+
+  @override
+  ({PlayerErrors error, SoLoudCaptureStartResult? result}) startCaptureV2(
+    String path, {
+    required int sampleRate,
+    required int channels,
+    required int bufferSizeFrames,
+    required double inputGainDb,
+    required CaptureDevice? device,
+    required int wavBitsPerSample,
+    required String? mirrorPath,
+    required SoLoudCaptureMirrorFormat mirrorFormat,
+    required int mirrorBitsPerSample,
+    required int mirrorBitrate,
+  }) {
+    return (error: PlayerErrors.notImplemented, result: null);
+  }
+
+  @override
+  ({PlayerErrors error, SoLoudCapturePlaybackStartResult? result})
+  startCaptureAndPlayV2(
+    String path,
+    SoundHash soundHash, {
+    required int busId,
+    required int sampleRate,
+    required int channels,
+    required int bufferSizeFrames,
+    required double volume,
+    required double pan,
+    required Duration startAt,
+    required bool looping,
+    required Duration loopingStartAt,
+    required double inputGainDb,
+    required CaptureDevice? device,
+    required int wavBitsPerSample,
+    required String? mirrorPath,
+    required SoLoudCaptureMirrorFormat mirrorFormat,
+    required int mirrorBitsPerSample,
+    required int mirrorBitrate,
   }) {
     return (error: PlayerErrors.notImplemented, result: null);
   }

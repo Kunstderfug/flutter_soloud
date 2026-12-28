@@ -178,6 +178,10 @@ namespace soloud_test
     /// In CaptureSession::handleFrames(), after the block's permission to be
     /// monitored has been read and before anything is done with the block.
     captureInputArrived,
+    /// In miniaudio_init() and the functions that replace gDevice, once it is
+    /// open and before its output is read for live monitoring. miniaudio can
+    /// already move it to another one.
+    monitorOutputOpened,
     barrierCount
   };
 

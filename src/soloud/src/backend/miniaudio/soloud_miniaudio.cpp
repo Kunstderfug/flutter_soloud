@@ -517,22 +517,88 @@ namespace SoLoud
     // it full.
     static bool gOutputRerouteHeld = false;
     static bool gOutputRerouteDonePosted = false;
+    // Guarded by gAAudioStreamGate: a reroute has replaced the stream of a
+    // running gDevice, and it is not known that the new one has started.
+    static bool gOutputStartOwed = false;
     static ma_result outputRerouteDone(ma_job *pJob); // Below.
+
+    /// Posts outputRerouteDone() again when the job thread's queue was full,
+    /// about every 10 ms until there is room. Asleep otherwise. Started when
+    /// first needed, and ended before the context whose queue it is.
+    struct OutputRerouteRetry
+    {
+        // Guarded by gAAudioStreamGate.
+        bool wanted = true;
+        bool ended = false;
+        std::condition_variable wake;
+        std::thread thread;
+    };
+    // Guarded by gAAudioStreamGate. Not a static object, which would be
+    // destroyed under a running thread if the process exits.
+    static OutputRerouteRetry *gOutputRerouteRetry = nullptr;
+    static void retryOutputRerouteDone(OutputRerouteRetry *aRetry);
 
     /// Have outputRerouteDone() run once the reroutes queued so far are over.
     /// Call with gAAudioStreamGate, which every error that queues one takes.
-    /// If the queue is full this does nothing, and openAAudioStream() asks
-    /// again when one of those reroutes opens its stream.
     static void postOutputRerouteDone()
     {
-        if (!gOutputRerouteHeld || gOutputRerouteDonePosted)
-            return;
-        ma_job job = ma_job_init(MA_JOB_TYPE_CUSTOM);
-        job.data.custom.proc = outputRerouteDone;
-        job.data.custom.data0 = gOutputReroute;
-        gOutputRerouteDonePosted =
-            ma_device_job_thread_post(&context.aaudio.jobThread, &job) ==
-            MA_SUCCESS;
+        bool full = false;
+        if (gOutputRerouteHeld && !gOutputRerouteDonePosted)
+        {
+            ma_job job = ma_job_init(MA_JOB_TYPE_CUSTOM);
+            job.data.custom.proc = outputRerouteDone;
+            job.data.custom.data0 = gOutputReroute;
+            gOutputRerouteDonePosted =
+                ma_device_job_thread_post(&context.aaudio.jobThread, &job) ==
+                MA_SUCCESS;
+            full = !gOutputRerouteDonePosted;
+        }
+        if (gOutputRerouteRetry != nullptr)
+        {
+            gOutputRerouteRetry->wanted = full;
+            if (full)
+                gOutputRerouteRetry->wake.notify_one();
+        }
+        else if (full)
+        {
+            gOutputRerouteRetry = new OutputRerouteRetry;
+            gOutputRerouteRetry->thread =
+                std::thread(retryOutputRerouteDone, gOutputRerouteRetry);
+        }
+    }
+
+    static void retryOutputRerouteDone(OutputRerouteRetry *aRetry)
+    {
+        std::unique_lock<std::mutex> lock(gAAudioStreamGate);
+        while (!aRetry->ended)
+        {
+            if (!aRetry->wanted)
+            {
+                aRetry->wake.wait(lock);
+                continue;
+            }
+            aRetry->wake.wait_for(lock, std::chrono::milliseconds(10));
+            if (!aRetry->ended && aRetry->wanted)
+                postOutputRerouteDone();
+        }
+    }
+
+    /// Before the context, and its queue, goes away. By then no reroute of
+    /// gDevice is left to wait for, so none can start this again.
+    static void endOutputRerouteRetry()
+    {
+        OutputRerouteRetry *retry;
+        {
+            std::lock_guard<std::mutex> lock(gAAudioStreamGate);
+            retry = gOutputRerouteRetry;
+            gOutputRerouteRetry = nullptr;
+            if (retry == nullptr)
+                return;
+            retry->ended = true;
+            retry->wake.notify_one();
+        }
+        retry->thread.join();
+        delete retry;
     }
     // ###### end local patch ######
 
@@ -601,7 +667,10 @@ namespace SoLoud
             {
                 gOutputReroutePending = false;
                 gOutputStreamSerial.fetch_add(1);
-                postOutputRerouteDone();
+                // Only a reroute opens a stream for a running device, and it
+                // starts it next. A stopped device stays stopped.
+                if (ma_device_get_state(&gDevice) == ma_device_state_started)
+                    gOutputStartOwed = true;
             }
         }
         // ###### end local patch ######
@@ -824,6 +893,7 @@ namespace SoLoud
         // ###### flutter_soloud local patch (live monitoring) ######
         gOutputStreamBuilder = nullptr;
         gOutputRerouteDonePosted = false; // This context's queue is new.
+        gOutputStartOwed = false;
         // ###### end local patch ######
     }
 #endif
@@ -855,6 +925,7 @@ namespace SoLoud
         std::lock_guard<std::mutex> lock(gAAudioStreamGate);
         gOutputReroutePending = false;
         gOutputRerouteHeld = false;
+        gOutputStartOwed = false;
         ++gOutputReroute;
         CaptureMonitor::release(CaptureMonitor::kRerouting);
 #endif
@@ -916,19 +987,13 @@ namespace SoLoud
     /// to a new stream, before they report "rerouted". By the back end in use:
     /// Android falls back to OpenSL ES, whose output, like PulseAudio's or
     /// ALSA's, moves without a word. Those stay unknown, and so unmonitored.
+    /// Leaves the rate and the period at 0. The callback may call this: all
+    /// of them stop it before they change what this reads.
     static CaptureMonitor::Output monitorOutputOf(const ma_device *pDevice)
     {
-        // Mixed at the device's own rate: see mix_monitor().
-        CaptureMonitor::Output output = {
-            0, 0, false, pDevice->playback.internalSampleRate,
-            pDevice->playback.internalPeriodSizeInFrames};
+        CaptureMonitor::Output output = {0, 0, false, 0, 0};
         if (pDevice->pContext == nullptr)
             return output;
-
-        // More than a period where miniaudio itself collects blocks (web).
-        if (!pDevice->playback.converter.hasResampler &&
-            output.period < pDevice->playback.intermediaryBufferCap)
-            output.period = pDevice->playback.intermediaryBufferCap;
 
         switch (pDevice->pContext->backend)
         {
@@ -997,39 +1062,121 @@ namespace SoLoud
     }
 #endif
 
-    static void adoptMonitorOutput()
+    /// Call where no reroute can change gDevice meanwhile: with the lock
+    /// miniaudio reroutes it under (outputRerouteMutex()), as its "rerouted"
+    /// notice is, or, on AAudio, on the job thread or with a ScopedRerouteHold.
+    static CaptureMonitor::Output adoptMonitorOutput()
     {
-        // An operation on gDevice and a reroute that miniaudio makes by itself
-        // can both be here. The reroute's notice comes after it has changed
-        // the device, so whichever is last has read the output in use.
+        // WASAPI sends that notice without its lock where the device it had
+        // lost is back.
         static std::mutex mutex;
         std::lock_guard<std::mutex> lock(mutex);
-        const CaptureMonitor::Output output = monitorOutputOf(&gDevice);
-#if defined(MA_HAS_COREAUDIO) && !defined(MA_APPLE_MOBILE)
-        if (gDevice.pContext == &context &&
-            context.backend == ma_backend_coreaudio)
-            watchMonitorOutputSource((AudioObjectID)output.first);
-#endif
+        CaptureMonitor::Output output = monitorOutputOf(&gDevice);
+        // Mixed at the device's own rate: see mix_monitor().
+        output.sampleRate = gDevice.playback.internalSampleRate;
+        output.period = gDevice.playback.internalPeriodSizeInFrames;
+        // More than a period where miniaudio itself collects blocks (web).
+        if (!gDevice.playback.converter.hasResampler &&
+            output.period < gDevice.playback.intermediaryBufferCap)
+            output.period = gDevice.playback.intermediaryBufferCap;
         CaptureMonitor::adoptOutput(output);
+        return output;
     }
 
-    /// Declare after gDeviceOperationMutex is taken, and after any
-    /// ScopedRerouteHold, where gDevice is opened: it reads the device, which
-    /// a reroute may be replacing once that hold is gone.
-    struct AdoptMonitorOutput
+#if defined(SOLOUD_LIFECYCLE_TEST_HOOKS)
+    /// Stands in for the lock below, as the null back end never reroutes.
+    static ma_mutex *testRerouteMutex()
     {
-        ~AdoptMonitorOutput()
+        static ma_mutex mutex;
+        static const ma_result result = ma_mutex_init(&mutex);
+        (void)result;
+        return &mutex;
+    }
+#endif
+
+    /// The lock miniaudio holds while it moves gDevice to another output by
+    /// itself, from before it changes the device until its "rerouted" notice
+    /// has returned. That happens on a thread of the system's, beside any
+    /// operation of ours, as soon as ma_device_init() has set the device up.
+    /// Null where nothing does that. Private to miniaudio, so check it when
+    /// miniaudio is updated. Never take it in a notification.
+    static ma_mutex *outputRerouteMutex()
+    {
+        switch (gDevice.pContext->backend)
         {
-            if (gDeviceInitialized.load(std::memory_order_acquire))
-                adoptMonitorOutput();
+#if defined(MA_HAS_COREAUDIO) && !defined(MA_APPLE_MOBILE)
+        case ma_backend_coreaudio:
+            return &g_DeviceTrackingMutex_CoreAudio;
+#endif
+#if defined(MA_HAS_WASAPI)
+        case ma_backend_wasapi:
+            return &gDevice.wasapi.rerouteLock;
+#endif
+#if defined(SOLOUD_LIFECYCLE_TEST_HOOKS)
+        case ma_backend_null:
+            return testRerouteMutex();
+#endif
+        default:
+            return nullptr;
         }
+    }
+
+    struct ScopedOutputRerouteLock
+    {
+        ma_mutex *const mutex = outputRerouteMutex();
+        ScopedOutputRerouteLock()
+        {
+            if (mutex != nullptr)
+                ma_mutex_lock(mutex);
+        }
+        ~ScopedOutputRerouteLock()
+        {
+            if (mutex != nullptr)
+                ma_mutex_unlock(mutex);
+        }
+        ScopedOutputRerouteLock(const ScopedOutputRerouteLock &) = delete;
+        ScopedOutputRerouteLock &operator=(const ScopedOutputRerouteLock &) = delete;
     };
+
+    /// Call right after each ma_device_init() of gDevice that succeeds, once
+    /// gDeviceInitialized is set and before the device is started, with
+    /// gDeviceOperationMutex and, where there is one, the ScopedRerouteHold. A
+    /// reroute from then on adopts its output itself. Returns gDevice's
+    /// internal period, which a reroute may change too.
+    static ma_uint32 adoptOpenedOutput()
+    {
+        SOLOUD_TEST_BARRIER(monitorOutputOpened);
+        for (;;)
+        {
+            CaptureMonitor::Output output;
+            ma_uint32 period;
+            {
+                const ScopedOutputRerouteLock lock;
+                output = adoptMonitorOutput();
+                period = gDevice.playback.internalPeriodSizeInFrames;
+            }
+#if defined(MA_HAS_COREAUDIO) && !defined(MA_APPLE_MOBILE)
+            // Not under that lock: this calls into CoreAudio, which has locks
+            // of its own and calls the listener that takes that one.
+            if (gDevice.pContext == &context &&
+                context.backend == ma_backend_coreaudio)
+            {
+                watchMonitorOutputSource((AudioObjectID)output.first);
+                const ScopedOutputRerouteLock lock;
+                if (monitorOutputOf(&gDevice).first != output.first)
+                    continue; // Moved meanwhile, and that one is now watched.
+            }
+#endif
+            return period;
+        }
+    }
 
 #if defined(MA_HAS_AAUDIO)
     /// On the job thread, which no operation on gDevice runs beside. If there
     /// has been another error since this was posted, its reroute is behind
-    /// this, so go behind that. If no stream was opened, nothing can be allowed
-    /// until one is, or the device is closed.
+    /// this, so go behind that. If no stream was opened, or a running device's
+    /// new ones all failed to start, nothing can be allowed until the device is
+    /// started again (see start_output_device()), or closed.
     static ma_result outputRerouteDone(ma_job *pJob)
     {
         std::lock_guard<std::mutex> lock(gAAudioStreamGate);
@@ -1043,11 +1190,28 @@ namespace SoLoud
         }
         if (gOutputReroutePending)
             return MA_SUCCESS;
+        if (gOutputStartOwed &&
+            ma_device_get_state(&gDevice) != ma_device_state_started)
+            return MA_SUCCESS;
+        gOutputStartOwed = false;
         gOutputRerouteHeld = false;
         if (gDeviceInitialized.load(std::memory_order_acquire))
             adoptMonitorOutput();
         CaptureMonitor::release(CaptureMonitor::kRerouting);
         return MA_SUCCESS;
+    }
+#endif
+
+#if defined(MA_HAS_AAUDIO)
+    /// gDevice's stream is known to have started. Call with a
+    /// ScopedRerouteHold, so not while a reroute is starting one.
+    static void outputStarted()
+    {
+        std::lock_guard<std::mutex> lock(gAAudioStreamGate);
+        if (!gOutputStartOwed)
+            return;
+        gOutputStartOwed = false;
+        postOutputRerouteDone();
     }
 #endif
 
@@ -1078,7 +1242,15 @@ namespace SoLoud
             // pause: nothing reports this output again. gDevice is not closed
             // meanwhile, since that waits for this notice to return.
             if (gDeviceInitialized.load(std::memory_order_acquire))
-                adoptMonitorOutput();
+            {
+                [[maybe_unused]] const CaptureMonitor::Output output =
+                    adoptMonitorOutput();
+#if defined(MA_HAS_COREAUDIO)
+                if (gDevice.pContext == &context &&
+                    context.backend == ma_backend_coreaudio)
+                    watchMonitorOutputSource((AudioObjectID)output.first);
+#endif
+            }
 #endif
             CaptureMonitor::release(CaptureMonitor::kRerouting);
 #endif
@@ -1728,6 +1900,9 @@ namespace SoLoud
         unregisterIosLifecycleObservers();
 #endif
         closeOrphanedDeviceStreams();
+#if defined(MA_HAS_AAUDIO)
+        endOutputRerouteRetry(); // ###### flutter_soloud local patch (live monitoring) ######
+#endif
         gAAudioJobThreadLive = false;
         ma_context_uninit(&context);
         gEngineContextInitialized = false;
@@ -2218,7 +2393,12 @@ namespace SoLoud
             gEngineBlockStale.store(true);
         }
 #endif
-        return ma_device_start(&gDevice);
+        const ma_result result = ma_device_start(&gDevice);
+#if defined(MA_HAS_AAUDIO)
+        if (result == MA_SUCCESS)
+            outputStarted();
+#endif
+        return result;
     }
 
     /// Adds the microphone to what goes to the device, after every tap and at
@@ -2330,6 +2510,12 @@ namespace SoLoud
     // when ma_device_stop() returns.
     static ma_result stop_device_and_wait()
     {
+#if defined(MA_HAS_AAUDIO)
+        // ###### flutter_soloud local patch (live monitoring) ######
+        // Any reroute is over by now, so its stream did start.
+        if (ma_device_get_state(&gDevice) == ma_device_state_started)
+            outputStarted();
+#endif
         ma_result result = MA_SUCCESS;
         if (ma_device_get_state(&gDevice) != ma_device_state_stopping)
             result = ma_device_stop(&gDevice);
@@ -2793,9 +2979,6 @@ namespace SoLoud
         // ###### flutter_soloud local patch (live monitoring) ###### Before waiting for the lock.
         const CaptureMonitor::OutputReplacement monitorReplacement;
         std::unique_lock<std::recursive_mutex> operationLock(gDeviceOperationMutex);
-#if !defined(__ANDROID__)
-        const AdoptMonitorOutput adoptMonitorOutput; // ###### flutter_soloud local patch (live monitoring) ######
-#endif
         // Opens notification admission as well as publishing the pointer.
         // Retired again by the guard on any failure return below.
         NotificationPublishGuard notificationGuard(aSoloud);
@@ -2869,7 +3052,8 @@ namespace SoLoud
 #if defined(MA_APPLE_MOBILE)
         registerIosLifecycleObservers();
 #endif
-        aSoloud->postinit_internal(gDevice.sampleRate, postinit_buffer_size(aSoloud, aBuffer, gDevice.playback.internalPeriodSizeInFrames), aFlags, gDevice.playback.channels);
+        const ma_uint32 devicePeriod = adoptOpenedOutput(); // ###### flutter_soloud local patch (live monitoring) ######
+        aSoloud->postinit_internal(gDevice.sampleRate, postinit_buffer_size(aSoloud, aBuffer, devicePeriod), aFlags, gDevice.playback.channels);
         ma_result startResult = start_output_device();
         if (startResult != MA_SUCCESS) {
             soloud_platform_log("miniaudio_init: ma_device_start failed with error %d\n", startResult);
@@ -2905,7 +3089,6 @@ namespace SoLoud
             // The new stream can report an error, and so queue a reroute,
             // before ma_device_init() has finished building the device.
             const ScopedRerouteHold rerouteHold;
-            const AdoptMonitorOutput adoptMonitorOutput; // ###### flutter_soloud local patch (live monitoring) ######
             gDevicePerformanceProfile.store(deviceConfig.performanceProfile,
                                             std::memory_order_release);
             if (ma_device_init(&context, &deviceConfig, &gDevice) != MA_SUCCESS) {
@@ -2913,7 +3096,8 @@ namespace SoLoud
                 closeOrphanedDeviceStreams();
             } else {
                 gDeviceInitialized = true;
-                aSoloud->postinit_internal(gDevice.sampleRate, postinit_buffer_size(aSoloud, aBuffer, gDevice.playback.internalPeriodSizeInFrames), aFlags, gDevice.playback.channels);
+                const ma_uint32 devicePeriod = adoptOpenedOutput(); // ###### flutter_soloud local patch (live monitoring) ######
+                aSoloud->postinit_internal(gDevice.sampleRate, postinit_buffer_size(aSoloud, aBuffer, devicePeriod), aFlags, gDevice.playback.channels);
                 startResult = start_output_device();
                 if (startResult != MA_SUCCESS) {
                     soloud_platform_log("miniaudio_init: ma_device_start failed with error %d\n", startResult);
@@ -2941,7 +3125,8 @@ namespace SoLoud
         }
         installDeviceLossHooks();
         gDeviceInitialized = true;
-        aSoloud->postinit_internal(gDevice.sampleRate, postinit_buffer_size(aSoloud, aBuffer, gDevice.playback.internalPeriodSizeInFrames), aFlags, gDevice.playback.channels);
+        const ma_uint32 devicePeriod = adoptOpenedOutput(); // ###### flutter_soloud local patch (live monitoring) ######
+        aSoloud->postinit_internal(gDevice.sampleRate, postinit_buffer_size(aSoloud, aBuffer, devicePeriod), aFlags, gDevice.playback.channels);
         ma_result startResult = start_output_device();
         if (startResult != MA_SUCCESS) {
             soloud_platform_log("miniaudio_init: ma_device_start failed with error %d\n", startResult);
@@ -2978,11 +3163,13 @@ namespace SoLoud
         // aBuffer == internalPeriodSizeInFrames, so this is a no-op there.
         // When aBuffer is 0 (AUTO) both the aggregation and SoLoud fall back
         // to the internal period, so use it.
+        const ma_uint32 devicePeriod = adoptOpenedOutput(); // ###### flutter_soloud local patch (live monitoring) ######
         const unsigned int postinitBufferSize =
-            aBuffer != 0 ? aBuffer : gDevice.playback.internalPeriodSizeInFrames;
+            aBuffer != 0 ? aBuffer : devicePeriod;
         aSoloud->postinit_internal(gDevice.sampleRate, postinitBufferSize, aFlags, gDevice.playback.channels);
 #else
-        aSoloud->postinit_internal(gDevice.sampleRate, postinit_buffer_size(aSoloud, aBuffer, gDevice.playback.internalPeriodSizeInFrames), aFlags, gDevice.playback.channels);
+        const ma_uint32 devicePeriod = adoptOpenedOutput(); // ###### flutter_soloud local patch (live monitoring) ######
+        aSoloud->postinit_internal(gDevice.sampleRate, postinit_buffer_size(aSoloud, aBuffer, devicePeriod), aFlags, gDevice.playback.channels);
 #endif
         ma_result startResult = start_output_device();
         if (startResult != MA_SUCCESS) {
@@ -3045,7 +3232,6 @@ namespace SoLoud
         // ###### flutter_soloud local patch (live monitoring) ###### Before waiting for the lock.
         const CaptureMonitor::OutputReplacement monitorReplacement;
         std::lock_guard<std::recursive_mutex> operationLock(gDeviceOperationMutex);
-        const AdoptMonitorOutput adoptMonitorOutput; // ###### flutter_soloud local patch (live monitoring) ######
         std::lock_guard<std::mutex> lock(gInitMutex);
         
         if (!gDeviceInitDeferred)
@@ -3055,6 +3241,7 @@ namespace SoLoud
         {
             release_device_com_reference();
             gDeviceInitialized = true;
+            adoptOpenedOutput(); // ###### flutter_soloud local patch (live monitoring) ######
             // Start the device after initialization
             if (ma_device_get_state(&gDevice) != ma_device_state_started)
             {
@@ -3119,7 +3306,6 @@ namespace SoLoud
         // dropped.
         markDeviceTearingDown();
         const ScopedRerouteHold rerouteHold;
-        const AdoptMonitorOutput adoptMonitorOutput; // ###### flutter_soloud local patch (live monitoring) ######
 
         // Every caller that replaces gDevice comes through here -- the public
         // changeDevice() and the stale-device rebuild inside
@@ -3218,6 +3404,7 @@ namespace SoLoud
         installDeviceLossHooks();
         gDeviceInitialized.store(true, std::memory_order_release);
         gDeviceStopped.store(true, std::memory_order_release);
+        adoptOpenedOutput(); // ###### flutter_soloud local patch (live monitoring) ######
         // Leave the replacement device stopped. Player's serialized lifecycle
         // coordinator decides whether active playback, an in-flight timeout,
         // or indefinite keep-alive policy requires it to be started.
@@ -3230,7 +3417,6 @@ namespace SoLoud
         // ###### flutter_soloud local patch (live monitoring) ###### Before waiting for the lock.
         const CaptureMonitor::OutputReplacement monitorReplacement;
         std::lock_guard<std::recursive_mutex> operationLock(gDeviceOperationMutex);
-        const AdoptMonitorOutput adoptMonitorOutput; // ###### flutter_soloud local patch (live monitoring) ######
         SoLoud::Soloud *currentSoloud =
             gSoloud.load(std::memory_order_acquire);
         if (currentSoloud == nullptr)
@@ -3297,6 +3483,7 @@ namespace SoLoud
             installDeviceLossHooks();
             gDeviceInitialized.store(true, std::memory_order_release);
             gDeviceStopped.store(true, std::memory_order_release);
+            adoptOpenedOutput(); // ###### flutter_soloud local patch (live monitoring) ######
             return true;
         };
 

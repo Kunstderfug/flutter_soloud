@@ -757,6 +757,43 @@ namespace
         stopTake();
     }
 
+    // miniaudio moves the output by itself just as an operation has opened it.
+    // It rewrites the device under a lock of its own, which the operation has
+    // to take to read it (--tsan reports it otherwise).
+    void testRerouteWhileOpening()
+    {
+        using soloud_test::DeviceBarrier;
+        dispose();
+        for (const bool opening : {true, false})
+        {
+            soloud_test::armBarrier(DeviceBarrier::monitorOutputOpened);
+            std::thread operation([opening] {
+                if (opening)
+                    start();
+                else
+                    CHECK(changeDevice(-1) == noError);
+            });
+            soloud_test::waitBarrierReached(DeviceBarrier::monitorOutputOpened);
+            ma_mutex *const mutex = SoLoud::outputRerouteMutex();
+            CHECK(mutex != nullptr);
+            ma_mutex_lock(mutex);
+            setHardwareRate(44100);
+            soloud_test::releaseBarrier(DeviceBarrier::monitorOutputOpened);
+            // Time for the operation to get to the device.
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            setHardwareRate(48000);
+            ma_mutex_unlock(mutex);
+            operation.join();
+
+            CHECK(startAudioDevice() == noError);
+            startTake();
+            const uint64_t given = allow(1.0f);
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            CHECK(monitor().enabled == 1 && monitor().generation == given);
+            stopTake();
+        }
+    }
+
     void testReplacementHoldsPermission()
     {
         startTake();
@@ -1281,6 +1318,7 @@ int main(int argc, char **argv)
         run("holds", testHolds);
         run("release boundary", testReleaseBoundary);
         run("reroute during an operation", testRerouteDuringOperation);
+        run("reroute while opening", testRerouteWhileOpening);
         run("setters interleaved", testSettersInterleaved);
         run("replacement holds permission", testReplacementHoldsPermission);
         run("take and engine end", testTakeAndEngineEnd);

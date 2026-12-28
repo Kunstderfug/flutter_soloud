@@ -719,9 +719,18 @@ void checkMonitorWaitsForStart(SoLoud::Soloud &soloud)
 	gRequestStart = (int32_t (*)(ma_AAudioStream *))requestStart;
 	requestStart = (ma_proc)startStream;
 
-	// The first start only, and then all that miniaudio tries.
-	for (const int failures : {1, 4})
+	// The first start only, and then all that miniaudio tries: that leaves the
+	// device stopped, for the player to start again or replace.
+	enum class Recovery
 	{
+		none,
+		start,
+		replace
+	};
+	for (const Recovery recovery :
+		 {Recovery::none, Recovery::start, Recovery::replace})
+	{
+		const int failures = recovery == Recovery::none ? 1 : 4;
 		const int starts = failures == 1 ? 2 : 4;
 		check(allowMonitor() == CaptureMonitor::Allowed::yes,
 			  "the output can be monitored on");
@@ -738,24 +747,55 @@ void checkMonitorWaitsForStart(SoLoud::Soloud &soloud)
 		check(gStarts.load() == starts, "miniaudio tried again");
 		check(gAllowedAtStart.load() == 0,
 			  "nothing can be allowed before a stream has started");
-		check(allowMonitor() == CaptureMonitor::Allowed::yes,
-			  failures == 1 ? "it can once one has"
-							: "nor is it refused for good when none does");
-		if (failures == 1)
+		if (recovery != Recovery::none)
 		{
-			std::this_thread::sleep_for(std::chrono::milliseconds(300));
-			check(CaptureMonitor::state().enabled && mixesOver(500) > 0,
-				  "and that is the stream now playing");
+			check(ma_device_get_state(&SoLoud::gDevice) ==
+						  ma_device_state_stopped &&
+					  allowMonitor() == CaptureMonitor::Allowed::over,
+				  "nor after all of them have failed to");
+			if (recovery == Recovery::replace)
+				soloud.miniaudio_changeDevice(nullptr);
+			startLikePlayer(soloud);
+			std::this_thread::sleep_for(std::chrono::milliseconds(500));
 		}
+		check(allowMonitor() == CaptureMonitor::Allowed::yes,
+			  recovery == Recovery::none	? "it can once one has"
+			  : recovery == Recovery::start ? "it can once the device is started"
+											: "it can once the device is replaced");
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		check(CaptureMonitor::state().enabled && mixesOver(500) > 0,
+			  "and that is the stream now playing");
 	}
-
 	requestStart = (ma_proc)gRequestStart;
-	soloud.miniaudio_changeDevice(nullptr);
-	soloud.resume();
+
+	// Nobody starts the new stream of a stopped device, so nothing waits for
+	// that.
+	soloud.pause();
+	const int reroutes = gReroutes.load();
+	reportDisconnect(currentStream());
+	waitForReroutes(reroutes + 1, 3000);
 	std::this_thread::sleep_for(std::chrono::milliseconds(500));
-	check(allowMonitor() == CaptureMonitor::Allowed::yes && mixesOver(500) > 0,
-		  "the device recovers");
+	check(ma_device_get_state(&SoLoud::gDevice) == ma_device_state_stopped &&
+			  allowMonitor() == CaptureMonitor::Allowed::yes,
+		  "a stopped device's reroute does not hold it back");
+	startLikePlayer(soloud);
 	CaptureMonitor::revoke();
+}
+
+int32_t (*gOpenStream)(ma_AAudioStreamBuilder *, ma_AAudioStream **) = nullptr;
+std::atomic<int> gFilledAtOpen{0};
+
+// Fills the queue just before the reroute's stream is opened, on the job
+// thread: whatever took a place since, nothing finds one now.
+int32_t openStreamWithFullQueue(ma_AAudioStreamBuilder *builder,
+								ma_AAudioStream **stream)
+{
+	ma_job filler = ma_job_init(MA_JOB_TYPE_CUSTOM);
+	filler.data.custom.proc = doNothing;
+	while (ma_device_job_thread_post(&SoLoud::context.aaudio.jobThread,
+									 &filler) == MA_SUCCESS)
+		gFilledAtOpen++;
+	return gOpenStream(builder, stream);
 }
 
 // The job thread's queue is short. However full it is when a stream fails, as
@@ -768,9 +808,16 @@ void checkMonitorSurvivesFullQueue(SoLoud::Soloud &soloud)
 	std::this_thread::sleep_for(std::chrono::milliseconds(500));
 	CaptureMonitor::setInput(48000, 480, 480);
 
-	// Many errors with room for some, then one with room for its reroute only.
-	for (const bool roomForOne : {false, true})
+	// Many errors with room for some, then one with room for its reroute only,
+	// and then with the queue full again when that opens its stream.
+	ma_proc &openStream = SoLoud::context.aaudio.AAudioStreamBuilder_openStream;
+	const ma_proc realOpenStream = openStream;
+	gOpenStream = (int32_t (*)(ma_AAudioStreamBuilder *,
+							   ma_AAudioStream **))realOpenStream;
+	for (const int round : {0, 1, 2})
 	{
+		const bool roomForOne = round > 0;
+		const bool fullAtOpen = round == 2;
 		check(allowMonitor() == CaptureMonitor::Allowed::yes,
 			  "the output can be monitored on");
 		const int reroutes = gReroutes.load();
@@ -811,6 +858,8 @@ void checkMonitorSurvivesFullQueue(SoLoud::Soloud &soloud)
 			check(ma_device_job_thread_post(&SoLoud::context.aaudio.jobThread,
 											&filler) != MA_SUCCESS,
 				  "the reroute took the last place");
+			if (fullAtOpen)
+				openStream = (ma_proc)openStreamWithFullQueue;
 		}
 		else
 		{
@@ -829,11 +878,15 @@ void checkMonitorSurvivesFullQueue(SoLoud::Soloud &soloud)
 			last = gReroutes.load();
 			std::this_thread::sleep_for(std::chrono::milliseconds(1500));
 		}
+		openStream = realOpenStream;
 		std::printf("  %d reroutes\n", gReroutes.load() - reroutes);
+		if (fullAtOpen)
+			check(gFilledAtOpen.load() > 0, "the queue was full again");
 		check(gReroutes.load() > reroutes, "the output was rerouted");
 		check(allowMonitor() == CaptureMonitor::Allowed::yes,
-			  roomForOne ? "it can be monitored on when only the reroute fit"
-						 : "it can be monitored on after a burst of errors");
+			  fullAtOpen   ? "it can be monitored on once the queue has room"
+			  : roomForOne ? "it can be monitored on when only the reroute fit"
+						   : "it can be monitored on after a burst of errors");
 	}
 	CaptureMonitor::revoke();
 }

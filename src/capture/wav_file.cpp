@@ -145,10 +145,13 @@ namespace
         const uint32_t sampleRate = readU32le(header + 60);
         const uint32_t blockAlign = readU16le(header + 68);
         const uint32_t bits = readU16le(header + 70);
+        const uint64_t expectedByteRate =
+            static_cast<uint64_t>(sampleRate) * blockAlign;
         return ((tag == 1 && bits == 24) || (tag == 3 && bits == 32)) &&
                channels != 0 && sampleRate != 0 &&
                blockAlign == channels * (bits / 8) &&
-               readU32le(header + 64) == sampleRate * blockAlign;
+               expectedByteRate <= UINT32_MAX &&
+               readU32le(header + 64) == expectedByteRate;
     }
 
     // Whether finalizeCaptureWav() did not get to the end of this header, so
@@ -376,9 +379,14 @@ StudioCodecResult CaptureWavReader::open(const std::string &path)
 
         if (memcmp(chunk, "data", 4) == 0)
         {
-            if (!formatSeen || damagedStart)
-                return studioCodecDamagedAudio;
             const auto available = static_cast<uint64_t>(fileSize - position);
+            const bool mismatchedStart =
+                !cutShort && !rf64 &&
+                riffSize == captureWavHeaderBytes - 8 &&
+                position == static_cast<int64_t>(captureWavHeaderBytes) &&
+                (available > 0 || size != 0);
+            if (!formatSeen || damagedStart || mismatchedStart)
+                return studioCodecDamagedAudio;
             const uint64_t blockAlign =
                 static_cast<uint64_t>(mChannels) * mBytesPerSample;
             const bool sizeUnset = size == 0 || size == UINT32_MAX;

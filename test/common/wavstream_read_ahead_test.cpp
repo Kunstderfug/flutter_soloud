@@ -1499,11 +1499,13 @@ void testLoops(const std::string &path, unsigned int minAudioStart) {
     CHECK(stream.mHead != nullptr, "%s: a head", path.c_str());
     if (!stream.mHead)
         return;
-    CHECK(stream.mAudioStart >= minAudioStart, "%s: audio starts at %u", path.c_str(), stream.mAudioStart);
+    CHECK(stream.mAudioStart >= minAudioStart, "%s: audio starts at %llu", path.c_str(),
+          static_cast<unsigned long long>(stream.mAudioStart));
     // Past a long tag the head starts where the audio does.
-    const unsigned int expectedStart = stream.mAudioStart > 64 * 1024 ? stream.mAudioStart : 0;
-    CHECK(stream.mHead->start == expectedStart, "%s: head starts at %u, not %u", path.c_str(), stream.mHead->start,
-          expectedStart);
+    const uint64_t expectedStart = stream.mAudioStart > 64 * 1024 ? stream.mAudioStart : 0;
+    CHECK(stream.mHead->start == expectedStart, "%s: head starts at %llu, not %llu", path.c_str(),
+          static_cast<unsigned long long>(stream.mHead->start),
+          static_cast<unsigned long long>(expectedStart));
     // A head that holds two of its decoder's biggest reads, and a ring
     // (for a file longer than a megabyte past its head) that holds four, and
     // that a decoder's refill can't empty.

@@ -741,6 +741,7 @@ namespace
             {4, 0xFF00, 4},
             {4, 0xFFFFFFFE, 4},
             {16, 0, 4},              // size of the room
+            {16, 27, 4},             // odd room size keeps offsets via padding
             {20, 1, 8},              // the room: where the sizes go
             {28, 3, 8},
             {36, 1, 8},
@@ -812,6 +813,35 @@ namespace
             bytes = room;
             memcpy(&bytes[12], tag, 4);
             CHECK(openResult(wav.name, bytes) == studioCodecDamagedAudio);
+        }
+        // Byte-rate overflow: sampleRate * blockAlign wraps 32 bits to 0.
+        bytes = room;
+        put(bytes, 58, 2, 2);          // stereo
+        put(bytes, 60, 0x80000000u, 4); // sampleRate
+        put(bytes, 64, 0, 4);          // wrapped byteRate
+        put(bytes, 68, 6, 2);          // blockAlign = 2 * 3
+        CHECK(openResult(wav.name, bytes) == studioCodecDamagedAudio);
+
+        // Damaged start with odd JUNK length (27 + 1 pad = 28) and audio past 80.
+        for (const uint32_t dataSize : {0u, UINT32_MAX})
+        {
+            bytes.assign(unfinished.begin(), unfinished.begin() + 80 + 48);
+            put(bytes, 16, 27, 4);
+            put(bytes, 76, dataSize, 4);
+            CHECK(openResult(wav.name, bytes) == studioCodecDamagedAudio);
+        }
+
+        // Valid legacy 44-byte WAV whose finished RIFF size happens to be 72.
+        {
+            const Wav legacy36{wav.name, 6, 2, 24, legacyCaptureWavHeaderBytes};
+            FILE *f = recordSparse(legacy36);
+            std::vector<uint8_t> sz(4);
+            put(sz, 0, legacy36.dataBytes(), 4);
+            CHECK(pwrite(fileno(f), sz.data(), 4, 40) == 4);
+            put(sz, 0, legacy36.dataBytes() + 36, 4); // 36 + 36 == 72
+            CHECK(pwrite(fileno(f), sz.data(), 4, 4) == 4);
+            fclose(f);
+            checkReader(legacy36, true);
         }
         remove(wav.name.c_str());
     }

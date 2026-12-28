@@ -6,6 +6,8 @@
 #
 # Uses the newest NDK under $ANDROID_HOME/ndk unless ANDROID_NDK_HOME is set,
 # and the adb device in $ANDROID_SERIAL when more than one is attached.
+# HWASAN=1 builds with HWASan (arm64, Android 14 or later). ThreadSanitizer is
+# not offered: the NDK's runtime crashes at startup on Android 16.
 
 set -e
 
@@ -29,6 +31,11 @@ case "$(adb shell getprop ro.product.cpu.abi | tr -d '\r')" in
     *) echo "unsupported device ABI"; exit 1 ;;
 esac
 
+SANITIZE_FLAGS=()
+if [ -n "${HWASAN:-}" ]; then
+    SANITIZE_FLAGS=(-fsanitize=hwaddress -shared-libsan -g)
+fi
+
 TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin"
 OUT="${TMPDIR:-/tmp}/aaudio_reroute_race_test"
 DEVICE_PATH=/data/local/tmp/aaudio_reroute_race_test
@@ -50,7 +57,7 @@ trap 'rm -rf "$WORK_DIR"' EXIT
     -I src/soloud/src \
     -I src/pffft \
     -I src \
-    -static-libstdc++ \
+    -static-libstdc++ "${SANITIZE_FLAGS[@]}" \
     -o "$OUT" \
     test/android/aaudio_reroute_race_test.cpp \
     "$WORK_DIR/pffft.o" \
@@ -62,4 +69,12 @@ trap 'rm -rf "$WORK_DIR"' EXIT
     -ldl -lm -llog
 
 adb push "$OUT" "$DEVICE_PATH" >/dev/null
+if [ -n "${HWASAN:-}" ]; then
+    RUNTIME=libclang_rt.hwasan-aarch64-android.so
+    adb push "$(ls "$TOOLCHAIN"/../lib/clang/*/lib/linux/$RUNTIME)" \
+        /data/local/tmp/ >/dev/null
+    adb shell LD_HWASAN=1 LD_LIBRARY_PATH=/data/local/tmp \
+        "$DEVICE_PATH" "$SECONDS_TO_RUN" "${2:-SPXRE}"
+    exit
+fi
 adb shell "$DEVICE_PATH" "$SECONDS_TO_RUN" "${2:-SPXRE}"

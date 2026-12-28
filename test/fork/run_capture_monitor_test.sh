@@ -1,13 +1,20 @@
 #!/usr/bin/env bash
 # Build and run capture_monitor_test.cpp: the whole plugin on miniaudio's
 # null backend. No audio device, no Xiph libraries and no WavPack needed.
-# Pass --asan or --tsan to build with sanitizers.
+# Pass --asan or --tsan to build with sanitizers. Builds and runs it once more
+# with -ffast-math, which Windows builds use the equivalent of (/fp:fast).
+# --fast-math does only that.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 : "${TMPDIR:?Set TMPDIR to a directory on DEV}"
+if [ $# -eq 0 ]; then
+  "$PWD/test/fork/run_capture_monitor_test.sh" --plain
+  exec "$PWD/test/fork/run_capture_monitor_test.sh" --fast-math
+fi
 flags=(-O1)
 case "${1:-}" in
   --asan) flags=(-g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer) ;;
+  --fast-math) flags=(-O2 -ffast-math) ;;
   --tsan) flags=(-g -O1 -fsanitize=thread) ;;
 esac
 . test/support/engine_sources.sh

@@ -3,6 +3,7 @@
 #include "capture_format.h"
 #include "capture_monitor.h"
 #include "capture_processing.h"
+#include "../device_lifecycle_test_hooks.h"
 #include "player.h"
 #include "soloud.h"
 #include "studio_file.h"
@@ -151,6 +152,9 @@ void CaptureSession::dataCallback(ma_device *device, void *output,
 
 void CaptureSession::handleFrames(const void *input, ma_uint32 frameCount)
 {
+    // First of all: what is allowed later does not cover this block.
+    const uint64_t monitorPermit = CaptureMonitor::permission();
+    SOLOUD_TEST_BARRIER(captureInputArrived);
     // Pause: counted before mPaused is read, so pause() either sees this
     // callback in flight or the callback sees the flag.
     struct InFlight
@@ -194,7 +198,7 @@ void CaptureSession::handleFrames(const void *input, ma_uint32 frameCount)
     atomicMaxFloat(mPeakSinceLastRead, peak);
     atomicMaxFloat(mHeldPeak, peak);
     mWriter.enqueue(samples, frameCount);
-    CaptureMonitor::push(samples, frameCount, mChannels, mSampleRate);
+    CaptureMonitor::push(monitorPermit, samples, frameCount, mChannels);
     const uint64_t endFrame = mFrameCount.fetch_add(frameCount) + frameCount;
     publishLastInputBuffer(endFrame, arrivalHostTimeNanos);
 }
@@ -332,6 +336,15 @@ PlayerErrors CaptureSession::open(
 
     mSampleRate = mDevice.sampleRate;
     mChannels = mDevice.capture.channels;
+    const double periodsRatio =
+        mDevice.capture.internalSampleRate == 0
+            ? 1.0
+            : static_cast<double>(mSampleRate) /
+                  mDevice.capture.internalSampleRate;
+    CaptureMonitor::setInput(
+        mSampleRate, bufferSizeFrames,
+        static_cast<uint32_t>(std::ceil(
+            mDevice.capture.internalPeriodSizeInFrames * periodsRatio)));
     mWavBitsPerSample = format.wavBitsPerSample;
     mInputGain = std::pow(10.0f, inputGainDb / 20.0f);
     if (std::fabs(mInputGain - 1.0f) >= 0.0001f)
@@ -626,11 +639,10 @@ CaptureControlResult CaptureSession::pause(CapturePauseInfo *info)
     // From here on no input is kept. Wait out a callback that read the flag
     // before it was set; callbacks are short and never wait on this thread.
     const uint64_t pauseTime = nowHostTimeNanos();
+    CaptureMonitor::hold(CaptureMonitor::kCapturePaused);
     mPaused.store(true);
     while (mCallbacksInFlight.load() != 0)
         std::this_thread::yield();
-    // Resume must not play what was left from before the pause.
-    CaptureMonitor::dropBuffered();
     mAwaitingResumeInput.store(false);
 
     // Release the microphone. This stops only the capture device, never the
@@ -712,6 +724,7 @@ CaptureControlResult CaptureSession::resume(CaptureResumeInfo *info)
     info->resumeFrameIndex = resumeFrame;
     info->pausedNanos = mFinishedPausesNanos;
     info->inputDeviceStarted = deviceStarted;
+    CaptureMonitor::release(CaptureMonitor::kCapturePaused);
     return captureControlOk;
 }
 
@@ -738,7 +751,8 @@ void CaptureSession::reset()
     mCurrentRms.store(0.0f);
     mPeakSinceLastRead.store(0.0f);
     mHeldPeak.store(0.0f);
-    mPaused.store(false);
+    if (mPaused.exchange(false))
+        CaptureMonitor::release(CaptureMonitor::kCapturePaused);
     mAwaitingResumeInput.store(false);
     mResumeFirstInputHostTimeNanos.store(0);
     mPauseHostTimeNanos = 0;

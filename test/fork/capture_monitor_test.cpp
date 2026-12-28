@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <future>
 #include <iostream>
 #include <limits>
 #include <string>
@@ -175,7 +176,7 @@ namespace
         CHECK(now.generation > before);
         CHECK(setCaptureMonitor(1, 1.0f, before) == invalidParameter);
         CHECK(monitor().enabled == 0);
-        CHECK(monitor().generation == now.generation);
+        CHECK(monitor().generation >= now.generation);
     }
 
     void startTake(unsigned int channels = 1)
@@ -274,8 +275,10 @@ namespace
         if (engineSounds)
             CHECK(stop(voice) == noError);
 
+        // The tap is ahead by what is left of the engine's last block.
         const size_t frames = gRecorded.load();
-        CHECK(tap.size() == frames * 2);
+        CHECK(tap.size() >= frames * 2);
+        CHECK(tap.size() <= (frames + 1024) * 2);
         float engine = 0.0f;
         size_t silent = 0, first = 0, second = 0;
         for (size_t i = 0; i < frames; ++i)
@@ -344,7 +347,31 @@ namespace
         stopTake();
     }
 
-    // No route notification in any of these: the null backend has none.
+    // What a back end reports once it has moved the running device.
+    void reroute()
+    {
+        ma_device_notification notification = {};
+        notification.pDevice = &SoLoud::gDevice;
+        notification.type = ma_device_notification_type_rerouted;
+        SoLoud::on_notification(&notification);
+    }
+
+    // The player starts the device again on a thread of its own, and that
+    // revokes too.
+    void endInterruption()
+    {
+        debugTriggerAudioInterruption(0);
+        CHECK(startAudioDevice() == noError);
+        uint64_t last = 0;
+        waitFor([&last] {
+            const uint64_t before = last;
+            last = monitor().generation;
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            return last == before;
+        });
+    }
+
+    // No route notification in most of these: the null backend has none.
     void testOutputReplaced()
     {
         gInput.store(0.25f);
@@ -386,15 +413,199 @@ namespace
         before = allow(1.0f);
         debugTriggerAudioInterruption(1);
         checkRevoked(before);
-        debugTriggerAudioInterruption(0);
-        CHECK(startAudioDevice() == noError);
+        endInterruption();
 
         // An output that moved by itself, seen by the callback.
         before = allow(1.0f);
-        CaptureMonitor::adoptOutput({0, 2});
+        CaptureMonitor::adoptOutput({0, 2, true, 48000, 1024});
         waitFor([] { return monitor().enabled == 0; });
         checkRevoked(before);
+        // Nor is the new one allowed before anybody has looked at it.
+        uint64_t fresh = monitor().generation;
+        CHECK(setCaptureMonitor(1, 1.0f, fresh) == invalidParameter);
+        reroute();
+        checkRevoked(fresh);
+        allow(1.0f);
+
+        // An output that could move without a word.
+        CaptureMonitor::hold(CaptureMonitor::kRerouting);
+        CaptureMonitor::adoptOutput({0, 0, false, 48000, 1024});
+        CaptureMonitor::release(CaptureMonitor::kRerouting);
+        fresh = monitor().generation;
+        CHECK(setCaptureMonitor(1, 1.0f, fresh) == notImplemented);
+        // One whose blocks the ring cannot hold.
+        CaptureMonitor::hold(CaptureMonitor::kRerouting);
+        CaptureMonitor::adoptOutput({0, 0, true, 48000, 65536});
+        CaptureMonitor::release(CaptureMonitor::kRerouting);
+        fresh = monitor().generation;
+        CHECK(setCaptureMonitor(1, 1.0f, fresh) == audioFormatNotSupported);
+        CHECK(monitor().enabled == 0);
+        reroute();
         stopTake();
+    }
+
+    // The generation from before a change and one read during it: neither can
+    // be allowed while the change lasts, nor after [end].
+    void checkHeld(uint64_t before, const std::function<void()> &end)
+    {
+        checkRevoked(before);
+        const uint64_t during = monitor().generation;
+        CHECK(setCaptureMonitor(1, 1.0f, during) == invalidParameter);
+        CHECK(monitor().enabled == 0);
+        end();
+        checkRevoked(before);
+        checkRevoked(during);
+    }
+
+    void testHolds()
+    {
+        startTake();
+        CHECK(startAudioDevice() == noError);
+        uint64_t before = allow(1.0f);
+        debugTriggerAudioInterruption(1);
+        checkHeld(before, endInterruption);
+
+        // The whole of an automatic change of output.
+        before = allow(1.0f);
+        CaptureMonitor::hold(CaptureMonitor::kRerouting);
+        checkHeld(before, reroute);
+        before = allow(1.0f);
+        reroute();
+        checkRevoked(before);
+
+        // Two at once: the first to end does not let anything through.
+        before = allow(1.0f);
+        CaptureMonitor::hold(CaptureMonitor::kInterrupted);
+        CaptureMonitor::hold(CaptureMonitor::kRerouting);
+        checkHeld(before,
+                  [] { CaptureMonitor::release(CaptureMonitor::kInterrupted); });
+        checkHeld(monitor().generation - 1, reroute);
+        allow(1.0f);
+        stopTake();
+    }
+
+    // A block of input that waited while permission was taken and given again
+    // belongs to the time before. The device is stopped, so this thread is the
+    // output callback, and plays from the oldest input there is.
+    void testLateInput()
+    {
+        using soloud_test::DeviceBarrier;
+        CHECK(stopAudioDevice(1) == noError);
+        gInput.store(0.75f);
+        startTake();
+        // More input than comes at once after the wait is needed to start.
+        CaptureMonitor::hold(CaptureMonitor::kRerouting);
+        CaptureMonitor::adoptOutput({0, 0, true, 48000, 9600});
+        CaptureMonitor::release(CaptureMonitor::kRerouting);
+        allow(1.0f);
+        soloud_test::armBarrier(DeviceBarrier::captureInputArrived);
+        soloud_test::waitBarrierReached(DeviceBarrier::captureInputArrived);
+        revokeCaptureMonitor();
+        allow(1.0f);
+        gInput.store(0.015625f);
+        soloud_test::releaseBarrier(DeviceBarrier::captureInputArrived);
+        std::vector<float> output(960);
+        waitFor([&output] {
+            std::fill(output.begin(), output.end(), 0.0f);
+            CaptureMonitor::mixInto(output.data(), 480, 2, 48000);
+            for (const float sample : output)
+                CHECK(sample >= 0.0f && sample <= 0.015625f);
+            return output.back() == 0.015625f;
+        });
+        stopTake();
+        reroute();
+        CHECK(startAudioDevice() == noError);
+    }
+
+    // Turning it off and on at the same time leaves what one of them wanted,
+    // not one's state with the other's volume.
+    void testSettersInterleaved()
+    {
+        using soloud_test::DeviceBarrier;
+        startTake();
+        const uint64_t generation = allow(1.0f);
+        soloud_test::armBarrier(DeviceBarrier::captureMonitorMuted);
+        std::thread off([] { CHECK(setCaptureMonitor(0, 0.25f, 0) == noError); });
+        soloud_test::waitBarrierReached(DeviceBarrier::captureMonitorMuted);
+        std::future<PlayerErrors> on =
+            std::async(std::launch::async, [generation] {
+                return setCaptureMonitor(1, 1.5f, generation);
+            });
+        // It cannot get in between. revoke would not wait: see below.
+        CHECK(on.wait_for(std::chrono::milliseconds(200)) ==
+              std::future_status::timeout);
+        soloud_test::releaseBarrier(DeviceBarrier::captureMonitorMuted);
+        off.join();
+        CHECK(on.get() == noError);
+        CHECK(monitor().enabled == 1 && monitor().volume == 1.5f);
+
+        soloud_test::armBarrier(DeviceBarrier::captureMonitorMuted);
+        off = std::thread(
+            [] { CHECK(setCaptureMonitor(0, 0.25f, 0) == noError); });
+        soloud_test::waitBarrierReached(DeviceBarrier::captureMonitorMuted);
+        CHECK(revokeCaptureMonitor() == generation + 1);
+        soloud_test::releaseBarrier(DeviceBarrier::captureMonitorMuted);
+        off.join();
+        CHECK(monitor().enabled == 0 && monitor().volume == 0.25f);
+        stopTake();
+    }
+
+    // What the hardware is given, past everything miniaudio puts between it
+    // and the data callback. The device is stopped, so this thread is the
+    // output callback, and with no take the input callback too.
+    void testHardwareSide()
+    {
+        CHECK(stopAudioDevice(1) == noError);
+        CaptureMonitor::setInput(48000, 480, 480);
+        const std::vector<float> input(480, 0.25f);
+        std::vector<float> hardware(480 * 2);
+        const auto request = [&](ma_uint32 frames) {
+            std::fill(hardware.begin(), hardware.end(), 9.0f);
+            ma_device__read_frames_from_client(&SoLoud::gDevice, frames,
+                                               hardware.data());
+            hardware.resize(static_cast<size_t>(frames) * 2);
+            const std::vector<float> got = hardware;
+            hardware.resize(480 * 2);
+            return got;
+        };
+        const auto prime = [&] {
+            CHECK(CaptureMonitor::enable(1.0f,
+                                         CaptureMonitor::state().generation) ==
+                  CaptureMonitor::Allowed::yes);
+            for (int i = 0; i < 12; ++i)
+                CaptureMonitor::push(CaptureMonitor::permission(), input.data(),
+                                     480, 1);
+            // Requests that do not line up with the engine's blocks.
+            for (int i = 0; i < 5; ++i)
+                request(100);
+            CHECK(request(100).back() == 0.25f);
+        };
+        const auto checkSilent = [&] {
+            for (const ma_uint32 frames : {100u, 480u, 480u, 480u, 100u})
+                for (const float sample : request(frames))
+                    CHECK(sample == 0.0f);
+        };
+        prime();
+        CaptureMonitor::revoke();
+        checkSilent();
+
+        prime();
+        CaptureMonitor::mute();
+        checkSilent();
+
+        // CoreAudio restarts the device on its new output and reports it
+        // later: the first request there must be silent already.
+        prime();
+        const uint64_t before = monitor().generation;
+        CaptureMonitor::adoptOutput({7, 0, true, 48000, 1024});
+        checkSilent();
+        CHECK(monitor().enabled == 0 && monitor().generation > before);
+        reroute();
+        checkSilent();
+
+        // miniaudio itself collects nothing.
+        CHECK(SoLoud::gDevice.playback.intermediaryBufferCap == 0);
+        CHECK(startAudioDevice() == noError);
     }
 
     void testReplacementHoldsPermission()
@@ -432,7 +643,7 @@ namespace
         CHECK(cancelCapture() == noError);
         checkRevoked(before);
 
-        // A paused take gives no input, but keeps the permission.
+        // Pausing the take ends the permission, and resuming gives none.
         startTake();
         gInput.store(0.25f);
         before = allow(1.0f);
@@ -440,8 +651,22 @@ namespace
         unsigned int failed = 0, flushed = 0, stopped = 0;
         CHECK(pauseCapture(&host, &frames, &frames, &frames, &frames, &frames,
                            &failed, &flushed, &stopped) == captureControlOk);
-        CHECK(monitor().generation == before);
-        CHECK(monitor().enabled == 1);
+        checkHeld(before, [] {
+            uint64_t unused = 0;
+            unsigned int started = 0;
+            CHECK(resumeCapture(&unused, &unused, &unused, &started) ==
+                  captureControlOk);
+        });
+        before = allow(1.0f);
+        CHECK(pauseCapture(&host, &frames, &frames, &frames, &frames, &frames,
+                           &failed, &flushed, &stopped) == captureControlOk);
+        checkRevoked(before);
+        before = monitor().generation;
+        // A paused take that ends leaves the next one free to be monitored.
+        CHECK(cancelCapture() == noError);
+        checkRevoked(before);
+        startTake();
+        before = allow(1.0f);
 
         dispose();
         CHECK(monitor().enabled == 0);
@@ -486,11 +711,35 @@ namespace
     // ------------------------------------------------------------------
     // The ring alone, both callbacks on this thread.
 
+    void setDevices(uint32_t inputRate, uint32_t inputBlock,
+                    uint32_t outputRate, uint32_t outputBlock)
+    {
+        CaptureMonitor::hold(CaptureMonitor::kRerouting);
+        CaptureMonitor::adoptOutput({0, 0, true, outputRate, outputBlock});
+        CaptureMonitor::release(CaptureMonitor::kRerouting);
+        CaptureMonitor::setInput(inputRate, inputBlock, inputBlock);
+    }
+
     void enableRing(float volume)
     {
         CaptureMonitor::revoke();
         CHECK(CaptureMonitor::enable(volume,
-                                     CaptureMonitor::state().generation));
+                                     CaptureMonitor::state().generation) ==
+              CaptureMonitor::Allowed::yes);
+    }
+
+    void push(const std::vector<float> &samples, uint32_t channels = 1)
+    {
+        CaptureMonitor::push(CaptureMonitor::permission(), samples.data(),
+                             static_cast<uint32_t>(samples.size()) / channels,
+                             channels);
+    }
+
+    // Two more than are played: the first may be from before the permission.
+    void pushSome(const std::vector<float> &samples, uint32_t channels = 1)
+    {
+        for (int i = 0; i < 6; ++i)
+            push(samples, channels);
     }
 
     std::vector<float> mixBlock(uint32_t frames, uint32_t channels,
@@ -504,6 +753,7 @@ namespace
 
     void testRing()
     {
+        setDevices(48000, 480, 48000, 480);
         // Stereo stays stereo; further outputs get nothing; mono output gets
         // both sides; full scale is the limit; NaN is silence.
         std::vector<float> stereo(960);
@@ -513,38 +763,34 @@ namespace
             stereo[i * 2 + 1] = -0.25f;
         }
         enableRing(1.0f);
-        for (int i = 0; i < 4; ++i)
-            CaptureMonitor::push(stereo.data(), 480, 2, 48000);
+        pushSome(stereo, 2);
         std::vector<float> output = mixBlock(480, 4, 48000);
         CHECK(output[479 * 4] == 0.5f && output[479 * 4 + 1] == -0.25f);
         CHECK(output[479 * 4 + 2] == 0.0f && output[479 * 4 + 3] == 0.0f);
 
         enableRing(1.0f);
-        for (int i = 0; i < 4; ++i)
-            CaptureMonitor::push(stereo.data(), 480, 2, 48000);
+        pushSome(stereo, 2);
         CHECK(mixBlock(480, 1, 48000)[479] == 0.125f);
 
         enableRing(2.0f);
-        for (int i = 0; i < 4; ++i)
-            CaptureMonitor::push(stereo.data(), 480, 2, 48000);
+        pushSome(stereo, 2);
         CHECK(mixBlock(480, 2, 48000, 0.5f)[479 * 2] == 1.0f);
 
         std::vector<float> broken(
             480, std::numeric_limits<float>::quiet_NaN());
         enableRing(1.0f);
-        for (int i = 0; i < 4; ++i)
-            CaptureMonitor::push(broken.data(), 480, 1, 48000);
+        pushSome(broken);
         for (const float sample : mixBlock(480, 2, 48000, 0.5f))
             CHECK(sample == 0.5f);
 
         // Buffered under one permission, silent under the next, in the same
         // generation too.
         enableRing(1.0f);
-        for (int i = 0; i < 4; ++i)
-            CaptureMonitor::push(stereo.data(), 480, 2, 48000);
+        pushSome(stereo, 2);
         CaptureMonitor::mute();
         CHECK(CaptureMonitor::enable(1.0f,
-                                     CaptureMonitor::state().generation));
+                                     CaptureMonitor::state().generation) ==
+              CaptureMonitor::Allowed::yes);
         for (const float sample : mixBlock(480, 2, 48000))
             CHECK(sample == 0.0f);
         CHECK(CaptureMonitor::buffered() == 0);
@@ -553,7 +799,7 @@ namespace
         enableRing(1.0f);
         for (int i = 0; i < 200; ++i)
         {
-            CaptureMonitor::push(stereo.data(), 480, 2, 48000);
+            push(stereo, 2);
             CHECK(CaptureMonitor::buffered() <= CaptureMonitor::kCapacity);
         }
         CHECK(CaptureMonitor::buffered() == CaptureMonitor::kCapacity);
@@ -564,11 +810,102 @@ namespace
         CaptureMonitor::revoke();
     }
 
+    bool finite(float value)
+    {
+        uint32_t bits;
+        memcpy(&bits, &value, sizeof(bits));
+        return (bits & 0x7f800000u) != 0x7f800000u;
+    }
+
+    // Also run with -ffast-math, which assumes that there are no such values.
+    void testExtremes()
+    {
+        setDevices(48000, 480, 44100, 480);
+        const float limit = std::numeric_limits<float>::max();
+        const float infinite = std::numeric_limits<float>::infinity();
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        const float pairs[][2] = {
+            {nan, nan},       {infinite, -infinite}, {limit, -limit},
+            {1e38f, -1e38f},  {nan, limit},          {-infinite, 0.5f},
+            {nan, infinite}};
+        for (const auto &pair : pairs)
+        {
+            std::vector<float> samples(480);
+            for (size_t i = 0; i < 480; ++i)
+                samples[i] = pair[i % 2];
+            for (const uint32_t channels : {1u, 2u})
+            {
+                enableRing(2.0f);
+                pushSome(samples);
+                for (int i = 0; i < 2; ++i)
+                {
+                    for (const float sample :
+                         mixBlock(480, channels, 44100, 0.5f))
+                        CHECK(finite(sample) && sample >= -1.0f &&
+                              sample <= 1.0f);
+                }
+            }
+        }
+        // Nor from the engine's side.
+        const std::vector<float> input(480, 0.25f);
+        for (const float engine : {nan, infinite, -infinite, limit, -limit})
+        {
+            enableRing(1.0f);
+            pushSome(input);
+            for (const float sample : mixBlock(480, 2, 44100, engine))
+                CHECK(finite(sample) && sample >= -1.0f && sample <= 1.0f);
+        }
+        for (const float volume : {nan, infinite, -infinite, limit, -0.001f})
+            CHECK(!CaptureMonitor::isValidVolume(volume));
+        CaptureMonitor::revoke();
+    }
+
+    // The device had up to a period and part of a block in hand when the
+    // permission came, so the first blocks after it hold input from before.
+    void testPartialInput()
+    {
+        setDevices(48000, 480, 48000, 480);
+        CaptureMonitor::setInput(48000, 480, 960);
+        const std::vector<float> old(480, 0.75f), input(480, 0.0625f);
+        const auto check = [&] {
+            float last = 0.0f;
+            // Played as it comes, so that nothing old is passed over.
+            for (int i = 0; i < 12; ++i)
+            {
+                push(i < 3 ? old : input);
+                for (const float sample : mixBlock(480, 2, 48000))
+                {
+                    CHECK(sample >= 0.0f && sample <= 0.0625f);
+                    last = sample;
+                }
+            }
+            CHECK(last == 0.0625f);
+        };
+        enableRing(1.0f);
+        check();
+        // Off and on within the generation as well.
+        CaptureMonitor::mute();
+        CHECK(CaptureMonitor::enable(1.0f,
+                                     CaptureMonitor::state().generation) ==
+              CaptureMonitor::Allowed::yes);
+        check();
+
+        // Held up between arriving and being pushed.
+        const uint64_t permit = CaptureMonitor::permission();
+        enableRing(1.0f);
+        for (int i = 0; i < 6; ++i)
+            CaptureMonitor::push(permit, old.data(), 480, 1);
+        CHECK(CaptureMonitor::buffered() == 0 ||
+              mixBlock(480, 2, 48000)[479 * 2] == 0.0f);
+        CaptureMonitor::revoke();
+    }
+
     // Ten minutes with clocks that are off by [drift], and devices with their
     // own rates and block sizes: no gap, and no growing delay.
     void testDrift(uint32_t inputRate, uint32_t outputRate, uint32_t inputBlock,
                    uint32_t outputBlock, double drift)
     {
+        setDevices(inputRate, inputBlock, outputRate, outputBlock);
         enableRing(1.0f);
         const std::vector<float> input(inputBlock, 0.25f);
         const double inputStep = inputBlock / (inputRate * (1.0 + drift));
@@ -580,7 +917,7 @@ namespace
         {
             if (inputTime <= outputTime)
             {
-                CaptureMonitor::push(input.data(), inputBlock, 1, inputRate);
+                push(input);
                 inputTime += inputStep;
                 continue;
             }
@@ -613,24 +950,55 @@ namespace
             testDrift(48000, 44100, 480, 512, drift);
             testDrift(44100, 48000, 1024, 256, drift);
             testDrift(48000, 48000, 128, 1024, drift);
+            testDrift(192000, 48000, 256, 2048, drift);
+            testDrift(48000, 48000, 4096, 4096, drift);
+            testDrift(48000, 48000, 8192, 8192, drift);
         }
     }
 
-    // Between a loss of input and its return there is silence, not a repeat.
+    // Between a loss of input and its return there is silence, not a repeat,
+    // and it is reached and left without a step.
     void testUnderrun()
     {
+        setDevices(48000, 480, 48000, 480);
         enableRing(1.0f);
         const std::vector<float> input(480, 0.25f);
-        for (int i = 0; i < 3; ++i)
-            CaptureMonitor::push(input.data(), 480, 1, 48000);
-        for (int i = 0; i < 6; ++i)
-            mixBlock(480, 2, 48000);
-        for (const float sample : mixBlock(480, 2, 48000))
-            CHECK(sample == 0.0f);
+        std::vector<float> heard;
+        const auto listen = [&](int blocks) {
+            for (int i = 0; i < blocks; ++i)
+            {
+                const std::vector<float> output = mixBlock(480, 2, 48000);
+                for (size_t j = 0; j < output.size(); j += 2)
+                    heard.push_back(output[j]);
+            }
+            return heard.back();
+        };
+        pushSome(input);
+        CHECK(listen(1) == 0.25f);
+        CHECK(listen(6) == 0.0f);
+        const size_t lost = heard.size();
+        listen(1);
+        for (size_t i = lost; i < heard.size(); ++i)
+            CHECK(heard[i] == 0.0f);
         for (int i = 0; i < 4; ++i)
-            CaptureMonitor::push(input.data(), 480, 1, 48000);
-        CHECK(mixBlock(480, 2, 48000)[479 * 2] == 0.25f);
+            push(input);
+        CHECK(listen(1) == 0.25f);
+        // A stall that leaves far too much: the same.
+        for (int i = 0; i < 20; ++i)
+            push(input);
+        CHECK(listen(1) == 0.25f);
+        float step = 0.0f;
+        for (size_t i = 1; i < heard.size(); ++i)
+            step = std::max(step, std::fabs(heard[i] - heard[i - 1]));
+        // A 64th of what is played: both ramps are that long.
+        CHECK(step <= 0.25f / 64.0f * 1.01f);
+
+        // Taking the permission away is not faded.
         CaptureMonitor::revoke();
+        heard.clear();
+        listen(1);
+        for (const float sample : heard)
+            CHECK(sample == 0.0f);
 
         // Input that comes three blocks at a time runs out at first, and then
         // enough is kept in hand.
@@ -640,7 +1008,7 @@ namespace
         {
             if (i % 3 == 0)
                 for (int j = 0; j < 3; ++j)
-                    CaptureMonitor::push(input.data(), 480, 1, 48000);
+                    push(input);
             for (const float sample : mixBlock(480, 2, 48000))
                 (i < 300 ? early : later) += sample != 0.25f;
         }
@@ -741,6 +1109,8 @@ int main(int argc, char **argv)
     CHECK(first.generation == 1 && first.enabled == 0);
 
     run("ring", testRing);
+    run("extremes", testExtremes);
+    run("partial input", testPartialInput);
     run("drift", testDrifts);
     run("underrun", testUnderrun);
     // Nothing playing must not stop the device here.
@@ -753,7 +1123,11 @@ int main(int argc, char **argv)
         run("post tap", [] { testPostTap(false); });
         run("post tap with sound", [] { testPostTap(true); });
         run("revoke", testRevoke);
+        run("late input", testLateInput);
+        run("hardware side", testHardwareSide);
         run("output replaced", testOutputReplaced);
+        run("holds", testHolds);
+        run("setters interleaved", testSettersInterleaved);
         run("replacement holds permission", testReplacementHoldsPermission);
         run("take and engine end", testTakeAndEngineEnd);
         run("arguments", testArguments);

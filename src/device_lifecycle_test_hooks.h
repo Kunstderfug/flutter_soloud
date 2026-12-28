@@ -169,6 +169,12 @@ namespace soloud_test
     /// thread as the mutex is released, and that removeHandle() takes the
     /// voice out of the sound's list.
     bufferingPauseTaken,
+    /// In CaptureMonitor::disable(), after monitoring is off and before the
+    /// volume is set. An enable made meanwhile must wait for both.
+    captureMonitorMuted,
+    /// In CaptureSession::handleFrames(), after the block's permission to be
+    /// monitored has been read and before anything is done with the block.
+    captureInputArrived,
     barrierCount
   };
 

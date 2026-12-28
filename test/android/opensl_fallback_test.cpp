@@ -22,6 +22,7 @@
 
 #include "soloud.h"
 #include "backend/miniaudio/miniaudio.h"
+#include "capture/capture_monitor.h"
 
 using namespace enginetest;
 
@@ -68,6 +69,18 @@ static void runLevel(int api, bool lowLatency) {
     ET_CHECK(adv > 0.25, "the voice mixes: stream time advanced %.3f s in 0.5 s", adv);
     ET_CHECK(gState.waitFor(event_started), "Dart received 'started' (%s)", gState.describe().c_str());
 
+    // OpenSL moves to another output without a word, so live monitoring is
+    // refused on it.
+    CaptureMonitor::setInput(48000, 480, 480);
+    const auto monitorAllowed = [] {
+        return CaptureMonitor::enable(1.0f, CaptureMonitor::state().generation);
+    };
+    const auto monitorExpected = expected == ma_backend_opensl
+                                     ? CaptureMonitor::Allowed::unknownOutput
+                                     : CaptureMonitor::Allowed::yes;
+    ET_CHECK(monitorAllowed() == monitorExpected, "live monitoring is %s",
+             expected == ma_backend_opensl ? "refused" : "allowed");
+
     // Forced stop and restart on this backend.
     ET_CHECK(stopAudioDevice(1) == noError, "stopAudioDevice(force)");
     ET_CHECK(waitDeviceState(audioDeviceStopped), "device stopped");
@@ -82,6 +95,7 @@ static void runLevel(int api, bool lowLatency) {
     ET_CHECK(SoLoud::context.backend == expected, "backend after changeDevice is %s",
              backendName(SoLoud::context.backend));
     ET_CHECK(mixing(h, 700), "the voice mixes after changeDevice");
+    ET_CHECK(monitorAllowed() == monitorExpected, "live monitoring after changeDevice as before");
 
     // Deinit with the voice still playing.
     dispose();

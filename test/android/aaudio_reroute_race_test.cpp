@@ -35,6 +35,7 @@
 #include "soloud.h"
 #include "soloud_audiosource.h"
 #include "backend/miniaudio/miniaudio.h"
+#include "capture/capture_monitor.h"
 
 #include <atomic>
 #include <chrono>
@@ -615,6 +616,76 @@ void checkOperationWaitsForQueueRoom(SoLoud::Soloud &soloud)
 		  "the operation completes once the queue drains");
 }
 
+// Live monitoring is allowed for one output stream. [allowed] is that nothing
+// is under way and the stream now open is the one that was adopted.
+CaptureMonitor::Allowed allowMonitor()
+{
+	return CaptureMonitor::enable(1.0f, CaptureMonitor::state().generation);
+}
+
+// A stream that fails while the job thread is busy has a reroute waiting. A
+// device operation then replaces the stream itself. Until all of it is over
+// nothing can be allowed, and afterwards the stream then open can.
+void checkMonitorFollowsReroutes(SoLoud::Soloud &soloud)
+{
+	std::printf("live monitoring across reroutes\n");
+	std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+	startLikePlayer(soloud);
+	std::this_thread::sleep_for(std::chrono::milliseconds(500));
+	CaptureMonitor::setInput(48000, 480, 480);
+	check(allowMonitor() == CaptureMonitor::Allowed::yes,
+		  "a settled AAudio output can be monitored on");
+
+	for (const bool replace : {false, true})
+	{
+		const uint64_t before = CaptureMonitor::state().generation;
+		const int reroutes = gReroutes.load();
+		ParkedJobThread parking;
+		ma_job park = ma_job_init(MA_JOB_TYPE_CUSTOM);
+		park.data.custom.proc = parkJobThread;
+		park.data.custom.data0 = (ma_uintptr)&parking;
+		ma_device_job_thread_post(&SoLoud::context.aaudio.jobThread, &park);
+		{
+			std::unique_lock<std::mutex> lock(parking.mutex);
+			parking.cv.wait(lock, [&parking] { return parking.parked; });
+		}
+		reportDisconnect(currentStream());
+		const CaptureMonitor::State during = CaptureMonitor::state();
+		check(!during.enabled && during.generation > before &&
+				  allowMonitor() == CaptureMonitor::Allowed::over,
+			  "a stream's error ends the permission until the reroute");
+		std::thread replacing;
+		if (replace)
+			replacing = std::thread([&] {
+				soloud.miniaudio_changeDevice(nullptr);
+				soloud.resume();
+			});
+		std::this_thread::sleep_for(std::chrono::milliseconds(200));
+		check(allowMonitor() == CaptureMonitor::Allowed::over,
+			  "nor can it be given while a replacement waits for it");
+		{
+			std::lock_guard<std::mutex> lock(parking.mutex);
+			parking.released = true;
+			parking.cv.notify_all();
+		}
+		if (replacing.joinable())
+			replacing.join();
+		else
+			waitForReroutes(reroutes + 1, 3000);
+		std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+		check(CaptureMonitor::enable(1.0f, during.generation) ==
+				  CaptureMonitor::Allowed::over,
+			  "a generation read meanwhile is over");
+		check(allowMonitor() == CaptureMonitor::Allowed::yes,
+			  replace ? "the replacement can be monitored on"
+					  : "the rerouted output can be monitored on");
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		check(CaptureMonitor::state().enabled,
+			  "and the running stream is the one it was given for");
+	}
+	CaptureMonitor::revoke();
+}
+
 void checkSettledDevice(SoLoud::Soloud &soloud)
 {
 	std::printf("settled device\n");
@@ -680,7 +751,10 @@ int main(int argc, char **argv)
 	checkClosedStreamErrorsIgnored(soloud);
 	checkFailedInitLeavesNoStream(soloud);
 	checkOperationWaitsForQueueRoom(soloud);
+	checkMonitorFollowsReroutes(soloud);
 	stress(soloud, seconds);
+	// Whatever order the stress ended in, nothing is left refused.
+	checkMonitorFollowsReroutes(soloud);
 	checkSettledDevice(soloud);
 	checkReopenedStreamsKeepPerformanceMode();
 	checkProbesKeepTheirPerformanceMode();

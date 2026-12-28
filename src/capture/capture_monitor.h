@@ -1,10 +1,12 @@
 #ifndef CAPTURE_MONITOR_H
 #define CAPTURE_MONITOR_H
 
+#include "../device_lifecycle_test_hooks.h"
+
 #include <atomic>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <mutex>
 
 /// Live monitoring: the microphone, played back on the output device.
@@ -17,8 +19,10 @@
 /// Monitoring through a loudspeaker feeds back, so it is off unless it was
 /// allowed for the output in use. Permission names a route generation, and
 /// revoke() ends that generation: whatever replaces, stops or reroutes the
-/// output, or ends the take, revokes, and the app has to allow the new
-/// generation once it has looked at the new output.
+/// output, or pauses or ends the take, revokes, and the app has to allow the
+/// new generation once it has looked at the new output. While such a change is
+/// under way (hold(), OutputReplacement) nothing can be allowed, and the
+/// generations seen meanwhile are over by the time it ends.
 ///
 /// All state is process-wide and never destroyed, so no callback, however
 /// late, can reach freed memory. Header-only, for every list of sources to
@@ -28,7 +32,7 @@ class CaptureMonitor
 public:
     static constexpr float kMaxVolume = 2.0f;
     /// Frames the ring holds. A power of two.
-    static constexpr uint32_t kCapacity = 16384;
+    static constexpr uint32_t kCapacity = 65536;
 
     struct State
     {
@@ -67,53 +71,100 @@ public:
         }
     }
 
-    /// Makes all buffered audio unplayable and leaves the permission alone.
-    static void dropBuffered() noexcept
+    /// Reasons nothing can be allowed for now.
+    enum Hold : uint32_t
     {
-        uint64_t word = sState.load();
-        while (isEnabled(word) &&
-               !sState.compare_exchange_weak(word, nextEpoch(word) | kEnabled))
-        {
-        }
+        kCapturePaused = 1,
+        kInterrupted = 2,
+        kRerouting = 4
+    };
+
+    /// Revokes, and refuses to allow anything until release().
+    static void hold(Hold reason) noexcept
+    {
+        sHolds.fetch_or(reason);
+        revoke();
+    }
+
+    /// Revokes once more, after the hold is gone: a generation read during the
+    /// hold must not become usable by its end.
+    static void release(Hold reason) noexcept
+    {
+        sHolds.fetch_and(~static_cast<uint32_t>(reason));
+        revoke();
     }
 
     static bool isValidVolume(float volume) noexcept
     {
-        return std::isfinite(volume) && volume >= 0.0f && volume <= kMaxVolume;
+        return isFinite(volume) && volume >= 0.0f && volume <= kMaxVolume;
     }
 
-    static void setVolume(float volume)
+    /// Turns monitoring off, whatever [volume] is. False if [volume] is not
+    /// valid, and then the volume stays as it was.
+    static bool disable(float volume)
     {
         std::lock_guard<std::mutex> lock(sSetterMutex);
+        mute();
+        SOLOUD_TEST_BARRIER(captureMonitorMuted);
+        if (!isValidVolume(volume))
+            return false;
         sVolume.store(volume);
+        return true;
     }
 
-    /// Turns monitoring on, or changes its volume while it is on. False, with
-    /// nothing changed, if [expectedGeneration] is over or an output is being
-    /// replaced. A revoke() during this call always wins.
-    static bool enable(float volume, uint64_t expectedGeneration)
+    enum class Allowed
+    {
+        yes,
+        /// The generation is over, or an output or the take is changing.
+        over,
+        /// Nothing would tell if this output moved to other hardware.
+        unknownOutput,
+        /// The ring is too small for these two devices' rates and periods.
+        unsupportedFormat
+    };
+
+    /// Turns monitoring on, or changes its volume while it is on. Changes
+    /// nothing unless it returns yes. A revoke() during this call always wins.
+    /// [volume] must be valid.
+    static Allowed enable(float volume, uint64_t expectedGeneration)
     {
         // Only for the volume and the state to change together. revoke() never
         // takes it.
         std::lock_guard<std::mutex> lock(sSetterMutex);
         const float previousVolume = sVolume.load();
         uint64_t word = sState.load();
+        Allowed result = Allowed::over;
+        // Every change below is made before it revokes, so one that these
+        // checks miss makes the exchange fail.
         while (generationOf(word) == expectedGeneration &&
-               sReplacements.load() == 0)
+               sReplacements.load() == 0 && sHolds.load() == 0)
         {
+            if (!sOutputKnown.load())
+            {
+                result = Allowed::unknownOutput;
+                break;
+            }
+            if (sSeenFirst.load() != sAdoptedFirst.load() ||
+                sSeenSecond.load() != sAdoptedSecond.load())
+                break;
+            if (!fits())
+            {
+                result = Allowed::unsupportedFormat;
+                break;
+            }
             // Before the state, so that it never starts at the old volume.
             sVolume.store(volume);
             const uint64_t next =
                 isEnabled(word) ? word : (nextEpoch(word) | kEnabled);
             if (sState.compare_exchange_strong(word, next))
-                return true;
+                return Allowed::yes;
         }
         sVolume.store(previousVolume);
-        return false;
+        return result;
     }
 
     /// Held while the output device is replaced, stopped or closed: revokes at
-    /// once, and nothing can be allowed until it is over. The generation read
+    /// once, and nothing can be allowed until it is over. A generation read
     /// meanwhile is over too by then.
     class OutputReplacement
     {
@@ -125,55 +176,95 @@ public:
         }
         ~OutputReplacement()
         {
-            revoke();
             sReplacements.fetch_sub(1);
+            revoke();
         }
         OutputReplacement(const OutputReplacement &) = delete;
         OutputReplacement &operator=(const OutputReplacement &) = delete;
     };
 
-    /// What the operating system's output is known by: two of its handles.
-    struct OutputIdentity
+    /// Whether an OutputReplacement is under way. It adopts the output itself.
+    static bool replacing() noexcept { return sReplacements.load() != 0; }
+
+    struct Output
     {
+        /// What the operating system's output is known by: two of its handles.
         uintptr_t first;
         uintptr_t second;
+        /// Whether those handles, or a notification, tell when the output
+        /// moves to other hardware. Monitoring is refused without.
+        bool known;
+        uint32_t sampleRate;
+        /// The most frames it asks for at a time, in [sampleRate].
+        uint32_t period;
     };
 
-    /// [output] is the one the next generation will be allowed for.
-    static void adoptOutput(OutputIdentity output) noexcept
+    /// [output] is the one the next generation will be allowed for. Call only
+    /// while an OutputReplacement or a hold is in force.
+    static void adoptOutput(const Output &output) noexcept
     {
-        sOutputFirst.store(output.first);
-        sOutputSecond.store(output.second);
+        sOutputKnown.store(output.known);
+        sOutputRate.store(output.sampleRate);
+        sOutputPeriod.store(output.period);
+        sAdoptedFirst.store(output.first);
+        sAdoptedSecond.store(output.second);
+        sSeenFirst.store(output.first);
+        sSeenSecond.store(output.second);
     }
 
-    /// Revokes if the output is no longer the adopted one: some back ends move
-    /// a running device to another output and only report it afterwards. Call
-    /// from the output callback before mixInto().
-    static void checkOutput(OutputIdentity output) noexcept
+    /// Revokes if the output is no longer the one seen before: some back ends
+    /// move a running device to another output and only report it afterwards.
+    /// Nothing can be allowed until the new one is adopted. Call from the
+    /// output callback before mixInto().
+    static void checkOutput(uintptr_t first, uintptr_t second) noexcept
     {
-        if (sOutputFirst.load(std::memory_order_relaxed) == output.first &&
-            sOutputSecond.load(std::memory_order_relaxed) == output.second)
+        if (sSeenFirst.load(std::memory_order_relaxed) == first &&
+            sSeenSecond.load(std::memory_order_relaxed) == second)
             return;
+        sSeenFirst.store(first);
+        sSeenSecond.store(second);
         revoke();
-        adoptOutput(output);
     }
 
-    /// Input callback only. Never waits. Drops what does not fit.
-    static void push(const float *samples, uint32_t frames, uint32_t channels,
-                     uint32_t sampleRate) noexcept
+    /// The input the next take reads: its callbacks get [block] frames at a
+    /// time, put together from hardware periods of [period] frames.
+    static void setInput(uint32_t sampleRate, uint32_t block,
+                         uint32_t period) noexcept
     {
-        const uint64_t word = sState.load();
-        if (!isEnabled(word) || samples == nullptr || channels == 0 ||
-            sampleRate == 0)
+        const uint32_t more = block > period ? block : period;
+        const uint32_t less = block > period ? period : block;
+        sInputRate.store(sampleRate);
+        // Blocks that do not line up with periods can be a period later still.
+        sInputLate.store(less == 0 || more % less == 0 ? more : more + less);
+        sInputSkip.store(more + less);
+    }
+
+    /// What push() needs. Read it before anything else is done with the input,
+    /// so that audio which waited somewhere never counts as allowed later.
+    static uint64_t permission() noexcept { return sState.load(); }
+
+    /// Input callback only. Never waits. Drops what does not fit. [permit] is
+    /// permission() as it was when these samples arrived.
+    static void push(uint64_t permit, const float *samples, uint32_t frames,
+                     uint32_t channels) noexcept
+    {
+        if (!isEnabled(permit) || sState.load() != permit ||
+            samples == nullptr || channels == 0)
             return;
-        if (sPushState != word)
+        if (sPushState != permit)
         {
-            sPushState = word;
-            sInputBlock.store(0, std::memory_order_relaxed);
+            sPushState = permit;
+            // The device had part of a block, and a period, in hand from
+            // before the permission.
+            sSkip = sInputSkip.load();
+            if (sSkip == 0)
+                sSkip = 1;
         }
-        if (frames > sInputBlock.load(std::memory_order_relaxed))
-            sInputBlock.store(frames, std::memory_order_relaxed);
-        sInputRate.store(sampleRate, std::memory_order_relaxed);
+        if (sSkip > 0)
+        {
+            sSkip -= frames < sSkip ? frames : sSkip;
+            return;
+        }
 
         const uint32_t write = sWrite.load(std::memory_order_relaxed);
         const uint32_t room =
@@ -182,12 +273,12 @@ public:
         for (uint32_t i = 0; i < count; ++i)
         {
             const float *frame = samples + static_cast<size_t>(i) * channels;
-            const float left = finiteOrZero(frame[0]);
+            const float left = playable(frame[0]);
             Slot &slot = slotAt(write + i);
             slot.left.store(left, std::memory_order_relaxed);
-            slot.right.store(channels > 1 ? finiteOrZero(frame[1]) : left,
+            slot.right.store(channels > 1 ? playable(frame[1]) : left,
                              std::memory_order_relaxed);
-            slot.state.store(word, std::memory_order_relaxed);
+            slot.state.store(permit, std::memory_order_relaxed);
         }
         sWrite.store(write + count, std::memory_order_release);
     }
@@ -204,14 +295,14 @@ public:
         if (!isEnabled(word) || output == nullptr || frames == 0 ||
             channels == 0 || sampleRate == 0)
         {
-            sPlaying = false;
+            silence();
             sRead.store(write, std::memory_order_release);
             return;
         }
         if (sPlayState != word)
         {
             sPlayState = word;
-            sPlaying = false;
+            silence();
             sMargin = kMinMargin;
         }
         while (read != write &&
@@ -221,40 +312,29 @@ public:
         // The two devices run on their own clocks, and each moves a block at a
         // time. Start with enough for this block, one input block that comes
         // after it instead of before it, and a margin.
-        const uint32_t block = sInputBlock.load(std::memory_order_relaxed);
         const double ratio =
             static_cast<double>(sInputRate.load(std::memory_order_relaxed)) /
             sampleRate;
-        const double wanted = frames * ratio + 2.0;
-        const uint32_t needed = wanted < kCapacity / 4
-                                    ? static_cast<uint32_t>(wanted)
-                                    : kCapacity / 4;
-        const uint32_t late = block < kCapacity / 4 ? block : kCapacity / 4;
-        const uint32_t target = needed + late + sMargin;
+        const uint32_t late = sInputLate.load(std::memory_order_relaxed);
+        const uint32_t target = neededFor(frames, ratio) + late + sMargin;
         uint32_t available = write - read;
         if (available > kCapacity - late)
         {
             // The ring filled up while no output was running. What it holds is
             // old, and newer input was dropped: start again with fresh input.
-            sPlaying = false;
-            sRead.store(write, std::memory_order_release);
-            return;
+            stopVoice();
+            read = write;
+            available = 0;
         }
-        // Not enough to start, or far behind after a stall.
-        if (!sPlaying || available > target + 3 * late + kMinMargin)
+        // Far behind after a stall: go on from newer input.
+        if (available > target + 3 * late + kMinMargin)
+            stopVoice();
+        if (!sPlaying && available >= target)
         {
-            if (available < target)
-            {
-                sRead.store(read, std::memory_order_release);
-                return;
-            }
             read = write - target;
             available = target;
-            if (!sPlaying)
-            {
-                sPhase = 0.0;
-                sGain = 0.0f;
-            }
+            sPhase = 0.0;
+            sGain = 0.0f;
             sPlaying = true;
             sMostLately = sMostBefore = 0;
             sFramesLately = 0;
@@ -286,53 +366,74 @@ public:
         {
             if (i % kCheckFrames == 0 && sState.load() != word)
             {
-                sPlaying = false;
+                silence();
                 break;
             }
-            // Out of input: silence until there is enough to start again,
-            // with more in hand where the callbacks come this unevenly.
-            if (write - read < 2)
+            // Out of input: fade out, and wait until there is enough to start
+            // again, with more in hand where callbacks come this unevenly.
+            if (sPlaying && write - read < 2)
             {
-                sPlaying = false;
+                stopVoice();
                 if (sMargin < kMaxMargin)
                     sMargin *= 2;
-                break;
             }
-            const Slot &from = slotAt(read);
-            const Slot &to = slotAt(read + 1);
-            if (from.state.load(std::memory_order_relaxed) != word ||
-                to.state.load(std::memory_order_relaxed) != word)
-            {
-                sPlaying = false;
+            if (!sPlaying && sTailLeft == 0)
                 break;
-            }
-            const float phase = static_cast<float>(sPhase);
-            float left = from.left.load(std::memory_order_relaxed);
-            float right = from.right.load(std::memory_order_relaxed);
-            left += (to.left.load(std::memory_order_relaxed) - left) * phase;
-            right += (to.right.load(std::memory_order_relaxed) - right) * phase;
 
-            // Short ramp, so that starting and volume changes do not click.
-            if (sGain < volume)
-                sGain = sGain + kGainStep < volume ? sGain + kGainStep : volume;
-            else if (sGain > volume)
-                sGain = sGain - kGainStep > volume ? sGain - kGainStep : volume;
+            float left = 0.0f;
+            float right = 0.0f;
+            if (sPlaying)
+            {
+                const Slot &from = slotAt(read);
+                const Slot &to = slotAt(read + 1);
+                if (from.state.load(std::memory_order_relaxed) != word ||
+                    to.state.load(std::memory_order_relaxed) != word)
+                {
+                    silence();
+                    break;
+                }
+                const float phase = static_cast<float>(sPhase);
+                left = from.left.load(std::memory_order_relaxed);
+                right = from.right.load(std::memory_order_relaxed);
+                left += (to.left.load(std::memory_order_relaxed) - left) * phase;
+                right +=
+                    (to.right.load(std::memory_order_relaxed) - right) * phase;
+
+                // Short ramp, so that starting and volume changes do not
+                // click.
+                if (sGain < volume)
+                    sGain =
+                        sGain + kGainStep < volume ? sGain + kGainStep : volume;
+                else if (sGain > volume)
+                    sGain =
+                        sGain - kGainStep > volume ? sGain - kGainStep : volume;
+                left *= sGain;
+                right *= sGain;
+                sLastLeft = left;
+                sLastRight = right;
+
+                sPhase += step;
+                const uint32_t whole = static_cast<uint32_t>(sPhase);
+                sPhase -= whole;
+                read += whole < write - read ? whole : write - read;
+            }
+            if (sTailLeft > 0)
+            {
+                --sTailLeft;
+                left += sTailFromLeft * sTailLeft / kTailFrames;
+                right += sTailFromRight * sTailLeft / kTailFrames;
+            }
 
             float *frame = output + static_cast<size_t>(i) * channels;
             if (channels == 1)
             {
-                add(frame[0], (left + right) * 0.5f * sGain);
+                add(frame[0], (left + right) * 0.5f);
             }
             else
             {
-                add(frame[0], left * sGain);
-                add(frame[1], right * sGain);
+                add(frame[0], left);
+                add(frame[1], right);
             }
-
-            sPhase += step;
-            const uint32_t whole = static_cast<uint32_t>(sPhase);
-            sPhase -= whole;
-            read += whole < write - read ? whole : write - read;
         }
         sRead.store(read, std::memory_order_release);
     }
@@ -354,11 +455,22 @@ private:
                                                 << kGenerationShift;
     static constexpr uint32_t kCheckFrames = 32;
     static constexpr uint32_t kMinMargin = 64;
-    static constexpr uint32_t kMaxMargin = 2048;
+    static constexpr uint32_t kMaxMargin = 8192;
+    static constexpr uint32_t kTailFrames = 64;
+    // Far above full scale, far below where sums and products overflow.
+    static constexpr float kMaxSample = 16.0f;
     // About 3 cents: inaudible, and more than two clocks are ever apart.
     static constexpr double kDriftCorrection = 1.0 / 512.0;
     static constexpr uint32_t kDriftWindowFrames = 8192;
     static constexpr float kGainStep = 1.0f / 64.0f;
+
+    // The audio callbacks and revoke() must never wait.
+    static_assert(std::atomic<uint64_t>::is_always_lock_free);
+    static_assert(std::atomic<uintptr_t>::is_always_lock_free);
+    static_assert(std::atomic<uint32_t>::is_always_lock_free);
+    static_assert(std::atomic<float>::is_always_lock_free);
+    static_assert(std::atomic<int>::is_always_lock_free);
+    static_assert(std::atomic<bool>::is_always_lock_free);
 
     struct Slot
     {
@@ -385,39 +497,108 @@ private:
     {
         return sSlots[index % kCapacity];
     }
-    static float finiteOrZero(float value) noexcept
+    // By its bits: std::isfinite() is always true under /fp:fast and
+    // -ffast-math.
+    static bool isFinite(float value) noexcept
     {
-        return std::isfinite(value) ? value : 0.0f;
+        uint32_t bits;
+        std::memcpy(&bits, &value, sizeof(bits));
+        return (bits & 0x7fffffffu) < 0x7f800000u;
+    }
+    static float playable(float value) noexcept
+    {
+        if (!isFinite(value))
+            return 0.0f;
+        return value > kMaxSample ? kMaxSample
+                                  : (value < -kMaxSample ? -kMaxSample : value);
     }
     // The device does not clip, and the sum can pass full scale.
     static void add(float &sample, float monitored) noexcept
     {
-        const float sum = sample + monitored;
+        const float sum = (isFinite(sample) ? sample : 0.0f) + monitored;
         sample = sum > 1.0f ? 1.0f : (sum < -1.0f ? -1.0f : sum);
+    }
+
+    // Input frames that an output block takes.
+    static uint32_t neededFor(uint32_t frames, double ratio) noexcept
+    {
+        const uint32_t period = sOutputPeriod.load(std::memory_order_relaxed);
+        const double needed = (frames > period ? frames : period) * ratio + 2.0;
+        return needed < kCapacity ? static_cast<uint32_t>(needed) : kCapacity;
+    }
+    // Whether the ring holds all that mixInto() may ever let pile up.
+    static bool fits() noexcept
+    {
+        const uint32_t inputRate = sInputRate.load();
+        const uint32_t outputRate = sOutputRate.load();
+        if (inputRate == 0 || outputRate == 0)
+            return false;
+        const uint64_t needed =
+            neededFor(0, static_cast<double>(inputRate) / outputRate);
+        return needed + uint64_t{4} * sInputLate.load() + kMaxMargin +
+                   kMinMargin <=
+               kCapacity;
+    }
+
+    // Output callback only. Ends the voice with a short fade from where it is.
+    static void stopVoice() noexcept
+    {
+        if (!sPlaying)
+            return;
+        sPlaying = false;
+        // A fade still under way goes on inside the new one.
+        sTailFromLeft = sLastLeft + sTailFromLeft * sTailLeft / kTailFrames;
+        sTailFromRight = sLastRight + sTailFromRight * sTailLeft / kTailFrames;
+        sTailLeft = kTailFrames;
+        sLastLeft = sLastRight = 0.0f;
+    }
+    // Output callback only. For a permission that is gone: no fade.
+    static void silence() noexcept
+    {
+        sPlaying = false;
+        sTailLeft = 0;
+        sTailFromLeft = sTailFromRight = 0.0f;
+        sLastLeft = sLastRight = 0.0f;
     }
 
     static inline std::atomic<uint64_t> sState{0};
     static inline std::atomic<float> sVolume{0.0f};
     static inline std::atomic<int> sReplacements{0};
     static inline std::mutex sSetterMutex;
-    static inline std::atomic<uintptr_t> sOutputFirst{0};
-    static inline std::atomic<uintptr_t> sOutputSecond{0};
+    static inline std::atomic<uint32_t> sHolds{0};
+    // The output that can be allowed, and the one the callback last ran on.
+    static inline std::atomic<uintptr_t> sAdoptedFirst{0};
+    static inline std::atomic<uintptr_t> sAdoptedSecond{0};
+    static inline std::atomic<uintptr_t> sSeenFirst{0};
+    static inline std::atomic<uintptr_t> sSeenSecond{0};
+    static inline std::atomic<bool> sOutputKnown{false};
+    static inline std::atomic<uint32_t> sOutputRate{0};
+    static inline std::atomic<uint32_t> sOutputPeriod{0};
+    static inline std::atomic<uint32_t> sInputRate{0};
+    // How much input one late callback can keep back.
+    static inline std::atomic<uint32_t> sInputLate{0};
+    static inline std::atomic<uint32_t> sInputSkip{0};
 
     // The ring: free-running indices, each moved by one side only.
     static inline Slot sSlots[kCapacity];
     static inline std::atomic<uint32_t> sWrite{0};
     static inline std::atomic<uint32_t> sRead{0};
-    static inline std::atomic<uint32_t> sInputRate{0};
-    static inline std::atomic<uint32_t> sInputBlock{0};
 
     // The input callback's own.
     static inline uint64_t sPushState = 0;
+    static inline uint32_t sSkip = 0;
     // The output callback's own.
     static inline uint64_t sPlayState = 0;
     static inline bool sPlaying = false;
     static inline double sPhase = 0.0;
     static inline float sGain = 0.0f;
     static inline uint32_t sMargin = kMinMargin;
+    // What the voice added last, and the fade that follows a voice's end.
+    static inline float sLastLeft = 0.0f;
+    static inline float sLastRight = 0.0f;
+    static inline uint32_t sTailLeft = 0;
+    static inline float sTailFromLeft = 0.0f;
+    static inline float sTailFromRight = 0.0f;
     // The most input in hand in this window and in the one before.
     static inline uint32_t sMostLately = 0;
     static inline uint32_t sMostBefore = 0;

@@ -279,9 +279,10 @@ extern "C"
   /// output stream and the analyzers never contain it.
   ///
   /// The route generation starts at 1 and grows each time monitoring is
-  /// revoked: by revokeCaptureMonitor(), when the take ends, and when the
-  /// output device is opened, replaced, rerouted, interrupted, stopped or
-  /// closed. Works without an engine. nullPointer for a null argument.
+  /// revoked: by revokeCaptureMonitor(), when the take is paused or ends, and
+  /// when the output device is opened, replaced, rerouted, interrupted, stopped
+  /// or closed. It grows again when a pause, an interruption or a change of
+  /// output is over, so a generation read during one is of no use after it. Works without an engine. nullPointer for a null argument.
   FFI_PLUGIN_EXPORT enum PlayerErrors
   getCaptureMonitorState(uint64_t *routeGeneration, unsigned int *enabled,
                          float *volume);
@@ -295,9 +296,13 @@ extern "C"
   /// still the route generation. Read the generation first, then check that
   /// the output is safe to monitor on, then call this: an output that changed
   /// in between is refused. invalidParameter, with monitoring as it was, for
-  /// another generation, while the output is being replaced, when no take is
-  /// running, and for a volume that is not finite or not in 0 to 2;
-  /// backendNotInited without an engine. It does not start the output device.
+  /// another generation, while the output is being replaced or is interrupted,
+  /// when no take is running or it is paused, and for a volume that is not
+  /// finite or not in 0 to 2. notImplemented where nothing tells that the output
+  /// moved to other hardware (OpenSL ES, PulseAudio, ALSA).
+  /// audioFormatNotSupported for devices whose sample rates and periods need
+  /// more buffer than there is. backendNotInited without an engine. It does not
+  /// start the output device.
   ///
   /// [enabled] 0 always turns monitoring off and makes the buffered input
   /// unplayable, whatever the generation and with or without an engine. The

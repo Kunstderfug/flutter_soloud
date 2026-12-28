@@ -7360,18 +7360,22 @@ interface class SoLoud with _SoLoudForkApi {
   /// one output. First read [captureMonitorState], then check that the output
   /// in use is safe, such as headphones, then pass the
   /// [SoLoudCaptureMonitorState.routeGeneration] read before. Monitoring turns
-  /// itself off, and the generation changes, when the take ends and when the
-  /// output device is opened, changed, rerouted, interrupted, stopped or
-  /// closed; do the same steps to turn it on again. Pausing the take keeps it
-  /// on.
+  /// itself off, and the generation changes, when the take is paused or ends
+  /// and when the output device is opened, changed, rerouted, interrupted,
+  /// stopped or closed. Do the same steps to turn it on again once that is
+  /// over: it is refused until then, and a generation read before then is
+  /// refused afterwards.
   ///
   /// It does not start the output device. With nothing playing, the device
   /// stops after its idle timeout, which ends monitoring too: see
   /// [setAudioDeviceIdleTimeout].
   ///
   /// Throws a [SoLoudCppException] when [routeGeneration] is no longer the
-  /// current one, when no take is running, for a [volume] out of range and on
-  /// the web. With [enabled] false monitoring always stops, whatever the
+  /// current one, when no take is running or it is paused, during an
+  /// interruption or a change of output, for a [volume] out of range and on the
+  /// web. Also where the system does not tell when the output moves to other
+  /// hardware (Linux, and Android 10 and older), and for devices with extremely
+  /// large buffers. With [enabled] false monitoring always stops, whatever the
   /// [routeGeneration].
   void setCaptureMonitor({
     required bool enabled,

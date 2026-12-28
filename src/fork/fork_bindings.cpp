@@ -618,16 +618,11 @@ extern "C"
   setCaptureMonitor(unsigned int enabled, float volume,
                     uint64_t expectedGeneration)
   {
-    // Before any check: turning it off never fails.
+    // Turns it off whatever the volume is.
     if (enabled == 0)
-      CaptureMonitor::mute();
+      return CaptureMonitor::disable(volume) ? noError : invalidParameter;
     if (!CaptureMonitor::isValidVolume(volume))
       return invalidParameter;
-    if (enabled == 0)
-    {
-      CaptureMonitor::setVolume(volume);
-      return noError;
-    }
 
     struct Request
     {
@@ -644,9 +639,18 @@ extern "C"
           if (running != noError)
             return running;
           const Request &wanted = *static_cast<const Request *>(context);
-          return CaptureMonitor::enable(wanted.volume, wanted.generation)
-                     ? noError
-                     : invalidParameter;
+          switch (CaptureMonitor::enable(wanted.volume, wanted.generation))
+          {
+          case CaptureMonitor::Allowed::yes:
+            return noError;
+          case CaptureMonitor::Allowed::unknownOutput:
+            return notImplemented;
+          case CaptureMonitor::Allowed::unsupportedFormat:
+            return audioFormatNotSupported;
+          case CaptureMonitor::Allowed::over:
+            break;
+          }
+          return invalidParameter;
         },
         &request);
   }

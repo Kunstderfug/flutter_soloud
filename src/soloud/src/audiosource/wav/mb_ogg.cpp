@@ -645,7 +645,15 @@ bool MBOggDecoder::decodeOpusPacket(ogg_packet *packet) {
         return false;
       }
       opus_decoder_ctl(mOpusDecoder, OPUS_RESET_STATE);
-      mOpusMaxFrameSize = 48000 * 60 / 1000;
+      // ###### flutter_soloud local patch (opus output gain) ######
+      // The header's output gain, signed, in 1/256 dB (RFC 7845, 5.1). libopus
+      // applies it to all it decodes, also after OPUS_RESET_STATE.
+      opus_decoder_ctl(mOpusDecoder,
+                       OPUS_SET_GAIN((int16_t)(data[16] | (data[17] << 8))));
+      // ###### flutter_soloud local patch (opus long packets) ######
+      // A packet holds up to 120 ms (RFC 6716, 3.2.5). libopus refuses one that
+      // is longer than the buffer, and it would be skipped as a bad packet.
+      mOpusMaxFrameSize = 48000 * 120 / 1000;
       mOpusOutputBuffer.resize(mOpusMaxFrameSize * mChannels);
       mOpusSkipSamples = (int)((int64_t)mOpusPreSkip * 48000 + 47999) / 48000;
     } else if (packet->bytes >= 8 &&

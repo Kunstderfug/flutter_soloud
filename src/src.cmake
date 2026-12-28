@@ -77,6 +77,7 @@ set (CORE_SOURCES
 	${CORE_PATH}/soloud_core_voicegroup_handoff.cpp
 	# fork: Soloud::getPlaybackAnchors
 	${CORE_PATH}/soloud_core_playback_anchor.cpp
+	${CORE_PATH}/soloud_core_voice_envelope.cpp
 	${CORE_PATH}/soloud_core_voiceops.cpp
 	${CORE_PATH}/soloud_fader.cpp
 	${CORE_PATH}/soloud_fft.cpp

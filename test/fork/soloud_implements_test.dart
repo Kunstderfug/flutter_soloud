@@ -79,6 +79,8 @@ void main() {
       soloud.handoffVoiceGroups,
       soloud.getPlaybackAnchors,
       soloud.seekPrecise,
+      soloud.setVoiceEnvelope,
+      soloud.clearVoiceEnvelope,
       soloud.setLoopGap,
       soloud.measureLoadedSourceLoudness,
       soloud.loadedSourceLoudnessValidity,

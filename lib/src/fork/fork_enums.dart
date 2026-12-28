@@ -3,6 +3,7 @@
 // package's public API see them as before. See FORK_MAINTENANCE.md.
 
 export 'playback_anchor.dart';
+export 'voice_envelope.dart';
 
 /// Result of atomically scheduling a prepared voice group.
 enum VoiceGroupStartResult {

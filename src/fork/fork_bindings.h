@@ -375,6 +375,25 @@ extern "C"
   FFI_PLUGIN_EXPORT enum PlayerErrors seekPrecise(unsigned int handle,
                                                   double seconds);
 
+  // Voice envelope: sample-accurate clip gain, fades and loop-boundary ramps.
+
+  /// Gives one voice an envelope, or replaces the one it has. All frames are at
+  /// the engine's output rate; frame 0 is the first one the voice produced
+  /// after its start. A curve is 0 (no fade), 1 (linear) or 2 (equal power); a
+  /// length of 0 turns that part off, and so does a negative boundaryOutStart.
+  /// The formulas are in soloud_fork_voice_envelope.h. A clip gain that is
+  /// negative or not finite, a negative length, an unknown curve or a voice
+  /// group handle is invalidParameter; a handle that plays nothing is
+  /// soundHandleNotFound. Nothing changes on an error.
+  FFI_PLUGIN_EXPORT enum PlayerErrors setVoiceEnvelope(
+      unsigned int handle, float clipGain, int64_t fadeInStart,
+      int64_t fadeInLength, int32_t fadeInCurve, int64_t fadeOutStart,
+      int64_t fadeOutLength, int32_t fadeOutCurve, int64_t boundaryInLength,
+      int64_t boundaryOutStart, int64_t boundaryOutLength);
+
+  /// Takes the envelope of one voice away. noError when it has none.
+  FFI_PLUGIN_EXPORT enum PlayerErrors clearVoiceEnvelope(unsigned int handle);
+
 #ifndef __EMSCRIPTEN__
   // Loop gap: silence between two loops.
 

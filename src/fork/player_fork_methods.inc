@@ -3,6 +3,7 @@
 // only. Bodies: src/capture/capture_session.cpp (capture),
 // src/fork/player_voice_group.cpp (voice-group start),
 // src/fork/player_playback_anchor.cpp (playback anchors),
+// src/fork/player_voice_envelope.cpp (voice envelopes),
 // src/fork/loaded_source_loudness.cpp (loaded-source loudness) and src/player.cpp
 // (requestAudioDeviceIdleStop, which is part of the device-lifecycle
 // scheduler there).
@@ -127,6 +128,14 @@
   /// @brief Set the silence between two loops of a voice or a voice group, in
   /// seconds, clamped to 0..5. An ended voice is ignored.
   PlayerErrors setLoopGap(SoLoud::handle handle, double seconds);
+
+  /// @brief Give one voice a sample-accurate envelope: clip gain, fades and
+  /// loop-boundary ramps (soloud_fork_voice_envelope.h).
+  PlayerErrors setVoiceEnvelope(SoLoud::handle handle,
+                                const SoLoud::VoiceEnvelope &envelope);
+
+  /// @brief Take the envelope of a voice away.
+  PlayerErrors clearVoiceEnvelope(SoLoud::handle handle);
 
   // Loaded-source loudness (src/fork/loaded_source_loudness.cpp).
 

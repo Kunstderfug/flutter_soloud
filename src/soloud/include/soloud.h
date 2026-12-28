@@ -880,6 +880,11 @@ namespace SoLoud
 		// PLAYBACK_ANCHOR_VALUES doubles per handle, aStates one
 		// PlaybackAnchorState per handle (soloud_core_playback_anchor.cpp).
 		result getPlaybackAnchors(const handle *aHandles, unsigned int aCount, time *aEngineTime, double *aValues, int *aStates);
+		// fork: give one voice an envelope, applied sample by sample after
+		// resampling (soloud_fork_voice_envelope.h), or take it away with
+		// NULL. INVALID_PARAMETER for a bad envelope or a voice group,
+		// FILE_NOT_FOUND for a handle that plays nothing.
+		result setVoiceEnvelope(handle aVoiceHandle, const VoiceEnvelope *aEnvelope);
 		// Is this handle a valid voice group?
 		bool isVoiceGroup(handle aVoiceGroupHandle);
 		// Is this voice group empty?

@@ -1,6 +1,6 @@
 ---
 name: flutter-soloud-playback
-version: 16
+version: 17
 description: Teaches everyday playback control in the flutter_soloud package — play()/playSource, pause/stop/seek, looping regions, play speed, per-play pitch/volume variation, voice limit and protection, and voice groups. Use when the user asks to play a sound or sound effect, play the same sound many times (gunshots, footsteps, hits, UI clicks), loop music or an engine hum, pause/resume/stop playback or build a pause menu, seek or show position, loop a region of a track, change playback speed, or manage concurrent voices with flutter_soloud. For repeated sounds on a regular cadence, the lowest latency on a tap, or sample-accurate timing (playClocked, playScheduled), see flutter-soloud-scheduling.
 ---
 
@@ -161,6 +161,32 @@ SoLoud.instance.seekPrecise(handleB, 12.345678); // seconds as a double: lands o
 - An anchor is exact to half a source frame. Project it only forward in time (`t >= timeSeconds`); it says nothing about what was heard before `timeSeconds`. `max` is from `dart:math`.
 - When the state is not exact, fall back to `getPosition`.
 - `seekPrecise` throws `ArgumentError` for NaN or infinity. On the web it has `seek`'s float precision.
+
+### Sample-accurate clip gain and fades
+
+`setVoiceEnvelope` gives one voice a clip gain, a fade in, a fade out and short ramps at the edges of a loop, exact to the output sample. Use it for clips on a timeline; for a plain fade use `fadeVolume` or `fadeIn`.
+
+```dart
+final handle = SoLoud.instance.play(source, paused: true);
+SoLoud.instance.setVoiceEnvelope(
+  handle,
+  const VoiceEnvelope(
+    clipGain: 0.8,
+    fadeInStartFrame: -1000, // the voice starts 1000 frames into its fade in
+    fadeInLengthFrames: 4800,
+    fadeInCurve: VoiceFadeCurve.equalPower, // default: linear
+    fadeOutStartFrame: 480000,
+    fadeOutLengthFrames: 4800,
+  ),
+);
+SoLoud.instance.setPause(handle, false);
+```
+
+- Frames are at the engine's output rate (`SoLoud.instance.sampleRate`), and frame 0 is the first one the voice produces. A pause holds the count, and a scheduled start begins it at the first frame.
+- Set it before the voice starts. On a playing voice it takes effect at once, with no smoothing, and the frames still count from the start of the voice.
+- `seek` and looping do not move it. After a seek set a new envelope, or start a new voice there.
+- It belongs to one handle, not to the source, and voice groups are refused: set it on each member.
+- After the fade out the voice is silent but still plays: stop it yourself.
 
 ### Looping
 

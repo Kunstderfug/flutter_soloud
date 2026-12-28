@@ -30,6 +30,7 @@ freely, subject to the following restrictions:
 #include "soloud.h"
 #include "soloud_fader.h"
 #include "soloud_filter.h"
+#include "soloud_fork_voice_envelope.h" // fork: voice envelope
 
 namespace SoLoud
 {
@@ -303,6 +304,13 @@ namespace SoLoud
 		// seconds its gain then takes to go back to 1.
 		static constexpr double DECLICK_HOLD_TIME = 1.0;
 		static constexpr double DECLICK_RELEASE_TIME = 0.02;
+		// fork: gain and fades of the voice, used while mHasEnvelope is true, and
+		// the output samples it has produced since it started: the envelope's
+		// clock, which counts with and without one. Not while the voice is
+		// paused, waits for its start or is inaudible without ticking.
+		VoiceEnvelope mEnvelope;
+		bool mHasEnvelope;
+		int64_t mEnvelopeSample;
 		// The gain now. 1 does nothing.
 		float mDeclickGain;
 		// Where the ramp ends.

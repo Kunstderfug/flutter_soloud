@@ -125,6 +125,9 @@ namespace SoLoud
 		mStopEngineTime = -1;
 		// ###### flutter_soloud local patch (stop fade) ######
 		mStopFadeSamples = 0;
+		// fork: voice envelope
+		mHasEnvelope = false;
+		mEnvelopeSample = 0;
 		// ###### flutter_soloud local patch (declick) ######
 		mDeclickGain = 1.0f;
 		mDeclickTarget = 1.0f;

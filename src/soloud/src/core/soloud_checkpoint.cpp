@@ -572,6 +572,7 @@ namespace SoLoud
 		cv.mSilentFrames = v->mSilentFrames;
 		cv.mDelaySamples = v->mDelaySamples;
 		cv.mStopSamplesLeft = v->mStopSamplesLeft;
+		cv.mEnvelopeSample = v->mEnvelopeSample; // fork: voice envelope
 		// ###### flutter_soloud local patch (declick) ######
 		cv.mDeclickGain = v->mDeclickGain;
 		cv.mDeclickTarget = v->mDeclickTarget;
@@ -756,6 +757,7 @@ namespace SoLoud
 		v->mDelaySamples = cv.mDelaySamples;
 		if (cv.mStopSamplesLeft >= 0 || v->mStopSamplesLeft < 0)
 			v->mStopSamplesLeft = cv.mStopSamplesLeft;
+		v->mEnvelopeSample = cv.mEnvelopeSample; // fork: voice envelope
 		// ###### flutter_soloud local patch (declick) ######
 		v->mDeclickGain = cv.mDeclickGain;
 		v->mDeclickTarget = cv.mDeclickTarget;

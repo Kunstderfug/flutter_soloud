@@ -681,6 +681,25 @@ external int wasmHandoffVoiceGroups(
   double fadeSeconds,
 );
 
+// fork: voice envelope. The frames are 64-bit, so they cross as `BigInt`s.
+@JS('Module_soloud._setVoiceEnvelope')
+external int wasmSetVoiceEnvelope(
+  int handle,
+  double clipGain,
+  JSAny fadeInStart,
+  JSAny fadeInLength,
+  int fadeInCurve,
+  JSAny fadeOutStart,
+  JSAny fadeOutLength,
+  int fadeOutCurve,
+  JSAny boundaryInLength,
+  JSAny boundaryOutStart,
+  JSAny boundaryOutLength,
+);
+
+@JS('Module_soloud._clearVoiceEnvelope')
+external int wasmClearVoiceEnvelope(int handle);
+
 // fork: loaded-source loudness.
 @JS('Module_soloud._getLoadedSourcePcmInfo')
 external int wasmGetLoadedSourcePcmInfo(

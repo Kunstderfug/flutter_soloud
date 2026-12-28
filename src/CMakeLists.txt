@@ -57,6 +57,7 @@ list(APPEND PLUGIN_SOURCES
   "${SRC_DIR}/fork/fork_bindings.cpp"
   "${SRC_DIR}/fork/player_voice_group.cpp"
   "${SRC_DIR}/fork/player_playback_anchor.cpp"
+  "${SRC_DIR}/fork/player_voice_envelope.cpp"
   "${SRC_DIR}/fork/loaded_source_loudness.cpp"
   "${SRC_DIR}/fork/peak_job.cpp"
   "${SRC_DIR}/fork/peak_reducer.cpp"

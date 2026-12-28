@@ -3278,6 +3278,14 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 					voice->mSrcOffset += writesamples * step_fixed;
 				}
 				
+				// fork: The voice envelope, over the samples just resampled.
+				if (outofs > startOfs)
+				{
+					if (voice->mHasEnvelope)
+						voice->mEnvelope.apply(aScratch + startOfs, voice->mChannels, aBufferSize, outofs - startOfs, voice->mEnvelopeSample);
+					voice->mEnvelopeSample += outofs - startOfs;
+				}
+
 				// If the resampler loop exited early (e.g. no resample buffer),
 				// zero the unwritten region of aScratch so panAndExpand never
 				// mixes stale scratch memory.
@@ -3389,6 +3397,7 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 					voice->mStopSamplesLeft -= aSamplesToRead;
 				}
 
+				const unsigned int envelopeOfs = outofs; // fork: voice envelope
 				while (step_fixed != 0 && outofs < aSamplesToRead)
 				{
 					if (voice->mLeftoverSamples == 0)
@@ -3485,6 +3494,7 @@ static_assert(FIXPOINT_FRAC_MUL == SoLoud::fork_playback::FRAC_MUL, "fork: playb
 					voice->mSrcOffset += writesamples * step_fixed;
 				}
 
+				voice->mEnvelopeSample += outofs - envelopeOfs; // fork: the envelope keeps time unheard
 				// fork: A muted group peer consumes the same ramp as its audible
 				// member, without processing samples that will never be heard.
 				if (voice->mDeclickAction == AudioSourceInstance::DECLICK_GROUP_PAUSE)

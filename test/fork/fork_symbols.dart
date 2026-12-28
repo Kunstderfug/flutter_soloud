@@ -79,6 +79,9 @@ const forkFfiSymbols = {
   // Playback anchors.
   'getPlaybackAnchors',
   'seekPrecise',
+  // Voice envelope (bound on the web).
+  'setVoiceEnvelope',
+  'clearVoiceEnvelope',
   // Loaded-source loudness (bound on the web).
   'getLoadedSourcePcmInfo',
   'measureLoadedSourceLoudness',

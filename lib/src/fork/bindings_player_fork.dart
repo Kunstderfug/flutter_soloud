@@ -51,6 +51,17 @@ mixin _FlutterSoLoudForkApi {
   @mustBeOverridden
   PlayerErrors seekPrecise(SoundHandle handle, double seconds);
 
+  /// Gives the voice [handle] an envelope, or replaces the one it has.
+  /// [PlayerErrors.invalidParameter] for values out of range and for a voice
+  /// group, [PlayerErrors.soundHandleNotFound] for a handle that plays
+  /// nothing.
+  @mustBeOverridden
+  PlayerErrors setVoiceEnvelope(SoundHandle handle, VoiceEnvelope envelope);
+
+  /// Takes the envelope of the voice [handle] away.
+  @mustBeOverridden
+  PlayerErrors clearVoiceEnvelope(SoundHandle handle);
+
   /// Silence between the loop end and the loop start of [handle], a voice or
   /// a voice group, clamped to 0..5 s. The web does nothing.
   @mustBeOverridden

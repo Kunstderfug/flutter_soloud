@@ -486,6 +486,53 @@ mixin _SoLoudForkApi {
     }
   }
 
+  void _forkSetVoiceEnvelope(SoundHandle handle, VoiceEnvelope envelope) {
+    if (!_soloud.isInitialized) {
+      throw const SoLoudNotInitializedException();
+    }
+    final gain = envelope.clipGain;
+    if (!gain.isFinite || gain < 0) {
+      throw ArgumentError.value(
+        gain,
+        'envelope.clipGain',
+        'Must be finite and not negative',
+      );
+    }
+    for (final (length, name) in [
+      (envelope.fadeInLengthFrames, 'fadeInLengthFrames'),
+      (envelope.fadeOutLengthFrames, 'fadeOutLengthFrames'),
+      (envelope.boundaryInLengthFrames, 'boundaryInLengthFrames'),
+      (envelope.boundaryOutLengthFrames, 'boundaryOutLengthFrames'),
+    ]) {
+      if (length < 0) {
+        throw ArgumentError.value(
+          length,
+          'envelope.$name',
+          'Must not be negative',
+        );
+      }
+    }
+    final error = _soloud._controller.soLoudFFI.setVoiceEnvelope(
+      handle,
+      envelope,
+    );
+    _soloud._logPlayerError(error, from: 'setVoiceEnvelope() result');
+    if (error != PlayerErrors.noError) {
+      throw SoLoudCppException.fromPlayerError(error);
+    }
+  }
+
+  void _forkClearVoiceEnvelope(SoundHandle handle) {
+    if (!_soloud.isInitialized) {
+      throw const SoLoudNotInitializedException();
+    }
+    final error = _soloud._controller.soLoudFFI.clearVoiceEnvelope(handle);
+    _soloud._logPlayerError(error, from: 'clearVoiceEnvelope() result');
+    if (error != PlayerErrors.noError) {
+      throw SoLoudCppException.fromPlayerError(error);
+    }
+  }
+
   void _forkSetLoopGap(SoundHandle handle, Duration gap) {
     if (!_soloud.isInitialized) {
       throw const SoLoudNotInitializedException();

@@ -353,6 +353,16 @@ external void clearDartCallbackRegistrations();
 @ffi.Native<ffi.Bool Function(ffi.Int64)>()
 external bool clearDartCallbackRegistrationsForEngine(int engine_id);
 
+/// Takes the envelope of one voice away. noError when it has none.
+@ffi.Native<ffi.UnsignedInt Function(ffi.UnsignedInt)>(
+  symbol: 'clearVoiceEnvelope',
+)
+external int _clearVoiceEnvelope(int handle);
+
+PlayerErrors clearVoiceEnvelope(int handle) {
+  return PlayerErrors.fromValue(_clearVoiceEnvelope(handle));
+}
+
 /// Returns the number of concurrent sounds that are playing a specific audio
 /// source.
 @ffi.Native<ffi.Int Function(ffi.UnsignedInt)>()
@@ -958,9 +968,10 @@ PlayerErrors getCaptureLevelSnapshot(
 /// output stream and the analyzers never contain it.
 ///
 /// The route generation starts at 1 and grows each time monitoring is
-/// revoked: by revokeCaptureMonitor(), when the take ends, and when the
-/// output device is opened, replaced, rerouted, interrupted, stopped or
-/// closed. Works without an engine. nullPointer for a null argument.
+/// revoked: by revokeCaptureMonitor(), when the take is paused or ends, and
+/// when the output device is opened, replaced, rerouted, interrupted, stopped
+/// or closed. It grows again when a pause, an interruption or a change of
+/// output is over, so a generation read during one is of no use after it. Works without an engine. nullPointer for a null argument.
 @ffi.Native<
   ffi.UnsignedInt Function(
     ffi.Pointer<ffi.Uint64>,
@@ -3989,9 +4000,13 @@ PlayerErrors setBufferStream(
 /// still the route generation. Read the generation first, then check that
 /// the output is safe to monitor on, then call this: an output that changed
 /// in between is refused. invalidParameter, with monitoring as it was, for
-/// another generation, while the output is being replaced, when no take is
-/// running, and for a volume that is not finite or not in 0 to 2;
-/// backendNotInited without an engine. It does not start the output device.
+/// another generation, while the output is being replaced or is interrupted,
+/// when no take is running or it is paused, and for a volume that is not
+/// finite or not in 0 to 2. notImplemented where nothing tells that the output
+/// moved to other hardware (OpenSL ES, PulseAudio, ALSA).
+/// audioFormatNotSupported for devices whose sample rates and periods need
+/// more buffer than there is. backendNotInited without an engine. It does not
+/// start the output device.
 ///
 /// [enabled] 0 always turns monitoring off and makes the buffered input
 /// unplayable, whatever the generation and with or without an engine. The
@@ -4584,6 +4599,73 @@ PlayerErrors setVisualizationEnabled(
 ) {
   return PlayerErrors.fromValue(
     _setVisualizationEnabled(enabled, windowSize, kind, channel),
+  );
+}
+
+/// Gives one voice an envelope, or replaces the one it has. All frames are at
+/// the engine's output rate; frame 0 is the first one the voice produced
+/// after its start. A curve is 0 (no fade), 1 (linear) or 2 (equal power); a
+/// length of 0 turns that part off, and so does a negative boundaryOutStart.
+/// The formulas are in soloud_fork_voice_envelope.h. A clip gain that is
+/// negative or not finite, a negative length, an unknown curve or a voice
+/// group handle is invalidParameter; a handle that plays nothing is
+/// soundHandleNotFound. Nothing changes on an error.
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.UnsignedInt,
+    ffi.Float,
+    ffi.Int64,
+    ffi.Int64,
+    ffi.Int32,
+    ffi.Int64,
+    ffi.Int64,
+    ffi.Int32,
+    ffi.Int64,
+    ffi.Int64,
+    ffi.Int64,
+  )
+>(symbol: 'setVoiceEnvelope')
+external int _setVoiceEnvelope(
+  int handle,
+  double clipGain,
+  int fadeInStart,
+  int fadeInLength,
+  int fadeInCurve,
+  int fadeOutStart,
+  int fadeOutLength,
+  int fadeOutCurve,
+  int boundaryInLength,
+  int boundaryOutStart,
+  int boundaryOutLength,
+);
+
+PlayerErrors setVoiceEnvelope(
+  int handle,
+  double clipGain,
+  int fadeInStart,
+  int fadeInLength,
+  int fadeInCurve,
+  int fadeOutStart,
+  int fadeOutLength,
+  int fadeOutCurve,
+  int boundaryInLength,
+  int boundaryOutStart,
+  int boundaryOutLength,
+) {
+  return PlayerErrors.fromValue(
+    _setVoiceEnvelope(
+      handle,
+      clipGain,
+      fadeInStart,
+      fadeInLength,
+      fadeInCurve,
+      fadeOutStart,
+      fadeOutLength,
+      fadeOutCurve,
+      boundaryInLength,
+      boundaryOutStart,
+      boundaryOutLength,
+    ),
   );
 }
 

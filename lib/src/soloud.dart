@@ -7580,6 +7580,43 @@ interface class SoLoud with _SoLoudForkApi {
   void seekPrecise(SoundHandle handle, double seconds) =>
       _forkSeekPrecise(handle, seconds);
 
+  /// Gives the voice [handle] a clip gain, fades and loop-edge ramps that are
+  /// exact to the sample, or replaces the ones it has. The formulas are in
+  /// [VoiceEnvelope].
+  ///
+  /// Set it on a paused voice, before it starts. It is applied before the
+  /// volume and pan of the voice, which work as usual on top of it. It moves on
+  /// only with the audio the voice produces: a pause holds it, and a scheduled
+  /// start begins it at the first frame that is heard. It belongs to this one
+  /// playback, so the next [play] starts without it.
+  ///
+  /// On a playing voice a new envelope takes effect at once, without
+  /// smoothing, and its frames still count from the start of the voice.
+  /// [seek], [seekPrecise] and the voice's own looping do not move it: to jump
+  /// or loop with fades, set the envelope for the new place, or start a new
+  /// voice there.
+  ///
+  /// The mixer's interpolation delays a sound a little: source frame `f` of a
+  /// sound at the output rate comes out as output frame `f + 1` with linear
+  /// interpolation, the default, and `f + 2` with Catmull-Rom. Add this
+  /// ([PlaybackAnchor.lagFrames]) where a fade must fall on exact source
+  /// frames.
+  ///
+  /// Throws [ArgumentError] if the gain is negative or not finite, or a length
+  /// is negative, [SoLoudNotInitializedException] if the engine is not
+  /// initialized, [SoLoudSoundHandleNotFoundCppException] if [handle] plays
+  /// nothing, and [SoLoudInvalidParameterException] for a voice group: set the
+  /// envelope on each voice instead.
+  void setVoiceEnvelope(SoundHandle handle, VoiceEnvelope envelope) =>
+      _forkSetVoiceEnvelope(handle, envelope);
+
+  /// Takes away what [setVoiceEnvelope] gave the voice [handle]. It then
+  /// plays at full gain at once. Does nothing if the voice has no envelope.
+  ///
+  /// Throws the same exceptions as [setVoiceEnvelope] for [handle].
+  void clearVoiceEnvelope(SoundHandle handle) =>
+      _forkClearVoiceEnvelope(handle);
+
   /// Sets the silence that [handle], a voice or a voice group, plays between
   /// the end of its loop and its return to the loop start.
   ///

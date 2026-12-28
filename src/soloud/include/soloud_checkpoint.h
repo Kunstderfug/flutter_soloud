@@ -188,6 +188,7 @@ namespace SoLoud
 		unsigned int mSilentFrames;
 		unsigned int mDelaySamples;
 		long long mStopSamplesLeft;
+		int64_t mEnvelopeSample; // fork: voice envelope
 		// ###### flutter_soloud local patch (declick) ######
 		float mDeclickGain;
 		float mDeclickTarget;

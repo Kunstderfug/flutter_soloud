@@ -1,7 +1,8 @@
 // fork: the web side of GPhil's additions to the bindings. Capture, the
 // domain idle stop and playback anchors are not available on the web; atomic
-// voice-group start and handoff and the loaded-source loudness measurement
-// call the WASM exports, seekPrecise calls seek, and setLoopGap does nothing.
+// voice-group start and handoff, the voice envelope and the loaded-source
+// loudness measurement call the WASM exports, seekPrecise calls seek, and
+// setLoopGap does nothing.
 // See FORK_MAINTENANCE.md.
 part of '../bindings/bindings_player_web.dart';
 
@@ -88,6 +89,29 @@ mixin _FlutterSoLoudWebFork on FlutterSoLoud {
     final clamped = seconds.clamp(0.0, _largestFloat);
     return PlayerErrors.values[wasmSeek(handle.id, clamped)];
   }
+
+  @override
+  PlayerErrors setVoiceEnvelope(SoundHandle handle, VoiceEnvelope envelope) {
+    JSAny frames(int value) => wasmBigInt(value.toString());
+    final error = wasmSetVoiceEnvelope(
+      handle.id,
+      envelope.clipGain,
+      frames(envelope.fadeInStartFrame),
+      frames(envelope.fadeInLengthFrames),
+      envelope.fadeInCurve.value,
+      frames(envelope.fadeOutStartFrame),
+      frames(envelope.fadeOutLengthFrames),
+      envelope.fadeOutCurve.value,
+      frames(envelope.boundaryInLengthFrames),
+      frames(envelope.boundaryOutStartFrame),
+      frames(envelope.boundaryOutLengthFrames),
+    );
+    return PlayerErrors.values[error];
+  }
+
+  @override
+  PlayerErrors clearVoiceEnvelope(SoundHandle handle) =>
+      PlayerErrors.values[wasmClearVoiceEnvelope(handle.id)];
 
   @override
   PlayerErrors setLoopGap(SoundHandle handle, Duration gap) =>

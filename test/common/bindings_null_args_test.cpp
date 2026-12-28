@@ -888,6 +888,37 @@ CASE("setVisualizationEnabled") {
 CASE("getLength") {
   FOR_HASHES { CALL(getLength(s)); }
 }
+CASE("voiceEnvelope") {
+  constexpr int64_t kMin = std::numeric_limits<int64_t>::min();
+  constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
+  FOR_HANDLES {
+    ERR(setVoiceEnvelope(h, 1.0f, 0, 0, 0, 0, 0, 0, 0, -1, 0));
+    ERR(clearVoiceEnvelope(h));
+  }
+  const unsigned int v = validHandle();
+  if (v != 0) {
+    ctx("valid handle");
+    for (float gain : {kNaN, kInf, -kInf, -1.0f}) {
+      ERR(setVoiceEnvelope(v, gain, 0, 0, 0, 0, 0, 0, 0, -1, 0));
+    }
+    for (int64_t length : {(int64_t)-1, kMin}) {
+      ERR(setVoiceEnvelope(v, 1.0f, 0, length, 1, 0, 0, 0, 0, -1, 0));
+      ERR(setVoiceEnvelope(v, 1.0f, 0, 0, 0, 0, length, 1, 0, -1, 0));
+      ERR(setVoiceEnvelope(v, 1.0f, 0, 0, 0, 0, 0, 0, length, -1, 0));
+      ERR(setVoiceEnvelope(v, 1.0f, 0, 0, 0, 0, 0, 0, 0, 0, length));
+    }
+    for (int32_t curve : {-1, 3, INT32_MAX}) {
+      ERR(setVoiceEnvelope(v, 1.0f, 0, 10, curve, 0, 0, 0, 0, -1, 0));
+      ERR(setVoiceEnvelope(v, 1.0f, 0, 0, 0, 0, 10, curve, 0, -1, 0));
+    }
+    // Frames at the ends of the range must not overflow in the mixer.
+    for (int64_t start : {kMin, (int64_t)0, kMax}) {
+      CALL(setVoiceEnvelope(v, 4.0f, start, kMax, 2, start, kMax, 2, kMax,
+                            start, kMax));
+    }
+    CALL(clearVoiceEnvelope(v));
+  }
+}
 CASE("seekAndPosition") {
   FOR_HANDLES {
     ERR(seek(h, 1.0f));

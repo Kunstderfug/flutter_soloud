@@ -824,6 +824,43 @@ extern "C"
     }
   }
 
+  /////////////////////////////////////////
+  /// Voice envelope
+  /////////////////////////////////////////
+
+  FFI_PLUGIN_EXPORT enum PlayerErrors setVoiceEnvelope(
+      unsigned int handle, float clipGain, int64_t fadeInStart,
+      int64_t fadeInLength, int32_t fadeInCurve, int64_t fadeOutStart,
+      int64_t fadeOutLength, int32_t fadeOutCurve, int64_t boundaryInLength,
+      int64_t boundaryOutStart, int64_t boundaryOutLength)
+  {
+    SoLoud::VoiceEnvelope envelope;
+    envelope.mClipGain = clipGain;
+    envelope.mFadeInStart = fadeInStart;
+    envelope.mFadeInLength = fadeInLength;
+    envelope.mFadeInCurve = fadeInCurve;
+    envelope.mFadeOutStart = fadeOutStart;
+    envelope.mFadeOutLength = fadeOutLength;
+    envelope.mFadeOutCurve = fadeOutCurve;
+    envelope.mBoundaryInLength = boundaryInLength;
+    envelope.mBoundaryOutStart = boundaryOutStart;
+    envelope.mBoundaryOutLength = boundaryOutLength;
+    auto install = [&](Player &pinned)
+    { return pinned.setVoiceEnvelope(handle, envelope); };
+    return soloud_fork::withPlayerOperation(
+        [](Player &pinned, void *context)
+        { return (*static_cast<decltype(install) *>(context))(pinned); },
+        &install);
+  }
+
+  FFI_PLUGIN_EXPORT enum PlayerErrors clearVoiceEnvelope(unsigned int handle)
+  {
+    return soloud_fork::withPlayerOperation(
+        [](Player &pinned, void *context)
+        { return pinned.clearVoiceEnvelope(*static_cast<unsigned int *>(context)); },
+        &handle);
+  }
+
 #ifndef __EMSCRIPTEN__
   FFI_PLUGIN_EXPORT enum PlayerErrors setLoopGap(unsigned int handle,
                                                  double seconds)

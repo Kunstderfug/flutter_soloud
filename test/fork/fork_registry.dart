@@ -26,6 +26,9 @@ forkBeforeInitCalls = {
   // Playback anchors.
   'getPlaybackAnchors': (s, _, h) => s.getPlaybackAnchors([h]),
   'seekPrecise': (s, _, h) => s.seekPrecise(h, 1),
+  // Voice envelope.
+  'setVoiceEnvelope': (s, _, h) => s.setVoiceEnvelope(h, const VoiceEnvelope()),
+  'clearVoiceEnvelope': (s, _, h) => s.clearVoiceEnvelope(h),
   // Loop gap.
   'setLoopGap': (s, _, h) => s.setLoopGap(h, const Duration(seconds: 1)),
 };

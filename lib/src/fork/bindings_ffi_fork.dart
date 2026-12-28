@@ -882,6 +882,30 @@ mixin _FlutterSoLoudFfiFork on FlutterSoLoud {
   }
 
   @override
+  PlayerErrors setVoiceEnvelope(SoundHandle handle, VoiceEnvelope envelope) {
+    final error = native.setVoiceEnvelope(
+      handle.id,
+      envelope.clipGain,
+      envelope.fadeInStartFrame,
+      envelope.fadeInLengthFrames,
+      envelope.fadeInCurve.value,
+      envelope.fadeOutStartFrame,
+      envelope.fadeOutLengthFrames,
+      envelope.fadeOutCurve.value,
+      envelope.boundaryInLengthFrames,
+      envelope.boundaryOutStartFrame,
+      envelope.boundaryOutLengthFrames,
+    );
+    return PlayerErrors.values[error.value];
+  }
+
+  @override
+  PlayerErrors clearVoiceEnvelope(SoundHandle handle) {
+    final error = native.clearVoiceEnvelope(handle.id);
+    return PlayerErrors.values[error.value];
+  }
+
+  @override
   PlayerErrors setLoopGap(SoundHandle handle, Duration gap) {
     final error = native.setLoopGap(handle.id, gap.inMicroseconds / 1e6);
     return PlayerErrors.values[error.value];

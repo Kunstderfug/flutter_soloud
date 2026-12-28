@@ -64,6 +64,7 @@
 #include "../support/temp_dir.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -914,6 +915,130 @@ void testFailedSeeks() {
         SoLoud::gWavStreamReadAheadTestFailSeeks.store(0);
     }
     waitForReaders("failed seeks");
+}
+
+void put32(std::vector<unsigned char> &out, uint32_t v);
+
+// dr_wav takes the whole frames of a short read and forgets the rest of its
+// bytes. A WAV voice whose file fails with part of a frame read must give it
+// again: every sample it gives is the file's next one, before, while and after
+// the file fails.
+void testFailedSeekKeepsFrames() {
+    std::printf("a WAV voice keeps to its frames when a seek in the file fails inside one\n");
+    constexpr unsigned int kFrames = 512;
+    const unsigned int rate = 48000;
+    for (const unsigned int channels : {2u, 8u}) {
+        const std::string path = gDir + "/frames_" + std::to_string(channels) + ".wav";
+        const unsigned int align = channels * 3;
+        const unsigned int total = rate * (channels == 2 ? 8 : 4);
+        const std::vector<unsigned char> audio = randomBytes((size_t)total * align, 900 + channels);
+        std::vector<unsigned char> bytes;
+        const auto tag = [&](const char *name) { bytes.insert(bytes.end(), name, name + 4); };
+        tag("RIFF");
+        put32(bytes, (unsigned int)audio.size() + 36);
+        tag("WAVE");
+        tag("fmt ");
+        put32(bytes, 16);
+        put32(bytes, 1u | (channels << 16)); // PCM
+        put32(bytes, rate);
+        put32(bytes, rate * align);
+        put32(bytes, align | (24u << 16));
+        tag("data");
+        put32(bytes, (unsigned int)audio.size());
+        bytes.insert(bytes.end(), audio.begin(), audio.end());
+        writeFile(path, bytes);
+        const auto sample = [&](unsigned int frame, unsigned int c) {
+            const unsigned char *at = audio.data() + (size_t)frame * align + c * 3;
+            const int value = (int)((unsigned int)at[0] << 8 | (unsigned int)at[1] << 16 | (unsigned int)at[2] << 24) >> 8;
+            return (float)(value / 8388608.0);
+        };
+
+        SoLoud::WavStream source;
+        CHECK(source.load(path.c_str()) == SoLoud::SO_NO_ERROR, "frames: load %s", path.c_str());
+        CHECK(source.mSampleCount == total && source.mChannels == channels, "frames: %llu frames of %u channels",
+              (unsigned long long)source.mSampleCount, source.mChannels);
+        std::vector<float> block(kFrames * MAX_CHANNELS);
+        unsigned int at = 0;
+        bool right = true;
+        // One mix's worth: how many frames came, all of them checked.
+        const auto next = [&](SoLoud::AudioSourceInstance &voice) {
+            const unsigned int n = voice.getAudio(block.data(), kFrames, kFrames);
+            for (unsigned int i = 0; i < n && right; ++i)
+                for (unsigned int c = 0; c < channels; ++c)
+                    right = right && at + i < total && std::fabs(block[c * kFrames + i] - sample(at + i, c)) < 1e-6f;
+            at += n;
+            return n;
+        };
+        const auto toTheEnd = [&](SoLoud::AudioSourceInstance &voice, const char *what) {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+            while (right && !voice.hasEnded() && at < total && std::chrono::steady_clock::now() < deadline) {
+                if (next(voice) == 0)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            CHECK(right && at == total, "frames (%u channels), %s: %s at frame %u of %u", channels, what,
+                  right ? "ended" : "wrong samples", at, total);
+        };
+
+        // Nothing past the head can be read. With 2 channels its 512 KiB of
+        // audio end 2 bytes into a frame.
+        SoLoud::gWavStreamReadAheadTestFailSeeks.store(3);
+        {
+            std::unique_ptr<SoLoud::AudioSourceInstance> voice(source.createInstance());
+            voice->init(source, 0);
+            while (right && next(*voice) == kFrames) {
+            }
+            const unsigned int stopped = at;
+            CHECK(right && stopped > 0 && stopped < total, "frames (%u channels): %s, stopped at %u", channels,
+                  right ? "right" : "wrong samples", stopped);
+            if (channels == 2) {
+                CHECK(512 * 1024 % align == 2, "frames: the head ends between frames");
+                CHECK(stopped <= 512 * 1024 / align && stopped + kFrames * 4 > 512 * 1024 / align,
+                      "frames: stopped at %u, the head ends in frame %u", stopped, 512 * 1024 / align);
+            }
+            for (int i = 0; i < 20; ++i) {
+                CHECK(next(*voice) == 0 && !voice->hasEnded(), "frames (%u channels): %u frames without a file, ended %d",
+                      channels, at - stopped, voice->hasEnded());
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            SoLoud::gWavStreamReadAheadTestFailSeeks.store(0);
+            toTheEnd(*voice, "after the head");
+        }
+
+        // Only the voice's own seeks fail: it stops wherever the ring ends,
+        // over and over, with a reader about as slow as it is.
+        at = 0;
+        SoLoud::gWavStreamReadAheadTestDelayUs.store(2000);
+        SoLoud::gWavStreamReadAheadTestFailSeeks.store(2);
+        {
+            std::unique_ptr<SoLoud::AudioSourceInstance> voice(source.createInstance());
+            voice->init(source, 0);
+            toTheEnd(*voice, "at the ring's end");
+        }
+
+        // They fail and work again at any moment, inside a read too.
+        for (const unsigned int who : {2u, 3u}) {
+            at = 0;
+            std::atomic<bool> stop(false);
+            std::thread flips([&] {
+                while (!stop.load()) {
+                    SoLoud::gWavStreamReadAheadTestFailSeeks.store(who);
+                    std::this_thread::sleep_for(std::chrono::microseconds(300));
+                    SoLoud::gWavStreamReadAheadTestFailSeeks.store(0);
+                    std::this_thread::sleep_for(std::chrono::microseconds(100));
+                }
+            });
+            {
+                std::unique_ptr<SoLoud::AudioSourceInstance> voice(source.createInstance());
+                voice->init(source, 0);
+                toTheEnd(*voice, who == 2 ? "the voice's seeks on and off" : "all seeks on and off");
+            }
+            stop.store(true);
+            flips.join();
+        }
+        SoLoud::gWavStreamReadAheadTestFailSeeks.store(0);
+        SoLoud::gWavStreamReadAheadTestDelayUs.store(0);
+        waitForReaders("failed seeks inside a frame");
+    }
 }
 
 // ---- Steady state: nothing is read on the reading thread --------------------
@@ -1956,6 +2081,7 @@ int main(int argc, char **argv) {
     testFileGoneUnderHead();
     testReopen();
     testFailedSeeks();
+    testFailedSeekKeepsFrames();
     testSteadyState();
     testSeekWakesReader();
     testDecoderBursts();

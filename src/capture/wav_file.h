@@ -38,10 +38,12 @@ bool finalizeCaptureWav(FILE *file, uint64_t dataSizeBytes,
 // sizes in the header are still the ones written at the start, and one cut
 // short while finalizeCaptureWav() was filling them in or turning it into an
 // RF64, even partway through a size or a tag: its audio runs to the end of the
-// file. Only the exact 80-byte header above is read that way; any other file
-// with half a tag, or an RF64 without its ds64 chunk, is damaged. The audio of
-// an older take of 4 GiB or more, whose RIFF header could not hold its size,
-// also runs to the end of the file.
+// file. Only the exact 80-byte header above is read that way, with a format
+// writeCaptureWavHeader() writes and sizes those writes can leave; any other
+// one with its sizes from the start, any other file with half a tag, and an
+// RF64 without its ds64 chunk are damaged. The audio of an older take of 4 GiB
+// or more, whose RIFF header could not hold its size, also runs to the end of
+// the file.
 class CaptureWavReader
 {
 public:

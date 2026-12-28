@@ -85,10 +85,21 @@ namespace SoLoud
 		return fp->read((unsigned char*)pBufferOut, (unsigned int)bytesToRead);
 	}
 
+	// ###### flutter_soloud local patch (64-bit files) ######
+	// dr_wav drops the part of a frame at the end of a short read, but not
+	// its bytes: the next read, in the same call even, would start inside that
+	// frame, and every sample after it would be wrong. A read ends short in
+	// the middle of the file when the file fails there (a seek or a read), at
+	// the end of what the head or the ring holds. Then it gives nothing and
+	// goes back to where it began, for the next read to try again. At the end
+	// of the file there is no next read, and the bytes stay.
 	size_t drwav_read_func(void* pUserData, void* pBufferOut, size_t bytesToRead)
 	{
 		File *fp = (File*)pUserData;
-		return fp->read((unsigned char*)pBufferOut, (unsigned int)bytesToRead);
+		const unsigned int got = fp->read((unsigned char*)pBufferOut, (unsigned int)bytesToRead);
+		if (got > 0 && got < bytesToRead && !fp->eof() && fp->seek64((int64_t)(fp->pos64() - got)))
+			return 0;
+		return got;
 	}
 
 	// ###### flutter_soloud local patch (wavstream read-ahead) ######

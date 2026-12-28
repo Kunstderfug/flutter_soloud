@@ -94,8 +94,38 @@ namespace
                       static_cast<size_t>(4 - replaced)) == 0;
     }
 
-    // Whether the header is one writeCaptureWavHeader() wrote, whatever
-    // finalizeCaptureWav() has changed in it so far.
+    // Whether the first [size] bytes at [bytes] are [from] with none, some or
+    // all of them already replaced by those of [to], from the first one on.
+    bool isHalfWritten(const uint8_t *bytes, const uint8_t *from,
+                       const uint8_t *to, size_t size)
+    {
+        size_t replaced = 0;
+        while (replaced < size && bytes[replaced] == to[replaced])
+            ++replaced;
+        return memcmp(bytes + replaced, from + replaced, size - replaced) == 0;
+    }
+
+    // What finalizeCaptureWav() writes over the JUNK chunk's 28 bytes.
+    void putDs64(uint8_t *sizes, uint64_t dataSizeBytes, uint64_t sampleCount)
+    {
+        putU64le(sizes, captureRiffSize(dataSizeBytes));
+        putU64le(sizes + 8, dataSizeBytes);
+        putU64le(sizes + 16, sampleCount);
+        putU32le(sizes + 24, 0);
+    }
+
+    // Whether these 28 bytes are the ones putDs64() writes for some take.
+    bool isWholeDs64(const uint8_t *sizes, uint64_t blockAlign)
+    {
+        const uint64_t dataBytes = readU64le(sizes + 8);
+        uint8_t expected[ds64Bytes];
+        putDs64(expected, dataBytes, dataBytes / blockAlign);
+        return dataBytes != 0 && dataBytes % blockAlign == 0 &&
+               memcmp(sizes, expected, sizeof(expected)) == 0;
+    }
+
+    // Whether the tags and chunk sizes are where writeCaptureWavHeader() puts
+    // them, whatever finalizeCaptureWav() has changed in them so far.
     bool isCaptureLayout(const uint8_t *header)
     {
         return isTagChange(header, "RIFF", "RF64") &&
@@ -107,25 +137,68 @@ namespace
                memcmp(header + 72, "data", 4) == 0;
     }
 
+    // Whether the format is one writeCaptureWavHeader() writes.
+    bool isCaptureFormat(const uint8_t *header)
+    {
+        const uint32_t tag = readU16le(header + 56);
+        const uint32_t channels = readU16le(header + 58);
+        const uint32_t sampleRate = readU32le(header + 60);
+        const uint32_t blockAlign = readU16le(header + 68);
+        const uint32_t bits = readU16le(header + 70);
+        return ((tag == 1 && bits == 24) || (tag == 3 && bits == 32)) &&
+               channels != 0 && sampleRate != 0 &&
+               blockAlign == channels * (bits / 8) &&
+               readU32le(header + 64) == sampleRate * blockAlign;
+    }
+
     // Whether finalizeCaptureWav() did not get to the end of this header, so
     // that the sizes in it, and the two tags it changes, may be half written.
-    bool isCutShort(const uint8_t *header)
+    // Only what its writes can leave counts: each of them whole, not begun or
+    // cut at any byte, and, after a power cut, a later one without an earlier
+    // one. [available] is the number of bytes after the header.
+    bool isCutShort(const uint8_t *header, uint64_t available)
     {
-        if (!isCaptureLayout(header))
+        if (!isCaptureLayout(header) || !isCaptureFormat(header))
             return false;
-        // The RIFF size and tag come last: still the ones from the start.
-        if (memcmp(header, "RF64", 4) != 0)
-            return readU32le(header + riffSizeOffset) ==
-                   captureWavHeaderBytes - 8;
-        // With the RF64 tag in place, only a power cut that kept a later write
-        // and lost an earlier one leaves the others unfinished.
-        const uint32_t size = readU32le(header + dataSizeOffset);
-        const bool sizeHalfWritten =
-            size == 0xff || size == 0xffff || size == 0xffffff;
-        if (memcmp(header + junkChunkOffset, "ds64", 4) != 0)
-            return size == 0 || size == UINT32_MAX || sizeHalfWritten;
-        return sizeHalfWritten &&
-               readU64le(header + junkChunkOffset + 16) != size;
+        const uint64_t blockAlign = readU16le(header + 68);
+        const uint64_t dataBytes = available - available % blockAlign;
+        const uint8_t none[ds64Bytes] = {};
+        const uint8_t inDs64[4] = {0xff, 0xff, 0xff, 0xff};
+
+        // The tag and the RIFF size are one write: no size without the tag.
+        const bool rf64 = memcmp(header, "RF64", 4) == 0;
+        uint8_t startSize[4];
+        putU32le(startSize, captureWavHeaderBytes - 8);
+        if (rf64 ? !isHalfWritten(header + riffSizeOffset, startSize, inDs64, 4)
+                 : memcmp(header + riffSizeOffset, startSize, 4) != 0)
+            return false;
+
+        // So are the ds64 tag and its sizes.
+        const uint8_t *sizes = header + junkChunkOffset + 8;
+        const bool ds64 = memcmp(header + junkChunkOffset, "ds64", 4) == 0;
+        const bool wholeDs64 = ds64 && isWholeDs64(sizes, blockAlign);
+        uint8_t expected[ds64Bytes];
+        putDs64(expected, dataBytes, dataBytes / blockAlign);
+        if (!wholeDs64 &&
+            !isHalfWritten(sizes, none, ds64 ? expected : none, ds64Bytes))
+            return false;
+
+        const uint8_t *dataSize = header + dataSizeOffset;
+        const uint32_t size = readU32le(dataSize);
+        // An RF64 with whole sizes is finished, unless its data size is cut.
+        if (rf64 && wholeDs64 &&
+            (size == 0 || size == UINT32_MAX || readU64le(sizes + 8) == size))
+            return false;
+        if (isHalfWritten(dataSize, none, inDs64, 4))
+            return true;
+        // A take that stays a RIFF gets its data size there. A whole one may
+        // not match the file, whose last bytes a power cut can lose.
+        uint8_t ownSize[4];
+        putU32le(ownSize, static_cast<uint32_t>(dataBytes));
+        return memcmp(header, "RIFF", 4) == 0 &&
+               memcmp(header + junkChunkOffset, "JUNK", 4) == 0 &&
+               (isHalfWritten(dataSize, none, ownSize, 4) ||
+                size % blockAlign == 0);
     }
 
     // The data size of a header that isCutShort(): the one in its ds64 chunk if
@@ -135,10 +208,8 @@ namespace
     {
         const uint8_t *ds64 = header + junkChunkOffset;
         const uint64_t dataBytes = readU64le(ds64 + 16);
-        if (memcmp(ds64, "ds64", 4) == 0 && dataBytes != 0 &&
-            dataBytes <= available && dataBytes % blockAlign == 0 &&
-            readU64le(ds64 + 8) == captureRiffSize(dataBytes) &&
-            readU64le(ds64 + 24) == dataBytes / blockAlign)
+        if (memcmp(ds64, "ds64", 4) == 0 && dataBytes <= available &&
+            isWholeDs64(ds64 + 8, blockAlign))
             return dataBytes;
         return available - available % blockAlign;
     }
@@ -203,9 +274,7 @@ bool finalizeCaptureWav(FILE *file, uint64_t dataSizeBytes,
         // reads the file.
         uint8_t ds64[8 + ds64Bytes] = {'d', 's', '6', '4'};
         putU32le(ds64 + 4, ds64Bytes);
-        putU64le(ds64 + 8, riffSize);
-        putU64le(ds64 + 16, dataSizeBytes);
-        putU64le(ds64 + 24, sampleCount);
+        putDs64(ds64 + 8, dataSizeBytes, sampleCount);
         const uint8_t inDs64[4] = {0xff, 0xff, 0xff, 0xff};
         const uint8_t rf64[8] = {'R', 'F', '6', '4', 0xff, 0xff, 0xff, 0xff};
         succeeded = writeAt(file, junkChunkOffset, ds64, sizeof(ds64)) &&
@@ -248,13 +317,21 @@ StudioCodecResult CaptureWavReader::open(const std::string &path)
 
     uint8_t header[captureWavHeaderBytes] = {};
     bool cutShort = false;
+    // Its sizes are still the ones from the start, but the rest of it is not
+    // what a recording leaves: they don't say how much audio there is.
+    bool damagedStart = false;
     StudioCodecResult result = studioCodecOk;
     if (fileSize >= static_cast<int64_t>(sizeof(header)))
     {
         result = readExact(header, sizeof(header));
         if (result != studioCodecOk)
             return result;
-        cutShort = isCutShort(header);
+        cutShort = isCutShort(
+            header, static_cast<uint64_t>(fileSize) - sizeof(header));
+        damagedStart = !cutShort && isCaptureLayout(header) &&
+                       memcmp(header, "RIFF", 4) == 0 &&
+                       readU32le(header + riffSizeOffset) ==
+                           captureWavHeaderBytes - 8;
         if (!seekStudioFile(mFile, 0, SEEK_SET))
             return studioFileErrorFromErrno(errno);
     }
@@ -299,7 +376,7 @@ StudioCodecResult CaptureWavReader::open(const std::string &path)
 
         if (memcmp(chunk, "data", 4) == 0)
         {
-            if (!formatSeen)
+            if (!formatSeen || damagedStart)
                 return studioCodecDamagedAudio;
             const auto available = static_cast<uint64_t>(fileSize - position);
             const uint64_t blockAlign =
@@ -310,6 +387,10 @@ StudioCodecResult CaptureWavReader::open(const std::string &path)
             const bool unfinished =
                 size == 0 && !rf64 &&
                 riffSize == legacyCaptureWavHeaderBytes - 8;
+            // No size anywhere in an RF64, and not one of our own cut short.
+            if (rf64 && !cutShort && sizeUnset && rf64DataBytes == 0 &&
+                available > 0)
+                return studioCodecDamagedAudio;
             uint64_t dataBytes = size;
             if (cutShort)
                 dataBytes = cutShortDataBytes(header, available, blockAlign);

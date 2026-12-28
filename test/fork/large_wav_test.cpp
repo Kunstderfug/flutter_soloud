@@ -699,6 +699,94 @@ namespace
         bytes = room;
         put(bytes, 76, 300, 4);
         CHECK(openResult(wav.name, bytes) == studioCodecDamagedAudio);
+        // A change cut inside its last write, with or without the data size.
+        for (const uint32_t riffSize : {0x48u, 0xFFu, 0xFFFFu, 0xFFFFFFu})
+        {
+            bytes = room;
+            put(bytes, 4, riffSize, 4);
+            for (const uint32_t size : {0u, 0xFFFFu, UINT32_MAX})
+            {
+                put(bytes, 76, size, 4);
+                writeBytes(wav.name, bytes);
+                checkReader(wav, true);
+            }
+        }
+        // The same with only a part of the ds64 sizes, cut at every byte.
+        for (size_t count = 0; count <= 28; ++count)
+        {
+            bytes = room;
+            memcpy(&bytes[12], "ds64", 4);
+            std::copy_n(&rf64[20], count, &bytes[20]);
+            put(bytes, 76, UINT32_MAX, 4);
+            writeBytes(wav.name, bytes);
+            checkReader(wav, true);
+        }
+        // A whole data size that is not the file's: its end was lost.
+        bytes = unfinished;
+        put(bytes, 76, wav.dataBytes() + 3000, 4);
+        writeBytes(wav.name, bytes);
+        checkReader(wav, true);
+
+        // One field that neither the start nor the change writes, in the
+        // header as it starts, with only the RF64 tag, and with a ds64 begun.
+        struct Field
+        {
+            size_t at;
+            uint64_t value;
+            size_t size;
+        };
+        const Field fields[] = {
+            {4, 123, 4},             // RIFF size
+            {4, 0, 4},
+            {4, 0xFF00, 4},
+            {4, 0xFFFFFFFE, 4},
+            {16, 0, 4},              // size of the room
+            {20, 1, 8},              // the room: where the sizes go
+            {28, 3, 8},
+            {36, 1, 8},
+            {44, 1, 4},              // table length
+            {44, 0x01000000, 4},
+            {58, 0, 2},              // channels
+            {58, 2, 2},
+            {60, 0, 4},              // sample rate
+            {60, kRate + 1, 4},
+            {64, 0, 4},              // bytes a second
+            {64, kRate * 3 + 1, 4},
+            {68, 0, 2},              // bytes a frame
+            {68, 4, 2},
+            {76, 0xFF00, 4},         // data size
+            {76, 0xFEFFFFFF, 4},
+        };
+        std::vector<uint8_t> begun = room;
+        memcpy(&begun[12], "ds64", 4);
+        for (const std::vector<uint8_t> &header : {unfinished, room, begun})
+        {
+            writeBytes(wav.name, header);
+            checkReader(wav, true);
+            for (const Field &field : fields)
+            {
+                // With another RIFF size it is a finished RIFF, whose size of
+                // the audio counts.
+                if (field.at == 4 && isTag(header, 0, "RIFF"))
+                    continue;
+                // With a data size in its ds64 it is a finished RF64.
+                if (field.at == 28 && isTag(header, 12, "ds64"))
+                    continue;
+                // Any whole number of frames may be a take's data size.
+                if (field.at == 76 && isTag(header, 0, "RIFF") &&
+                    field.value % 3 == 0)
+                    continue;
+                bytes = header;
+                put(bytes, field.at, field.value, field.size);
+                const StudioCodecResult result = openResult(wav.name, bytes);
+                if (result != studioCodecDamagedAudio)
+                    std::cerr << "field at " << field.at << " = " << field.value
+                              << ", tags " << std::string(&header[0], &header[4])
+                              << " " << std::string(&header[12], &header[16])
+                              << ": " << result << std::endl;
+                CHECK(result == studioCodecDamagedAudio);
+            }
+        }
         // Half a tag: elsewhere, or not one this change goes through.
         for (const char *tag : {"RFFF", "RF6F"})
         {

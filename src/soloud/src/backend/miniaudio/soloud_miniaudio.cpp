@@ -93,6 +93,7 @@ namespace SoLoud
 #include <thread>
 #include <condition_variable>
 #include <memory>
+#include <new>
 #include <mutex>
 #include <atomic>
 #include <vector>
@@ -561,9 +562,22 @@ namespace SoLoud
         }
         else if (full)
         {
-            gOutputRerouteRetry = new OutputRerouteRetry;
-            gOutputRerouteRetry->thread =
-                std::thread(retryOutputRerouteDone, gOutputRerouteRetry);
+            OutputRerouteRetry *retry =
+                new (std::nothrow) OutputRerouteRetry;
+            if (retry != nullptr)
+            {
+                try
+                {
+                    retry->thread =
+                        std::thread(retryOutputRerouteDone, retry);
+                    gOutputRerouteRetry = retry;
+                }
+                catch (...)
+                {
+                    delete retry;
+                    // Keep monitoring closed when the retry worker cannot start.
+                }
+            }
         }
     }
 
@@ -597,7 +611,8 @@ namespace SoLoud
             retry->ended = true;
             retry->wake.notify_one();
         }
-        retry->thread.join();
+        if (retry->thread.joinable())
+            retry->thread.join();
         delete retry;
     }
     // ###### end local patch ######
@@ -1899,6 +1914,11 @@ namespace SoLoud
 #if defined(MA_APPLE_MOBILE)
         unregisterIosLifecycleObservers();
 #endif
+        // ###### flutter_soloud local patch (live monitoring) ######
+#if defined(MA_HAS_COREAUDIO) && !defined(MA_APPLE_MOBILE)
+        watchMonitorOutputSource(0);
+#endif
+        // ###### end local patch ######
         closeOrphanedDeviceStreams();
 #if defined(MA_HAS_AAUDIO)
         endOutputRerouteRetry(); // ###### flutter_soloud local patch (live monitoring) ######

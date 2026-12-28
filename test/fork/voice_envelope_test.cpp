@@ -14,11 +14,15 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <limits>
 #include <memory>
+#include <string>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 extern "C" std::unique_ptr<Player> &player;
@@ -260,8 +264,18 @@ void sharedFile() {
   put(24, 48000, 4); put(28, 96000, 4); put(32, 2, 2); put(34, 16, 2);
   memcpy(&file[36], "data", 4); put(40, 16000, 4);
   for (unsigned i = 0; i < 8000; ++i) put(44 + i * 2, 6000 + i % 500, 2);
+  const char *tmp = getenv("TMPDIR");
+  const std::string path =
+      std::string(tmp && tmp[0] ? tmp : "/tmp") +
+      "/soloud_voice_envelope_shared_" + std::to_string(getpid()) + ".wav";
+  FILE *f = fopen(path.c_str(), "wb");
+  CHECK(f != nullptr, "create disk wav");
+  CHECK(fwrite(file.data(), 1, file.size(), f) == file.size(), "write disk wav");
+  CHECK(fclose(f) == 0, "close disk wav");
+
   SoLoud::WavStream stream;
-  CHECK(stream.loadMem(file.data(), file.size(), true, false) == 0, "open the file");
+  const SoLoud::result loaded = stream.load(path.c_str());
+  CHECK(loaded == 0, "open the file from disk");
   const Env in = fadeIn(200, 960, kPower), out = fadeOut(200, 960, kPower);
   Scene one, both;
   one.s.setPause(one.prepare(stream), false);
@@ -269,9 +283,11 @@ void sharedFile() {
   const Handle a = both.prepare(stream), b = both.prepare(stream);
   both.set(a, in); both.set(b, out);
   both.s.setPause(a, false); both.s.setPause(b, false);
-  compare("shared file", both.mix(3000), plain, [&](int64_t n) {
+  compare("shared file on disk", both.mix(3000), plain, [&](int64_t n) {
     return expectedGain(in, n) + expectedGain(out, n);
   });
+  stream.stop();
+  remove(path.c_str());
 }
 
 void pauseAndStart() {

@@ -92,7 +92,7 @@ mixin _FlutterSoLoudWebFork on FlutterSoLoud {
 
   @override
   PlayerErrors setVoiceEnvelope(SoundHandle handle, VoiceEnvelope envelope) {
-    JSAny frames(int value) => wasmBigInt(value.toString());
+    JSAny frames(int value) => wasmBigInt(BigInt.from(value).toString());
     final error = wasmSetVoiceEnvelope(
       handle.id,
       envelope.clipGain,

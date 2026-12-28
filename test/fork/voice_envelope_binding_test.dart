@@ -43,6 +43,43 @@ void main() {
     ''');
   });
 
+  test('web binding handles runtime-negated zero and INT64_MIN', () {
+    jsEval('''
+      const module = globalThis.Module_soloud = globalThis.Module_soloud || {};
+      module._setVoiceEnvelope = (...args) => {
+        globalThis.envelope = args;
+        return 0;
+      };
+    ''');
+
+    final skipped = int.parse('0');
+    final negZero = -skipped;
+    // Exact -2^63 in IEEE-754 double (Dart2JS int) and 64-bit native int.
+    const int64Min = -2147483648 * 4294967296;
+    expect(
+      FlutterSoLoudWeb().setVoiceEnvelope(
+        const SoundHandle(19),
+        VoiceEnvelope(
+          fadeInStartFrame: negZero,
+          fadeInLengthFrames: 100,
+          fadeOutStartFrame: int64Min,
+          fadeOutLengthFrames: 200,
+          boundaryOutStartFrame: -5000000000,
+        ),
+      ),
+      PlayerErrors.noError,
+    );
+    jsEval('''
+      const want = [
+        19, 1, 0n, 100n, 1, -9223372036854775808n, 200n, 1, 0n, -5000000000n, 0n,
+      ];
+      const got = globalThis.envelope;
+      if (got.length !== want.length || want.some((v, i) => v !== got[i])) {
+        throw new Error('unexpected arguments: ' + got.join());
+      }
+    ''');
+  });
+
   test('web binding returns the errors of the engine', () {
     jsEval('''
       const module = globalThis.Module_soloud = globalThis.Module_soloud || {};

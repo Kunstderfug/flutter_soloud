@@ -7591,10 +7591,11 @@ interface class SoLoud with _SoLoudForkApi {
   /// playback, so the next [play] starts without it.
   ///
   /// On a playing voice a new envelope takes effect at once, without
-  /// smoothing, and its frames still count from the start of the voice.
-  /// [seek], [seekPrecise] and the voice's own looping do not move it: to jump
-  /// or loop with fades, set the envelope for the new place, or start a new
-  /// voice there.
+  /// smoothing, and its frames still count from the start of the voice. Audio
+  /// already rendered ahead in the output ring keeps its previous envelope
+  /// until consumed or remixed. [seek], [seekPrecise] and the voice's own
+  /// looping do not move it: to jump or loop with fades, set the envelope for
+  /// the new place, or start a new voice there.
   ///
   /// The mixer's interpolation delays a sound a little: source frame `f` of a
   /// sound at the output rate comes out as output frame `f + 1` with linear

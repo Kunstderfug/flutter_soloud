@@ -265,8 +265,10 @@ extern "C"
   /// silent frames written in their place, and 0 or 1 for: a write to the WAV
   /// file failed, the mirror file is being written, the mirror could not be
   /// started or a write to it failed. The failures stay set. Never waits for
-  /// the disk. Any thread may call it, but not while another one starts or
-  /// stops the take. invalidParameter when nothing is recording.
+  /// the disk. Any thread may call it at any time, also while another one
+  /// starts, stops or cancels a take or disposes the engine. All values are of
+  /// one take. invalidParameter when nothing is recording or the take is
+  /// ending, backendNotInited without an engine; then nothing is written.
   FFI_PLUGIN_EXPORT enum PlayerErrors
   getCaptureHealth(uint64_t *writtenFrames, uint64_t *overflowFrames,
                    uint64_t *silenceFrames, unsigned int *writerFailed,

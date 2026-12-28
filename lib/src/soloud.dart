@@ -7340,7 +7340,7 @@ interface class SoLoud with _SoLoudForkApi {
   /// Reading it never waits for the disk, so it can be polled while recording
   /// or paused. A failure shows here when it happens, not only in the result
   /// of [stopCapture]. Throws like [captureLevelSnapshot] when no capture
-  /// session is running, and on the web.
+  /// session is running or it is just ending, and on the web.
   SoLoudCaptureHealth captureHealth() => _forkCaptureHealth();
 
   /// The active capture session's input latency: how long sound at the

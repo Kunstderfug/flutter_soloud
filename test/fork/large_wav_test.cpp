@@ -401,6 +401,98 @@ namespace
     }
 #endif
 
+    // Where the change to RF64 may be cut short inside one of its writes.
+    struct HalfWrite
+    {
+        const char *name;
+        int stage; // Whole writes before it.
+        size_t at;
+        size_t size;
+    };
+
+    // Cuts each write of the change to RF64 short after every byte, on a take
+    // past 4 GiB. Every state has to read back in full.
+    void testHalfWrites()
+    {
+        const std::string name = path("half.wav");
+        for (const uint64_t odd : {0, 1})
+        {
+            const uint64_t frames = ((4 * kGiB / 3 + 100000) & ~uint64_t(1)) | odd;
+            const Wav wav{name, frames, 1, 24};
+            const uint64_t padded = 80 + wav.dataBytes() + (wav.dataBytes() & 1);
+            fclose(recordSparse(wav));
+            CHECK(truncate(name.c_str(), static_cast<off_t>(padded)) == 0);
+            const std::vector<uint8_t> start = readHeader(name);
+            writeTake(wav);
+            const std::vector<uint8_t> done = readHeader(name);
+            const int descriptor = ::open(name.c_str(), O_WRONLY);
+            CHECK(descriptor >= 0);
+            const HalfWrite writes[] = {{"ds64", 0, 12, 36},
+                                        {"sentinel", 1, 76, 4},
+                                        {"RF64", 2, 0, 8}};
+            std::vector<uint8_t> header = start;
+            for (const HalfWrite &write : writes)
+            {
+                for (size_t count = 1; count <= write.size; ++count)
+                {
+                    std::copy_n(&done[write.at], count, &header[write.at]);
+                    CHECK(pwrite(descriptor, header.data(), 80, 0) == 80);
+                    if (write.at == 76 && count < 4)
+                        CHECK(number(&header[76], 4) ==
+                              (uint64_t(1) << (8 * count)) - 1);
+                    checkReader(wav, false);
+                }
+            }
+            CHECK(header == done);
+
+            // A power cut that kept a later write and lost all or part of the
+            // ones before it.
+            for (size_t tag = 0; tag <= 4; ++tag)
+            {
+                for (size_t size = 0; size <= 4; ++size)
+                {
+                    header = start;
+                    std::copy_n(&done[0], 8, &header[0]);
+                    std::copy_n(&done[12], tag, &header[12]);
+                    if (tag == 4)
+                        header = done;
+                    std::copy_n(&start[76], 4, &header[76]);
+                    std::copy_n(&done[76], size, &header[76]);
+                    CHECK(pwrite(descriptor, header.data(), 80, 0) == 80);
+                    checkReader(wav, false);
+                }
+            }
+            CHECK(::close(descriptor) == 0);
+        }
+
+        // The sizes of an ordinary take, cut short the same way. 85 frames are
+        // 0xFF bytes: a finished size that looks like half of 0xFFFFFFFF.
+        for (const uint64_t frames : {85, 21845, 30001})
+        {
+            const Wav wav{name, frames, 1, 24};
+            fclose(recordSparse(wav));
+            const std::vector<uint8_t> start = readHeader(name);
+            writeTake(wav);
+            const std::vector<uint8_t> done = readHeader(name);
+            const int descriptor = ::open(name.c_str(), O_WRONLY);
+            CHECK(descriptor >= 0);
+            std::vector<uint8_t> header = start;
+            for (const size_t at : {76, 77, 78, 79, 4, 5, 6, 7})
+            {
+                header[at] = done[at];
+                CHECK(pwrite(descriptor, header.data(), 80, 0) == 80);
+                checkReader(wav, true);
+            }
+            CHECK(header == done);
+            // Finished sizes hold even with something after the audio.
+            CHECK(pwrite(descriptor, "LIST\2\0\0\0ab", 10,
+                         static_cast<off_t>(fileSize(name))) == 10);
+            checkReader(wav, true);
+            CHECK(::close(descriptor) == 0);
+        }
+        remove(name.c_str());
+    }
+
     // Cuts the change to RF64 short after each of its writes. Every state has
     // to read back in full.
     void testInterruptedPromotion()
@@ -584,6 +676,55 @@ namespace
         bytes = unfinished;
         bytes.resize(79);
         CHECK(openResult(wav.name, bytes) == studioCodecDamagedAudio);
+
+        // Half a change to RF64 only counts in the header a take starts with.
+        // RF64 with room for a ds64, but another chunk before the format, a
+        // longer format, or other room.
+        std::vector<uint8_t> room = unfinished;
+        put(room, 0, 0x34364652, 4);
+        put(room, 4, UINT32_MAX, 4);
+        const std::vector<uint8_t> list = {'L', 'I', 'S', 'T', 0, 0, 0, 0};
+        bytes = room;
+        bytes.insert(bytes.begin() + 48, list.begin(), list.end());
+        CHECK(openResult(wav.name, bytes) == studioCodecDamagedAudio);
+        bytes = room;
+        put(bytes, 52, 18, 4);
+        bytes.insert(bytes.begin() + 72, 2, 0);
+        CHECK(openResult(wav.name, bytes) == studioCodecDamagedAudio);
+        bytes = room;
+        put(bytes, 16, 30, 4);
+        bytes.insert(bytes.begin() + 48, 2, 0);
+        CHECK(openResult(wav.name, bytes) == studioCodecDamagedAudio);
+        // A data size that neither the start nor the change writes.
+        bytes = room;
+        put(bytes, 76, 300, 4);
+        CHECK(openResult(wav.name, bytes) == studioCodecDamagedAudio);
+        // Half a tag: elsewhere, or not one this change goes through.
+        for (const char *tag : {"RFFF", "RF6F"})
+        {
+            bytes = unfinished;
+            memcpy(&bytes[0], tag, 4);
+            writeBytes(wav.name, bytes);
+            checkReader(wav, true);
+            bytes.insert(bytes.begin() + 48, list.begin(), list.end());
+            CHECK(openResult(wav.name, bytes) == studioCodecDamagedAudio);
+            bytes = unfinished;
+            memcpy(&bytes[0], tag, 4);
+            put(bytes, 4, 100, 4);
+            CHECK(openResult(wav.name, bytes) == studioCodecDamagedAudio);
+        }
+        for (const char *tag : {"RI64", "RIF4", "RFF4", "FFIR"})
+        {
+            bytes = unfinished;
+            memcpy(&bytes[0], tag, 4);
+            CHECK(openResult(wav.name, bytes) == studioCodecDamagedAudio);
+        }
+        for (const char *tag : {"JU64", "dU64", "LIST"})
+        {
+            bytes = room;
+            memcpy(&bytes[12], tag, 4);
+            CHECK(openResult(wav.name, bytes) == studioCodecDamagedAudio);
+        }
         remove(wav.name.c_str());
     }
 
@@ -782,6 +923,7 @@ int main(int argc, char **argv)
     run("RIFF or RF64", testThreshold);
     run("headers and pad bytes", testHeaders);
     run("interrupted change to RF64", testInterruptedPromotion);
+    run("change to RF64 cut inside a write", testHalfWrites);
     run("older 44-byte headers", testLegacyHeaders);
     run("RF64 variants", testRf64Variants);
     if (SANITIZED)

@@ -45,8 +45,10 @@ public:
     PlayerErrors clockSnapshot(CaptureClockInfo *info) const;
     PlayerErrors levelSnapshot(CaptureLevelInfo *info);
     // Reads only atomics that the writer thread publishes, so it never waits
-    // for the disk. Works while paused. Any thread may call it, but not while
-    // another one starts or stops the session.
+    // for the disk. Works while paused. Any thread may call it at any time,
+    // also while another one starts, stops or cancels a take: it then answers
+    // for one whole take, or invalidParameter when none is running or the take
+    // ended during the call. The session itself must outlive the call.
     PlayerErrors healthSnapshot(CaptureHealthInfo *info) const;
     double inputLatencySeconds() const;
     CaptureControlResult pause(CapturePauseInfo *info);
@@ -66,6 +68,8 @@ private:
                       float inputGainDb, int captureDeviceID,
                       const std::string &mirrorFilePath,
                       const CaptureFormat &format, CaptureStartInfo *info);
+    // From here on healthSnapshot() no longer answers for this take.
+    void withdrawHealth() noexcept;
     // Ends the capture at whatever point it reached: releases the device,
     // stops the writer, and closes and deletes the files it created.
     void abandon() noexcept;
@@ -75,6 +79,10 @@ private:
     ma_device mDevice{};
     bool mDeviceInitialized = false;
     bool mRecording = false;
+    // Odd while a take runs and healthSnapshot() may answer for it, even
+    // otherwise. Only grows, so no two takes share a number. Changed by the
+    // thread that starts and stops takes, read by any.
+    std::atomic<uint64_t> mHealthGeneration{0};
     FILE *mFile = nullptr;
     // Holds the take's file, to never delete another one in its place.
     StudioFilePin mWavPin;

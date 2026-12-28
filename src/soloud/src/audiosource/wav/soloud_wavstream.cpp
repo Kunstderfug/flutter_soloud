@@ -117,9 +117,8 @@ namespace SoLoud
 			return false;
 		if ((uint64_t)offset > aFile->length64() && (uint64_t)offset > aFile->currentLength64())
 			return false;
-		aFile->seek64(offset);
 		// Where the file could not go (past 2 GiB with a 32-bit off_t).
-		return aFile->pos64() == (uint64_t)offset;
+		return aFile->seek64(offset) && aFile->pos64() == (uint64_t)offset;
 	}
 
 	drflac_bool32 drflac_seek_func(void* pUserData, int offset, drflac_seek_origin origin)
@@ -171,6 +170,7 @@ namespace SoLoud
 	std::atomic<unsigned long long> gWavStreamReadAheadSizeQueries(0);
 	std::atomic<unsigned long long> gWavStreamReadAheadRingBytes(0);
 	std::atomic<unsigned long long> gWavStreamReadAheadDirectReads(0);
+	std::atomic<unsigned int> gWavStreamReadAheadTestFailSeeks(0);
 	std::atomic<void (*)(const char *)> gWavStreamReadAheadTestOpened(nullptr);
 #endif
 
@@ -496,6 +496,19 @@ namespace SoLoud
 #endif
 		}
 
+		// Moves aDisk to aOffset. When it can't, the disk is somewhere else
+		// and must not be read from: those bytes would be of another place.
+		// aWho: 1 the reader, 2 the voice (gWavStreamReadAheadTestFailSeeks).
+		bool seekDisk(DiskFile &aDisk, uint64_t aOffset, unsigned int aWho)
+		{
+#if defined(SOLOUD_LIFECYCLE_TEST_HOOKS)
+			if ((gWavStreamReadAheadTestFailSeeks.load(std::memory_order_acquire) & aWho) != 0)
+				return false;
+#endif
+			(void)aWho;
+			return aDisk.seek64((int64_t)aOffset);
+		}
+
 #if !defined(__EMSCRIPTEN__)
 		// How long the reader sleeps with nothing to do before it looks
 		// again. Its voice wakes it whenever it makes room, seeks or goes, so
@@ -561,14 +574,15 @@ namespace SoLoud
 					gWavStreamReadAheadTestDelaying.fetch_sub(1, std::memory_order_acq_rel);
 				}
 #endif
-				file->seek64((int64_t)end);
-				unsigned int got = file->read(s.ring.get() + slot, first);
+				unsigned int got = 0;
+				if (seekDisk(*file, end, 1))
+					got = file->read(s.ring.get() + slot, first);
 				if (got == first && step > first)
 					got += file->read(s.ring.get(), step - first);
 				if (got == 0)
 				{
-					// Gone shorter, or the read failed: the voice reads the
-					// file itself meanwhile.
+					// Gone shorter, or the seek or read failed: the voice
+					// reads the file itself meanwhile.
 					s.wake.wait(kReadAheadRetryWait);
 					continue;
 				}
@@ -877,12 +891,22 @@ namespace SoLoud
 	{
 		if (!mDiskAtPos)
 		{
-			mDisk.seek64((int64_t)mPos);
+			// As a read that failed: mPos stays, and the next read tries
+			// again.
+			if (!seekDisk(mDisk, mPos, 2))
+				return 0;
 			mDiskAtPos = true;
 		}
 		const unsigned int got = mDisk.read(aDst, aBytes);
 		mPos += got;
 		return got;
+	}
+
+	// Whether the read from the file just now ended at its end. After a seek
+	// that failed, the file's own eof() is still that of an earlier read.
+	bool ReadAheadFile::diskAtEof_internal()
+	{
+		return mDiskAtPos && mDisk.eof() != 0;
 	}
 
 	unsigned int ReadAheadFile::read(unsigned char *aDst, unsigned int aBytes)
@@ -926,7 +950,7 @@ namespace SoLoud
 				gWavStreamReadAheadMissBytes.fetch_add(got, std::memory_order_relaxed);
 				if (got < n)
 				{
-					diskEof = mDisk.eof() != 0;
+					diskEof = diskAtEof_internal();
 					break;
 				}
 				continue;
@@ -938,7 +962,7 @@ namespace SoLoud
 				done += got;
 				if (got < want)
 				{
-					diskEof = mDisk.eof() != 0;
+					diskEof = diskAtEof_internal();
 					break;
 				}
 				continue;
@@ -982,7 +1006,7 @@ namespace SoLoud
 			}
 			if (got < want)
 			{
-				diskEof = mDisk.eof() != 0;
+				diskEof = diskAtEof_internal();
 				break;
 			}
 		}
@@ -1005,7 +1029,7 @@ namespace SoLoud
 			// Where it ends, the read says.
 			atEnd = false;
 			if (got < want)
-				diskEof = mDisk.eof() != 0;
+				diskEof = diskAtEof_internal();
 		}
 		// As fread: short at the end of the file sets eof(), short from an
 		// error doesn't.
@@ -1019,28 +1043,25 @@ namespace SoLoud
 		seek64(aOffset);
 	}
 
-	void ReadAheadFile::seek64(int64_t aOffset)
+	bool ReadAheadFile::seek64(int64_t aOffset)
 	{
 		if (mDirect)
-		{
-			mDisk.seek64(aOffset);
-			return;
-		}
+			return mDisk.seek64(aOffset);
 		// As fseek: a negative offset changes nothing.
 		if (aOffset < 0)
-			return;
+			return false;
 		// As fseek, which clears the file's eof() too: the next read from
 		// it seeks first.
 		mEof = false;
 		mDiskAtPos = false;
 		mPos = (uint64_t)aOffset;
 		if (!mState)
-			return;
+			return true;
 		// What the ring must hold next: from here, or from the head's end if
 		// this is in the head or before it.
 		const uint64_t target = mPos < mHeadEnd ? mHeadEnd : mPos;
 		if (target >= mLength)
-			return;
+			return true;
 		const unsigned long long filled = mState->filled.load(std::memory_order_acquire);
 		if (generationOf(filled) == mGeneration)
 		{
@@ -1050,7 +1071,7 @@ namespace SoLoud
 			{
 				publishReadPos_internal(target);
 				kick_internal(end);
-				return;
+				return true;
 			}
 			// Back, to what is still in the ring, once the reader has read
 			// to the end of the file: it writes nothing more, so all of it
@@ -1059,15 +1080,16 @@ namespace SoLoud
 			if (target < mReadPos && end >= mLength && target >= mBase && target >= kept)
 			{
 				publishReadPos_internal(target);
-				return;
+				return true;
 			}
 		}
 		else if (target == mBase && mReadPos == mBase)
 		{
 			// The request the reader hasn't taken up yet asks for this.
-			return;
+			return true;
 		}
 		requestFrom_internal(target);
+		return true;
 	}
 
 	WavStreamInstance::WavStreamInstance(WavStream *aParent)
@@ -1669,8 +1691,7 @@ namespace SoLoud
 		{
 			return;
 		}
-		aFile.seek64((int64_t)head->start);
-		if (aFile.read(head->bytes.data(), bytes) != bytes)
+		if (!aFile.seek64((int64_t)head->start) || aFile.read(head->bytes.data(), bytes) != bytes)
 			return;
 		mHead = head;
 	}

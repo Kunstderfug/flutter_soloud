@@ -111,6 +111,7 @@ static void testDiskFile() {
     unsigned char buf[8] = {0};
     CHECK(f.read(buf, 8) == 0 && f.length() == 0 && f.pos() == 0 && f.eof(),
           "without an open file it should act as an empty file");
+    CHECK(!f.seek64(10), "seek64 without an open file says it failed");
     f.seek(10);
     CHECK(f.pos() == 0, "a seek without an open file should stay at 0");
     CHECK(f.open(nullptr) == SoLoud::INVALID_PARAMETER,
@@ -151,7 +152,20 @@ static void testDiskFile() {
           "read8/read16 read little-endian bytes");
     f.seek(99);
     CHECK(f.read32() == data[99], "read32 with one byte left gives that byte");
+    CHECK(f.seek64(30) && f.pos64() == 30, "seek64 says it moved");
+    CHECK(!f.seek64(-1) && f.pos64() == 30,
+          "a negative seek64 says it failed, and stays: %u", f.pos());
   }
+#if !defined(_WIN32)
+  {
+    // The system refuses the seek itself: a pipe has no positions.
+    int ends[2];
+    CHECK(pipe(ends) == 0, "pipe");
+    close(ends[1]);
+    DiskFile f(fdopen(ends[0], "rb"));
+    CHECK(!f.seek64(10), "a seek64 the system refuses says it failed");
+  }
+#endif
   {
     // Deleted while open: POSIX keeps the data readable; Windows refuses to
     // delete an open file. Either way nothing crashes.
@@ -259,6 +273,8 @@ static void testMemoryFile() {
     m.seek(-1000);
     CHECK(m.pos() == 0, "a negative seek past the start clamps to 0: %u",
           m.pos());
+    CHECK(!m.seek64(-10) && m.pos() == 0, "a negative seek64 stays: %u", m.pos());
+    CHECK(m.seek64(40) && m.pos() == 40, "seek64 says it moved: %u", m.pos());
     m.seek(99);
     CHECK(m.read32() == data[99], "read32 with one byte left gives that byte");
     CHECK(m.read16() == 0 && m.read8() == 0, "reads at the end give 0");

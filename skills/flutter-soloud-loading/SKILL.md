@@ -1,6 +1,6 @@
 ---
 name: flutter-soloud-loading
-version: 12
+version: 13
 description: Teaches how to load audio into flutter_soloud via loadAsset/loadMem/loadFile/loadUrl and joinTwoSources, choose between LoadMode.memory and LoadMode.disk, and manage the AudioSource lifecycle (disposeSource, autoDispose, allInstancesFinished). Use when a user asks to load or play an audio file, asset, URL, or byte buffer, to preload game sound effects (gunshots, footsteps, UI clicks) or background music, to fix load errors, "no sound" bugs or sounds that start late because they are loaded when played, to handle web platform constraints, to measure the loudness of a sound that is already loaded, or to clean up/dispose loaded sounds.
 ---
 
@@ -51,7 +51,7 @@ enum LoadMode {
 
 Use `memory` (the default) for sound effects and short sounds. Use `disk` for long tracks such as background music or the songs of a music player: seeking is quick in every format that `disk` streams, MP3 included.
 
-`disk` from a file on native platforms (`loadFile`, and `loadAsset`/`loadUrl` through their temporary file): each playing voice reads its file ahead on a thread of its own, so a slow read from storage, as on a phone while the app is in the background, does not stall the mix. Each playing voice holds about 8 s of its file (256 KB to 1 MB), and each source about 2 s of its start (64 to 512 KB), so a loop or a seek back to the start reads nothing from the file. WAV files may be larger than 4 GiB here, as RF64 too; RF64 files do not load with `memory`.
+`disk` from a file on native platforms (`loadFile`, and `loadAsset`/`loadUrl` through their temporary file): each playing voice reads its file ahead on a thread of its own, so a slow read from storage, as on a phone while the app is in the background, does not stall the mix as long as the part to play has been read already. A part that has not, as right after a jump far into the file or when storage is slower than playback, is read on the audio thread, and slow storage can then stall the mix. Each playing voice holds about 8 s of its file (256 KB to 1 MB), and each source about 2 s of its start (64 to 512 KB), so a loop or a seek back to the start reads nothing from the file. WAV files may be larger than 4 GiB here, as RF64 too; RF64 files do not load with `memory`. `seek` passes the time to the engine as a 32-bit float of seconds, so a jump is not exact to the frame far into a long file: it can be about 0.12 ms off one hour in, and 0.5 ms four hours in. `seekPrecise` keeps the exact frame.
 
 `disk` and the OS-decoded formats: M4A/MP4 files stream from disk on Android, iOS and macOS (sample-accurate seek, gapless loops). Raw AAC, AC-3 and E-AC-3 files, and M4A/MP4 on Windows and Linux, cannot be streamed from disk: they are fully decoded into memory when loaded, exactly like `memory`.
 

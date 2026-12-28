@@ -372,6 +372,8 @@ PlayerErrors CaptureSession::open(
     mRecording = true;
     if (ma_device_start(&mDevice) != MA_SUCCESS)
         return unknownError;
+    // Odd: the writer's and the mirror's counts are this take's.
+    mHealthGeneration.fetch_add(1);
 
     mStartHostTimeNanos = nowHostTimeNanos();
     info->sampleRate = mSampleRate;
@@ -451,6 +453,7 @@ PlayerErrors CaptureSession::stop(CaptureStopInfo *info)
     if (info == nullptr)
         return nullPointer;
 
+    withdrawHealth();
     const bool deviceStopFailed = ma_device_stop(&mDevice) != MA_SUCCESS;
     const uint64_t stopTime = nowHostTimeNanos();
     ma_device_uninit(&mDevice);
@@ -497,8 +500,15 @@ PlayerErrors CaptureSession::cancel()
     return noError;
 }
 
+void CaptureSession::withdrawHealth() noexcept
+{
+    if ((mHealthGeneration.load() & 1) != 0)
+        mHealthGeneration.fetch_add(1);
+}
+
 void CaptureSession::abandon() noexcept
 {
+    withdrawHealth();
     // The device first: from then on nothing calls back or enqueues. The files
     // are closed before they are deleted, which Windows needs.
     if (mDeviceInitialized)
@@ -565,10 +575,18 @@ PlayerErrors CaptureSession::levelSnapshot(CaptureLevelInfo *info)
 
 PlayerErrors CaptureSession::healthSnapshot(CaptureHealthInfo *info) const
 {
-    if (!mRecording || info == nullptr)
+    if (info == nullptr)
+        return invalidParameter;
+    // The next take clears the counts only after it changed the generation,
+    // and every load here acquires. So a count that is already the next
+    // take's comes with a changed generation, and nothing is mixed.
+    const uint64_t generation = mHealthGeneration.load();
+    if ((generation & 1) == 0)
         return invalidParameter;
     const CaptureWriterStats writer = mWriter.stats();
     const CaptureMirror::Health mirror = mMirror.health();
+    if (mHealthGeneration.load() != generation)
+        return invalidParameter;
     info->writtenFrames = writer.frameCount;
     info->overflowFrames = writer.overflowFrames;
     info->silenceFrames = writer.silenceFrames;
@@ -691,6 +709,7 @@ CaptureControlResult CaptureSession::resume(CaptureResumeInfo *info)
 
 void CaptureSession::reset()
 {
+    withdrawHealth();
     mWriter.stop();
     mDeviceInitialized = false;
     mRecording = false;

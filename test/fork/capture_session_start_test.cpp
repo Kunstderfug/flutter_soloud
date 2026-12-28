@@ -655,6 +655,169 @@ namespace
         removeTake();
     }
 
+    // Asks for the health all the time, through the export or, with [session],
+    // directly. Values of two takes must never be mixed: takes alternate
+    // between a healthy one and one whose mirror cannot be written, and only
+    // the thread that starts them knows which is running.
+    class HealthPoller
+    {
+    public:
+        explicit HealthPoller(const CaptureSession *session = nullptr)
+            : mThread([this, session] { poll(session); })
+        {
+        }
+        ~HealthPoller()
+        {
+            mDone = true;
+            mThread.join();
+        }
+        // Waits until it got this answer again.
+        void waitFor(PlayerErrors answer)
+        {
+            std::atomic<int> &seen = counter(answer);
+            const int before = seen;
+            for (int i = 0; i < 20000 && seen == before; ++i)
+                std::this_thread::sleep_for(std::chrono::microseconds(500));
+            CHECK(seen != before);
+        }
+        // Around a take: which one is running, 0 for none. It may be any while
+        // it changes, so [poll] only compares when it stayed the same.
+        std::atomic<uint64_t> take{0};
+        std::atomic<bool> mirrorBroken{false};
+
+    private:
+        std::atomic<int> &counter(PlayerErrors answer)
+        {
+            CHECK(answer == noError || answer == invalidParameter ||
+                  answer == backendNotInited);
+            return answer == noError            ? mAnswered
+                   : answer == invalidParameter ? mNoTake
+                                                : mNoEngine;
+        }
+
+        void poll(const CaptureSession *session)
+        {
+            uint64_t lastTake = 0, lastWritten = 0;
+            while (!mDone)
+            {
+                const uint64_t before = take;
+                const bool broken = mirrorBroken;
+                Health now;
+                PlayerErrors result;
+                if (session != nullptr)
+                {
+                    CaptureHealthInfo info;
+                    result = session->healthSnapshot(&info);
+                    if (result == noError)
+                        now = {info.writtenFrames,     info.overflowFrames,
+                               info.silenceFrames,     info.writerFailed,
+                               info.mirrorActive,      info.mirrorFailed};
+                }
+                else
+                {
+                    result = readHealth(&now);
+                }
+                std::atomic<int> &seen = counter(result);
+                if (result == noError)
+                {
+                    CHECK(now.writerFailed == 0);
+                    CHECK(now.mirrorActive + now.mirrorFailed == 1);
+                    if (before != 0 && before == take)
+                    {
+                        CHECK(broken || now.mirrorFailed == 0);
+                        CHECK(before != lastTake || now.written >= lastWritten);
+                        lastTake = before;
+                        lastWritten = now.written;
+                    }
+                }
+                else
+                {
+                    CHECK(now.writerFailed == 7);
+                }
+                ++seen;
+            }
+        }
+
+        std::atomic<bool> mDone{false};
+        std::atomic<int> mAnswered{0}, mNoTake{0}, mNoEngine{0};
+        std::thread mThread;
+    };
+
+    // Two takes in a row, one stopped and one cancelled, and a failed start,
+    // while [pollers] ask.
+    void takesWhilePolled(std::vector<HealthPoller *> pollers, uint64_t &take)
+    {
+        const auto each = [&](auto action) {
+            for (HealthPoller *poller : pollers)
+                action(*poller);
+        };
+        for (const bool broken : {true, false})
+        {
+            removeTake();
+            each([&](HealthPoller &poller) { poller.mirrorBroken = broken; });
+            gMirrorDiskFull = broken;
+            CHECK(startTake(Request{}) == noError);
+            ++take;
+            each([&](HealthPoller &poller) { poller.take = take; });
+            waitForInput();
+            each([](HealthPoller &poller) { poller.waitFor(noError); });
+            each([](HealthPoller &poller) { poller.take = 0; });
+            if (broken)
+                CHECK(cancelCapture() == noError);
+            else
+                stopTake(true);
+            each([](HealthPoller &poller) { poller.waitFor(invalidParameter); });
+        }
+        removeTake();
+        // Fails after the take was running: its voice does not exist.
+        Request failing;
+        failing.play = true;
+        const unsigned int sound = gSound;
+        gSound = 12345;
+        CHECK(startTake(failing) != noError);
+        gSound = sound;
+        CHECK(isCaptureRecording() == 0);
+        removeTake();
+    }
+
+    // Asking for the health while takes start, stop, are cancelled and fail to
+    // start, and while the engine goes away and comes back.
+    void testHealthWhileChanging()
+    {
+        studioFileFaultForTesting = mirrorDiskFull;
+        uint64_t take = 0;
+        {
+            HealthPoller exported, second;
+            HealthPoller direct(sessionOf(*gPlayer).get());
+            for (int i = 0; i < 8; ++i)
+                takesWhilePolled({&exported, &second, &direct}, take);
+        }
+        {
+            HealthPoller exported, second;
+            for (int i = 0; i < 4; ++i)
+            {
+                // Disposed while a take runs, or without one.
+                if ((i & 1) != 0)
+                {
+                    CHECK(startTake(Request{}) == noError);
+                    waitForInput();
+                    exported.waitFor(noError);
+                }
+                dispose();
+                exported.waitFor(backendNotInited);
+                second.waitFor(backendNotInited);
+                removeTake();
+                prepareEngineInit(1);
+                CHECK(initEngine(-1, 44100, 1024, 2, 0, 0, 0) == noError);
+                gSound = loadSound();
+                exported.waitFor(invalidParameter);
+                takesWhilePolled({&exported, &second}, take);
+            }
+        }
+        gMirrorDiskFull = false;
+        studioFileFaultForTesting = openFault;
+    }
+
     template <typename Test>
     void run(const char *name, Test test)
     {
@@ -685,6 +848,8 @@ int main(int argc, char **argv)
         request.play = true;
         testNoMemory(request);
     });
+    // Last: it replaces the engine the others work on.
+    run("health while takes and engine change", testHealthWhileChanging);
     studioFileFaultForTesting = nullptr;
     dispose();
     std::cout << "capture_session_start_test: PASS" << std::endl;

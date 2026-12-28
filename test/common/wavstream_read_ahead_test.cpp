@@ -830,6 +830,92 @@ void testReopen() {
     }
 }
 
+// Seeks in the file that fail, as on a disk that went away: the handle is
+// then somewhere else, and what it reads there is not what was asked for.
+// Neither the reader nor the voice may hand that on. The voice stays where
+// it is, short but not at the end of the file, and reads on from there once
+// the seeks work again.
+void testFailedSeeks() {
+    std::printf("a seek in the file that fails gives no bytes of another place\n");
+    const std::string path = gDir + "/failed_seeks.bin";
+    const unsigned int head = 64 * 1024;
+    const std::vector<unsigned char> bytes = randomBytes(1024 * 1024 + 5, 77);
+    writeFile(path, bytes);
+    std::vector<unsigned char> got(bytes.size());
+    const auto same = [&](unsigned int at, unsigned int n) {
+        return std::memcmp(got.data(), bytes.data() + at, n) == 0;
+    };
+    for (const unsigned int ring : {128u * 1024u, 0u}) {
+        waitForReaders("before failed seeks");
+        // Both fail, from the start: only the head can be read.
+        SoLoud::gWavStreamReadAheadTestFailSeeks.store(3);
+        SoLoud::ReadAheadFile file;
+        CHECK(file.open(path.c_str(), headOf(path, head), ring) == SoLoud::SO_NO_ERROR, "failed seeks: open");
+        CHECK(file.isReadingAhead() == (ring != 0), "failed seeks: reader %d, ring %u", file.isReadingAhead(), ring);
+        unsigned int n = file.read(got.data(), head + 5000);
+        CHECK(n == head && same(0, n), "failed seeks (ring %u): read %u bytes of a head of %u", ring, n, head);
+        CHECK(file.pos() == head && !file.eof(), "failed seeks (ring %u): pos %u, eof %d after the head", ring,
+              file.pos(), file.eof());
+        // Long enough for the reader to try, and try again.
+        for (int i = 0; i < 30; ++i) {
+            n = file.read(got.data(), 5000);
+            CHECK(n == 0 && file.pos() == head && !file.eof(), "failed seeks (ring %u): read %u, pos %u, eof %d", ring,
+                  n, file.pos(), file.eof());
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        // They work again: on from the same place, to the end.
+        SoLoud::gWavStreamReadAheadTestFailSeeks.store(0);
+        const unsigned int rest = (unsigned int)bytes.size() - head;
+        n = file.read(got.data(), rest + 1);
+        CHECK(n == rest && same(head, n) && file.eof(), "failed seeks (ring %u): then read %u of %u, eof %d", ring, n,
+              rest, file.eof());
+
+        // From the end back to the middle: the file's own eof() is still
+        // that of the read before.
+        SoLoud::gWavStreamReadAheadTestFailSeeks.store(3);
+        const unsigned int middle = 300 * 1024 + 1;
+        file.seek((int)middle);
+        n = file.read(got.data(), 4096);
+        // The end of the file may still be in the ring, so a reader that
+        // was there before may serve it; what it gives is right.
+        CHECK(same(middle, n) && file.pos() == middle + n && !file.eof(),
+              "failed seeks (ring %u): back in the middle, read %u, pos %u, eof %d", ring, n, file.pos(), file.eof());
+        CHECK(ring != 0 || n == 0, "failed seeks: read %u bytes without a seek", n);
+        SoLoud::gWavStreamReadAheadTestFailSeeks.store(0);
+        const unsigned int at = file.pos();
+        n = file.read(got.data(), 4096);
+        CHECK(n == 4096 && same(at, n), "failed seeks (ring %u): read %u from the middle", ring, n);
+    }
+
+    // One of the two fails, over jumps all over the file: every byte that
+    // comes is the right one, and all come in the end.
+    for (const unsigned int who : {1u, 2u}) {
+        SoLoud::ReadAheadFile file;
+        CHECK(file.open(path.c_str(), headOf(path, head), 128 * 1024) == SoLoud::SO_NO_ERROR, "failed seeks: open");
+        SoLoud::gWavStreamReadAheadTestFailSeeks.store(who);
+        Rng rng(500 + who);
+        for (int jump = 0; jump < 40; ++jump) {
+            const unsigned int from = rng.below((unsigned int)bytes.size() - 20000);
+            file.seek((int)from);
+            unsigned int done = 0;
+            bool right = true;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (done < 20000 && right && std::chrono::steady_clock::now() < deadline) {
+                const unsigned int n = file.read(got.data(), 20000 - done);
+                right = same(from + done, n) && !file.eof();
+                done += n;
+                right = right && file.pos() == from + done;
+                if (n == 0)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            CHECK(right && done == 20000, "failed seeks of %s: jump %d to %u, %u bytes, %s",
+                  who == 1 ? "the reader" : "the voice", jump, from, done, right ? "too few" : "wrong");
+        }
+        SoLoud::gWavStreamReadAheadTestFailSeeks.store(0);
+    }
+    waitForReaders("failed seeks");
+}
+
 // ---- Steady state: nothing is read on the reading thread --------------------
 
 // Reads the whole file in 4 KiB reads, one every paceUs (at 4 MB/s by
@@ -1869,6 +1955,7 @@ int main(int argc, char **argv) {
     testChangedWhileOpening();
     testFileGoneUnderHead();
     testReopen();
+    testFailedSeeks();
     testSteadyState();
     testSeekWakesReader();
     testDecoderBursts();

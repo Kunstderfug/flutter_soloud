@@ -61,15 +61,18 @@ namespace SoLoud
 		// meet a large file uses these. A subclass that has only the 32-bit
 		// calls gets these on top of them, and is then limited to what they
 		// can express. seek64() leaves the position where it is for an
-		// offset that is negative or that the file type cannot reach.
+		// offset that is negative or that the file type cannot reach, and
+		// returns whether it moved: after false, a read would give the bytes
+		// of another place. A MemoryFile stops at its end, as with seek().
 		virtual uint64_t length64() { return length(); }
 		virtual uint64_t currentLength64() { return currentLength(); }
 		virtual uint64_t pos64() { return pos(); }
-		virtual void seek64(int64_t aOffset)
+		virtual bool seek64(int64_t aOffset)
 		{
 			if (aOffset < 0 || aOffset > 0x7FFFFFFF)
-				return;
+				return false;
 			seek((int)aOffset);
+			return pos64() == (uint64_t)aOffset;
 		}
 	};
 
@@ -86,7 +89,7 @@ namespace SoLoud
 		virtual uint64_t length64();
 		virtual uint64_t currentLength64() { return length64(); }
 		virtual uint64_t pos64();
-		virtual void seek64(int64_t aOffset);
+		virtual bool seek64(int64_t aOffset);
 		virtual ~DiskFile();
 		DiskFile();
 		DiskFile(FILE *fp);
@@ -107,7 +110,7 @@ namespace SoLoud
 		virtual unsigned int length();
 		virtual void seek(int aOffset);
 		virtual unsigned int pos();
-		virtual void seek64(int64_t aOffset);
+		virtual bool seek64(int64_t aOffset);
 		virtual const unsigned char * getMemPtr();
 		virtual ~MemoryFile();
 		MemoryFile();

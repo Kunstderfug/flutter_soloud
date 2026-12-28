@@ -82,6 +82,66 @@ namespace
         return readU32le(bytes) |
                (static_cast<uint64_t>(readU32le(bytes + 4)) << 32);
     }
+
+    // Whether [tag] is [from] with none, some or all of its bytes already
+    // replaced by those of [to], from the first one on.
+    bool isTagChange(const uint8_t *tag, const char *from, const char *to)
+    {
+        int replaced = 0;
+        while (replaced < 4 && tag[replaced] == static_cast<uint8_t>(to[replaced]))
+            ++replaced;
+        return memcmp(tag + replaced, from + replaced,
+                      static_cast<size_t>(4 - replaced)) == 0;
+    }
+
+    // Whether the header is one writeCaptureWavHeader() wrote, whatever
+    // finalizeCaptureWav() has changed in it so far.
+    bool isCaptureLayout(const uint8_t *header)
+    {
+        return isTagChange(header, "RIFF", "RF64") &&
+               memcmp(header + 8, "WAVE", 4) == 0 &&
+               isTagChange(header + junkChunkOffset, "JUNK", "ds64") &&
+               readU32le(header + junkChunkOffset + 4) == ds64Bytes &&
+               memcmp(header + 48, "fmt ", 4) == 0 &&
+               readU32le(header + 52) == 16 &&
+               memcmp(header + 72, "data", 4) == 0;
+    }
+
+    // Whether finalizeCaptureWav() did not get to the end of this header, so
+    // that the sizes in it, and the two tags it changes, may be half written.
+    bool isCutShort(const uint8_t *header)
+    {
+        if (!isCaptureLayout(header))
+            return false;
+        // The RIFF size and tag come last: still the ones from the start.
+        if (memcmp(header, "RF64", 4) != 0)
+            return readU32le(header + riffSizeOffset) ==
+                   captureWavHeaderBytes - 8;
+        // With the RF64 tag in place, only a power cut that kept a later write
+        // and lost an earlier one leaves the others unfinished.
+        const uint32_t size = readU32le(header + dataSizeOffset);
+        const bool sizeHalfWritten =
+            size == 0xff || size == 0xffff || size == 0xffffff;
+        if (memcmp(header + junkChunkOffset, "ds64", 4) != 0)
+            return size == 0 || size == UINT32_MAX || sizeHalfWritten;
+        return sizeHalfWritten &&
+               readU64le(header + junkChunkOffset + 16) != size;
+    }
+
+    // The data size of a header that isCutShort(): the one in its ds64 chunk if
+    // that is whole and fits the file, otherwise all whole frames there are.
+    uint64_t cutShortDataBytes(const uint8_t *header, uint64_t available,
+                               uint64_t blockAlign)
+    {
+        const uint8_t *ds64 = header + junkChunkOffset;
+        const uint64_t dataBytes = readU64le(ds64 + 16);
+        if (memcmp(ds64, "ds64", 4) == 0 && dataBytes != 0 &&
+            dataBytes <= available && dataBytes % blockAlign == 0 &&
+            readU64le(ds64 + 8) == captureRiffSize(dataBytes) &&
+            readU64le(ds64 + 24) == dataBytes / blockAlign)
+            return dataBytes;
+        return available - available % blockAlign;
+    }
 }
 
 bool writeCaptureWavHeader(FILE *file, unsigned int sampleRate,
@@ -139,7 +199,8 @@ bool finalizeCaptureWav(FILE *file, uint64_t dataSizeBytes,
     {
         // The 64-bit sizes first, then the data size that points to them, and
         // the RF64 tag last. Each needs the one before it, so a write that
-        // fails ends the change there: CaptureWavReader still reads the file.
+        // fails, even partway, ends the change there: CaptureWavReader still
+        // reads the file.
         uint8_t ds64[8 + ds64Bytes] = {'d', 's', '6', '4'};
         putU32le(ds64 + 4, ds64Bytes);
         putU64le(ds64 + 8, riffSize);
@@ -185,13 +246,26 @@ StudioCodecResult CaptureWavReader::open(const std::string &path)
     if (fileSize < 0 || !seekStudioFile(mFile, 0, SEEK_SET))
         return studioFileErrorFromErrno(errno);
 
+    uint8_t header[captureWavHeaderBytes] = {};
+    bool cutShort = false;
+    StudioCodecResult result = studioCodecOk;
+    if (fileSize >= static_cast<int64_t>(sizeof(header)))
+    {
+        result = readExact(header, sizeof(header));
+        if (result != studioCodecOk)
+            return result;
+        cutShort = isCutShort(header);
+        if (!seekStudioFile(mFile, 0, SEEK_SET))
+            return studioFileErrorFromErrno(errno);
+    }
+
     uint8_t riff[12];
-    StudioCodecResult result = readExact(riff, sizeof(riff));
+    result = readExact(riff, sizeof(riff));
     if (result != studioCodecOk)
         return result;
     const bool rf64 = memcmp(riff, "RF64", 4) == 0;
-    if ((!rf64 && memcmp(riff, "RIFF", 4) != 0) ||
-        memcmp(riff + 8, "WAVE", 4) != 0)
+    if (!cutShort && ((!rf64 && memcmp(riff, "RIFF", 4) != 0) ||
+                      memcmp(riff + 8, "WAVE", 4) != 0))
         return studioCodecDamagedAudio;
     const uint32_t riffSize = readU32le(riff + 4);
 
@@ -199,7 +273,6 @@ StudioCodecResult CaptureWavReader::open(const std::string &path)
     bool firstChunk = true;
     // An RF64's data size, from its ds64 chunk.
     uint64_t rf64DataBytes = 0;
-    bool ds64Seen = false;
     int64_t position = sizeof(riff);
     while (true)
     {
@@ -210,28 +283,17 @@ StudioCodecResult CaptureWavReader::open(const std::string &path)
         position += sizeof(chunk);
         const uint32_t size = readU32le(chunk + 4);
 
-        // An RF64 starts with its ds64 chunk. The one exception is the room
-        // left for it in a take's own header, which finalizeCaptureWav() never
-        // leaves, but a power cut that kept only some of its writes can.
-        // In a RIFF, a ds64 chunk is a change to RF64 that was cut short: it
-        // is skipped, and the sizes below say that the audio runs to the end.
-        if (rf64 && firstChunk)
+        // An RF64 starts with its ds64 chunk. A take whose change to RF64 was
+        // cut short may still have the room left for it there.
+        if (rf64 && firstChunk && !cutShort)
         {
-            if (memcmp(chunk, "ds64", 4) == 0)
-            {
-                uint8_t sizes[ds64Bytes];
-                if (size < sizeof(sizes))
-                    return studioCodecDamagedAudio;
-                result = readExact(sizes, sizeof(sizes));
-                if (result != studioCodecOk)
-                    return result;
-                rf64DataBytes = readU64le(sizes + 8);
-                ds64Seen = true;
-            }
-            else if (memcmp(chunk, "JUNK", 4) != 0 || size != ds64Bytes)
-            {
+            uint8_t sizes[ds64Bytes];
+            if (memcmp(chunk, "ds64", 4) != 0 || size < sizeof(sizes))
                 return studioCodecDamagedAudio;
-            }
+            result = readExact(sizes, sizeof(sizes));
+            if (result != studioCodecOk)
+                return result;
+            rf64DataBytes = readU64le(sizes + 8);
         }
         firstChunk = false;
 
@@ -243,15 +305,15 @@ StudioCodecResult CaptureWavReader::open(const std::string &path)
             const uint64_t blockAlign =
                 static_cast<uint64_t>(mChannels) * mBytesPerSample;
             const bool sizeUnset = size == 0 || size == UINT32_MAX;
-            // Still the header written at the start of a recording, or a size
-            // too large for the field: the audio runs to the end of the file.
+            // Still the older header written at the start of a recording, or a
+            // size too large for the field: the audio runs to the end.
             const bool unfinished =
-                size == 0 && (rf64 ? !ds64Seen
-                                   : riffSize == captureWavHeaderBytes - 8 ||
-                                         riffSize ==
-                                             legacyCaptureWavHeaderBytes - 8);
+                size == 0 && !rf64 &&
+                riffSize == legacyCaptureWavHeaderBytes - 8;
             uint64_t dataBytes = size;
-            if (rf64DataBytes != 0 && sizeUnset)
+            if (cutShort)
+                dataBytes = cutShortDataBytes(header, available, blockAlign);
+            else if (rf64DataBytes != 0 && sizeUnset)
                 dataBytes = rf64DataBytes;
             else if (unfinished || size == UINT32_MAX)
                 dataBytes = available - available % blockAlign;

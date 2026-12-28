@@ -598,15 +598,21 @@ extern "C"
                    uint64_t *silenceFrames, unsigned int *writerFailed,
                    unsigned int *mirrorActive, unsigned int *mirrorFailed)
   {
-    if (!gPlayer)
-      return backendNotInited;
     if (writtenFrames == nullptr || overflowFrames == nullptr ||
         silenceFrames == nullptr || writerFailed == nullptr ||
         mirrorActive == nullptr || mirrorFailed == nullptr)
       return nullPointer;
 
+    // Polled from any thread, so the player is pinned: a dispose() meanwhile
+    // waits for this call, which never waits itself.
     CaptureHealthInfo info;
-    PlayerErrors result = gPlayer->getCaptureHealth(&info);
+    const PlayerErrors result = soloud_fork::withPlayerOperation(
+        [](Player &pinned, void *context)
+        {
+          return pinned.getCaptureHealth(
+              static_cast<CaptureHealthInfo *>(context));
+        },
+        &info);
     if (result == noError)
     {
       *writtenFrames = info.writtenFrames;

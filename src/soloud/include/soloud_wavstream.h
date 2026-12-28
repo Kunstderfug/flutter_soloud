@@ -91,6 +91,9 @@ namespace SoLoud
 	// from the file on the reading thread, and none counted as a miss. For
 	// tests.
 	extern std::atomic<unsigned long long> gWavStreamReadAheadDirectReads;
+	// Test knob: whose seeks in the file fail, as on a disk that went away:
+	// 1 the readers', 2 the voices', 3 both. For tests.
+	extern std::atomic<unsigned int> gWavStreamReadAheadTestFailSeeks;
 	// Test hook: called with the file's name by a ReadAheadFile's open()
 	// once it has opened the file and asked its length, before it asks which
 	// file it is. Null (the default) calls nothing.
@@ -184,7 +187,7 @@ namespace SoLoud
 		// ###### flutter_soloud local patch (64-bit files) ######
 		virtual uint64_t length64();
 		virtual uint64_t currentLength64();
-		virtual void seek64(int64_t aOffset);
+		virtual bool seek64(int64_t aOffset);
 		virtual uint64_t pos64();
 		// Whether a reader runs for it (one could be started, and the file
 		// is longer than its head).
@@ -198,6 +201,7 @@ namespace SoLoud
 		result open_internal(const char *aFilename, std::shared_ptr<const ReadAheadHead> aHead,
 							 const WavStream *aSource, unsigned int aRingBytes);
 		unsigned int readFile_internal(unsigned char *aDst, unsigned int aBytes);
+		bool diskAtEof_internal();
 		void copyFromRing_internal(unsigned char *aDst, uint64_t aOffset, unsigned int aBytes);
 		void requestFrom_internal(uint64_t aOffset);
 		void publishReadPos_internal(uint64_t aOffset);

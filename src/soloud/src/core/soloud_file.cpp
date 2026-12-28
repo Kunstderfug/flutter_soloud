@@ -131,16 +131,16 @@ mFileHandle(fp)
 		seek64(aOffset);
 	}
 
-	void DiskFile::seek64(int64_t aOffset)
+	bool DiskFile::seek64(int64_t aOffset)
 	{
 		if (!mFileHandle)
-			return;
+			return false;
 		// ###### flutter_soloud local patch ######
 		// A negative offset leaves the position where it is. fseek() does
 		// that on POSIX, but the Windows C runtime moves the position.
 		if (aOffset < 0)
-			return;
-		seekHandle(mFileHandle, aOffset, SEEK_SET);
+			return false;
+		return seekHandle(mFileHandle, aOffset, SEEK_SET);
 	}
 
 	unsigned int DiskFile::pos()
@@ -249,11 +249,12 @@ mFileHandle(fp)
 			mOffset = mDataLength;
 	}
 
-	void MemoryFile::seek64(int64_t aOffset)
+	bool MemoryFile::seek64(int64_t aOffset)
 	{
 		if (aOffset < 0)
-			return;
+			return false;
 		mOffset = aOffset > (int64_t)mDataLength ? mDataLength : (unsigned int)aOffset;
+		return true;
 	}
 
 	unsigned int MemoryFile::pos()

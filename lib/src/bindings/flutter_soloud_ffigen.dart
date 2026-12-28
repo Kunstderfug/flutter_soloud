@@ -862,7 +862,10 @@ PlayerErrors getCaptureClockSnapshotWithPause(
 /// silent frames written in their place, and 0 or 1 for: a write to the WAV
 /// file failed, the mirror file is being written, the mirror could not be
 /// started or a write to it failed. The failures stay set. Never waits for
-/// the disk. invalidParameter when nothing is recording.
+/// the disk. Any thread may call it at any time, also while another one
+/// starts, stops or cancels a take or disposes the engine. All values are of
+/// one take. invalidParameter when nothing is recording or the take is
+/// ending, backendNotInited without an engine; then nothing is written.
 @ffi.Native<
   ffi.UnsignedInt Function(
     ffi.Pointer<ffi.Uint64>,

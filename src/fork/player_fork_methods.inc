@@ -62,7 +62,8 @@
   /// @brief Capture the current input level from the active capture session.
   PlayerErrors getCaptureLevelSnapshot(CaptureLevelInfo *info);
 
-  /// @brief How the running take's files are doing.
+  /// @brief How the running take's files are doing. Any thread, any time while
+  /// the player exists.
   PlayerErrors getCaptureHealth(CaptureHealthInfo *info) const;
 
   /// @brief Input latency of the active capture session in seconds, or 0.0

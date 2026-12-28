@@ -99,18 +99,27 @@ namespace SoLoud
 	// decoder seeks on the audio thread at every loop and seek), asked of the
 	// file (currentLength()) only for a seek from the end or past what it
 	// knows: a file still being written (a download) may have grown.
+	// ###### flutter_soloud local patch (64-bit files) ######
+	// In 64 bits, as the decoders' own positions are: they pass an int each
+	// time, and reach past 2 GiB by seeking on from where they are.
 	static bool seekDecoderFile(File *aFile, int aOffset, bool aFromCurrent, bool aFromEnd)
 	{
+		uint64_t base = 0;
 		if (aFromCurrent)
-			aOffset += (int)aFile->pos();
+			base = aFile->pos64();
 		else if (aFromEnd)
-			aOffset += (int)aFile->currentLength();
-		if (aOffset < 0)
+			base = aFile->currentLength64();
+		// No file is this long, so adding an int cannot overflow.
+		if (base > (uint64_t)(INT64_MAX - INT32_MAX))
 			return false;
-		if ((unsigned int)aOffset > aFile->length() && (unsigned int)aOffset > aFile->currentLength())
+		const int64_t offset = (int64_t)base + aOffset;
+		if (offset < 0)
 			return false;
-		aFile->seek(aOffset);
-		return true;
+		if ((uint64_t)offset > aFile->length64() && (uint64_t)offset > aFile->currentLength64())
+			return false;
+		aFile->seek64(offset);
+		// Where the file could not go (past 2 GiB with a 32-bit off_t).
+		return aFile->pos64() == (uint64_t)offset;
 	}
 
 	drflac_bool32 drflac_seek_func(void* pUserData, int offset, drflac_seek_origin origin)
@@ -131,21 +140,21 @@ namespace SoLoud
 	drflac_bool32 drflac_tell_func(void* pUserData, drflac_int64* pCursor)
 	{
 		File *fp = (File*)pUserData;
-		*pCursor = fp->pos();
+		*pCursor = fp->pos64();
 		return 1;
 	}
 
 	drmp3_bool32 drmp3_tell_func(void* pUserData, drmp3_int64* pCursor)
 	{
 		File *fp = (File*)pUserData;
-		*pCursor = fp->pos();
+		*pCursor = fp->pos64();
 		return 1;
 	}
 
 	drwav_bool32 drwav_tell_func(void* pUserData, drwav_int64* pCursor)
 	{
 		File *fp = (File*)pUserData;
-		*pCursor = fp->pos();
+		*pCursor = fp->pos64();
 		return 1;
 	}
 
@@ -208,27 +217,27 @@ namespace SoLoud
 		const unsigned int kOffsetBits = 40;
 		const unsigned long long kOffsetMask = (1ULL << kOffsetBits) - 1;
 		const unsigned int kGenerationMask = (1u << (64 - kOffsetBits)) - 1;
-		unsigned long long packWord(unsigned int aGeneration, unsigned int aOffset)
+		unsigned long long packWord(unsigned int aGeneration, uint64_t aOffset)
 		{
-			return ((unsigned long long)aGeneration << kOffsetBits) | aOffset;
+			return ((unsigned long long)aGeneration << kOffsetBits) | (aOffset & kOffsetMask);
 		}
 		unsigned int generationOf(unsigned long long aWord)
 		{
 			return (unsigned int)(aWord >> kOffsetBits);
 		}
-		unsigned int offsetOf(unsigned long long aWord)
+		uint64_t offsetOf(unsigned long long aWord)
 		{
-			return (unsigned int)(aWord & kOffsetMask);
+			return aWord & kOffsetMask;
 		}
 
 		// About aSeconds of a file of aLength bytes that plays for
 		// aDuration seconds, within [aMin, aMax]; aMax if its length in time
 		// isn't known.
-		unsigned int bytesForSeconds(double aSeconds, unsigned int aLength, double aDuration, unsigned int aMin, unsigned int aMax)
+		unsigned int bytesForSeconds(double aSeconds, uint64_t aLength, double aDuration, unsigned int aMin, unsigned int aMax)
 		{
 			if (!(aDuration > 0))
 				return aMax;
-			const double bytes = aLength / aDuration * aSeconds;
+			const double bytes = (double)aLength / aDuration * aSeconds;
 			if (bytes <= aMin)
 				return aMin;
 			if (bytes >= aMax)
@@ -236,9 +245,10 @@ namespace SoLoud
 			return (unsigned int)bytes;
 		}
 
-		// SoLoud's File seeks to an int: a bigger file is only ever read
-		// straight through, as a DiskFile.
-		const unsigned long long kLargestReadAheadFile = 0x7FFFFFFF;
+		// The largest offset a request or a fill can hold (1 TiB less one
+		// byte): a bigger file is only ever read straight through, as a
+		// DiskFile.
+		const uint64_t kLargestReadAheadFile = kOffsetMask;
 
 		// Wakes the reader from its voice. post() never blocks or takes a
 		// lock (a counting semaphore), so the audio thread can call it, and
@@ -400,7 +410,7 @@ namespace SoLoud
 	// lets go of it last frees it.
 	struct ReadAheadState
 	{
-		ReadAheadState(unsigned int aCapacity, unsigned int aLength)
+		ReadAheadState(unsigned int aCapacity, uint64_t aLength)
 			: ring(new unsigned char[aCapacity]), capacity(aCapacity), length(aLength)
 		{
 		}
@@ -409,7 +419,7 @@ namespace SoLoud
 		// ring[o % capacity].
 		std::unique_ptr<unsigned char[]> ring;
 		const unsigned int capacity;
-		const unsigned int length;
+		const uint64_t length;
 		// The voice's latest request: fill from this offset, in this
 		// generation.
 		std::atomic<unsigned long long> request{0};
@@ -419,7 +429,7 @@ namespace SoLoud
 		// Where the voice reads from now. The reader writes only past the
 		// bytes from here on that it filled, so it never writes over what the
 		// voice may read: it fills up to readPos + capacity.
-		std::atomic<unsigned int> readPos{0};
+		std::atomic<uint64_t> readPos{0};
 		std::atomic<bool> stop{false};
 		ReadAheadWake wake;
 	};
@@ -431,13 +441,12 @@ namespace SoLoud
 		// again while three quarters of the ring are still ahead of the
 		// voice (with a ring no bigger than one read, it could only read once
 		// the voice had nothing left).
-		unsigned int readAheadStep(const ReadAheadState &aState, unsigned int aEnd)
+		unsigned int readAheadStep(const ReadAheadState &aState, uint64_t aEnd)
 		{
 			if (aEnd >= aState.length)
 				return 0;
-			unsigned int step = aState.length - aEnd;
-			if (step > kReadAheadChunk)
-				step = kReadAheadChunk;
+			const uint64_t rest = aState.length - aEnd;
+			unsigned int step = rest > kReadAheadChunk ? kReadAheadChunk : (unsigned int)rest;
 			const unsigned int quarter = aState.capacity / 4 > 0 ? aState.capacity / 4 : 1;
 			if (step > quarter)
 				step = quarter;
@@ -520,7 +529,7 @@ namespace SoLoud
 			ReadAheadState &s = *aState;
 			setReaderThreadPriority();
 			unsigned int generation = 0;
-			unsigned int end = 0;
+			uint64_t end = 0;
 			while (!s.stop.load(std::memory_order_acquire))
 			{
 				const unsigned long long request = s.request.load(std::memory_order_acquire);
@@ -533,15 +542,15 @@ namespace SoLoud
 				// Loaded after the request: the voice moves where it reads
 				// before it asks for a new generation, so this is at least as
 				// new as the request.
-				const unsigned int readPos = s.readPos.load(std::memory_order_acquire);
+				const uint64_t readPos = s.readPos.load(std::memory_order_acquire);
 				const unsigned int step = readAheadStep(s, end);
-				const long long room = (long long)readPos + s.capacity - end;
+				const long long room = (long long)readPos + s.capacity - (long long)end;
 				if (step == 0 || room < (long long)step)
 				{
 					s.wake.wait(kReadAheadIdleWait);
 					continue;
 				}
-				const unsigned int slot = end % s.capacity;
+				const unsigned int slot = (unsigned int)(end % s.capacity);
 				const unsigned int first = step < s.capacity - slot ? step : s.capacity - slot;
 #if defined(SOLOUD_LIFECYCLE_TEST_HOOKS)
 				const unsigned int delayUs = gWavStreamReadAheadTestDelayUs.load(std::memory_order_relaxed);
@@ -552,7 +561,7 @@ namespace SoLoud
 					gWavStreamReadAheadTestDelaying.fetch_sub(1, std::memory_order_acq_rel);
 				}
 #endif
-				file->seek((int)end);
+				file->seek64((int64_t)end);
 				unsigned int got = file->read(s.ring.get() + slot, first);
 				if (got == first && step > first)
 					got += file->read(s.ring.get(), step - first);
@@ -643,7 +652,7 @@ namespace SoLoud
 		result res = openSharedFile(mDisk, aFilename);
 		if (res != SO_NO_ERROR)
 			return res;
-		mLength = mDisk.length();
+		mLength = mDisk.length64();
 		mSeenLength = mLength;
 		mPos = 0;
 		mEof = false;
@@ -663,7 +672,7 @@ namespace SoLoud
 		// still being written (a download) may have grown since its length
 		// was asked, and the head, the ring and the reader hold it as it is
 		// now. Both were asked of this handle, so of the same file.
-		mLength = (unsigned int)id.size;
+		mLength = id.size;
 		mSeenLength = mLength;
 
 		// The head only if the file is the one it was read from.
@@ -671,7 +680,7 @@ namespace SoLoud
 		{
 			mHead = aHead;
 			mHeadStart = aHead->start;
-			mHeadEnd = mLength - mHeadStart < aHead->bytes.size() ? mLength : mHeadStart + (unsigned int)aHead->bytes.size();
+			mHeadEnd = mLength - mHeadStart < aHead->bytes.size() ? mLength : mHeadStart + aHead->bytes.size();
 		}
 
 		// The ring for the file as it is: a file changed since its source
@@ -757,10 +766,32 @@ namespace SoLoud
 		return mEof ? 1 : 0;
 	}
 
+	// The 32-bit calls give the 64-bit ones', or 0xFFFFFFFF past it, as
+	// DiskFile's do.
+	static unsigned int saturate32(uint64_t aValue)
+	{
+		return aValue > 0xFFFFFFFFu ? 0xFFFFFFFFu : (unsigned int)aValue;
+	}
+
 	unsigned int ReadAheadFile::length()
 	{
+		return saturate32(length64());
+	}
+
+	unsigned int ReadAheadFile::currentLength()
+	{
+		return saturate32(currentLength64());
+	}
+
+	unsigned int ReadAheadFile::pos()
+	{
+		return saturate32(pos64());
+	}
+
+	uint64_t ReadAheadFile::length64()
+	{
 		if (mDirect)
-			return mDisk.length();
+			return mDisk.length64();
 		// As DiskFile's: its seeks to the end and back clear eof(), the
 		// file's own too (the next read from it seeks first).
 		mEof = false;
@@ -772,10 +803,10 @@ namespace SoLoud
 		return mSeenLength;
 	}
 
-	unsigned int ReadAheadFile::currentLength()
+	uint64_t ReadAheadFile::currentLength64()
 	{
 		if (mDirect)
-			return mDisk.length();
+			return mDisk.length64();
 		mEof = false;
 		mDiskAtPos = false;
 		// As DiskFile's length(): the file's length now, one fstat. A file
@@ -792,23 +823,23 @@ namespace SoLoud
 #endif
 		ReadAheadFileIdentity id;
 		if (readAheadFileIdentity(mDisk.mFileHandle, id) && id.size > mSeenLength)
-			mSeenLength = id.size < kLargestReadAheadFile ? (unsigned int)id.size : (unsigned int)kLargestReadAheadFile;
+			mSeenLength = id.size < kLargestReadAheadFile ? id.size : kLargestReadAheadFile;
 	}
 
-	unsigned int ReadAheadFile::pos()
+	uint64_t ReadAheadFile::pos64()
 	{
 		if (mDirect)
-			return mDisk.pos();
+			return mDisk.pos64();
 		return mPos;
 	}
 
-	void ReadAheadFile::publishReadPos_internal(unsigned int aOffset)
+	void ReadAheadFile::publishReadPos_internal(uint64_t aOffset)
 	{
 		mReadPos = aOffset;
 		mState->readPos.store(aOffset, std::memory_order_release);
 	}
 
-	void ReadAheadFile::requestFrom_internal(unsigned int aOffset)
+	void ReadAheadFile::requestFrom_internal(uint64_t aOffset)
 	{
 		mGeneration = (mGeneration + 1) & kGenerationMask;
 		if (mGeneration == 0)
@@ -825,17 +856,17 @@ namespace SoLoud
 	// fill this voice last saw). A post never blocks, and costs a call into
 	// the kernel only if the reader sleeps; one it hasn't waited for yet
 	// only has it look again.
-	void ReadAheadFile::kick_internal(unsigned int aEnd)
+	void ReadAheadFile::kick_internal(uint64_t aEnd)
 	{
 		const unsigned int step = readAheadStep(*mState, aEnd);
-		if (step > 0 && (long long)mReadPos + mState->capacity - aEnd >= (long long)step)
+		if (step > 0 && (long long)mReadPos + mState->capacity - (long long)aEnd >= (long long)step)
 			mState->wake.post();
 	}
 
-	void ReadAheadFile::copyFromRing_internal(unsigned char *aDst, unsigned int aOffset, unsigned int aBytes)
+	void ReadAheadFile::copyFromRing_internal(unsigned char *aDst, uint64_t aOffset, unsigned int aBytes)
 	{
 		const unsigned int capacity = mState->capacity;
-		const unsigned int slot = aOffset % capacity;
+		const unsigned int slot = (unsigned int)(aOffset % capacity);
 		const unsigned int first = aBytes < capacity - slot ? aBytes : capacity - slot;
 		memcpy(aDst, mState->ring.get() + slot, first);
 		if (aBytes > first)
@@ -846,7 +877,7 @@ namespace SoLoud
 	{
 		if (!mDiskAtPos)
 		{
-			mDisk.seek((int)mPos);
+			mDisk.seek64((int64_t)mPos);
 			mDiskAtPos = true;
 		}
 		const unsigned int got = mDisk.read(aDst, aBytes);
@@ -872,13 +903,11 @@ namespace SoLoud
 		{
 			unsigned int want = aBytes - done;
 			if (want > mLength - mPos)
-				want = mLength - mPos;
+				want = (unsigned int)(mLength - mPos);
 
 			if (mPos >= mHeadStart && mPos < mHeadEnd)
 			{
-				unsigned int n = mHeadEnd - mPos;
-				if (n > want)
-					n = want;
+				const unsigned int n = mHeadEnd - mPos > want ? want : (unsigned int)(mHeadEnd - mPos);
 				memcpy(aDst + done, mHead->bytes.data() + (mPos - mHeadStart), n);
 				mPos += n;
 				done += n;
@@ -890,9 +919,7 @@ namespace SoLoud
 			{
 				// A header or tag before the head, which a decoder reads as
 				// it opens: from the file, leaving the reader where it is.
-				unsigned int n = mHeadStart - mPos;
-				if (n > want)
-					n = want;
+				const unsigned int n = mHeadStart - mPos > want ? want : (unsigned int)(mHeadStart - mPos);
 				const unsigned int got = readFile_internal(aDst + done, n);
 				done += got;
 				gWavStreamReadAheadMisses.fetch_add(1, std::memory_order_relaxed);
@@ -919,12 +946,10 @@ namespace SoLoud
 
 			const unsigned long long filled = mState->filled.load(std::memory_order_acquire);
 			const bool current = generationOf(filled) == mGeneration;
-			const unsigned int end = offsetOf(filled);
+			const uint64_t end = offsetOf(filled);
 			if (current && mPos >= mBase && mPos < end)
 			{
-				unsigned int n = end - mPos;
-				if (n > want)
-					n = want;
+				const unsigned int n = end - mPos > want ? want : (unsigned int)(end - mPos);
 				copyFromRing_internal(aDst + done, mPos, n);
 				mPos += n;
 				done += n;
@@ -946,7 +971,7 @@ namespace SoLoud
 				// this voice reads on from here (so it has room to). Otherwise
 				// (far behind, or ahead of where the voice now reads) it
 				// starts again from here.
-				const unsigned int reader = current ? end : mBase;
+				const uint64_t reader = current ? end : mBase;
 				if (mPos < reader || mPos - reader > mState->capacity / 2)
 					requestFrom_internal(mPos);
 				else
@@ -991,9 +1016,14 @@ namespace SoLoud
 
 	void ReadAheadFile::seek(int aOffset)
 	{
+		seek64(aOffset);
+	}
+
+	void ReadAheadFile::seek64(int64_t aOffset)
+	{
 		if (mDirect)
 		{
-			mDisk.seek(aOffset);
+			mDisk.seek64(aOffset);
 			return;
 		}
 		// As fseek: a negative offset changes nothing.
@@ -1003,18 +1033,18 @@ namespace SoLoud
 		// it seeks first.
 		mEof = false;
 		mDiskAtPos = false;
-		mPos = (unsigned int)aOffset;
+		mPos = (uint64_t)aOffset;
 		if (!mState)
 			return;
 		// What the ring must hold next: from here, or from the head's end if
 		// this is in the head or before it.
-		const unsigned int target = mPos < mHeadEnd ? mHeadEnd : mPos;
+		const uint64_t target = mPos < mHeadEnd ? mHeadEnd : mPos;
 		if (target >= mLength)
 			return;
 		const unsigned long long filled = mState->filled.load(std::memory_order_acquire);
 		if (generationOf(filled) == mGeneration)
 		{
-			const unsigned int end = offsetOf(filled);
+			const uint64_t end = offsetOf(filled);
 			// Ahead, within what is read or being read next: keep going.
 			if (target >= mReadPos && target <= end)
 			{
@@ -1025,7 +1055,7 @@ namespace SoLoud
 			// Back, to what is still in the ring, once the reader has read
 			// to the end of the file: it writes nothing more, so all of it
 			// stays (a loop of a file that fits the ring).
-			const unsigned int kept = end > mState->capacity ? end - mState->capacity : 0;
+			const uint64_t kept = end > mState->capacity ? end - mState->capacity : 0;
 			if (target < mReadPos && end >= mLength && target >= mBase && target >= kept)
 			{
 				publishReadPos_internal(target);
@@ -1254,9 +1284,9 @@ namespace SoLoud
 		if ((mParent->mFiletype == WAVSTREAM_MP3 || mParent->mFiletype == WAVSTREAM_FLAC) &&
 			mParent->mSampleCount > 0)
 		{
-			const unsigned int left = mOffset < mParent->mSampleCount ? mParent->mSampleCount - mOffset : 0;
+			const uint64_t left = mOffset < mParent->mSampleCount ? mParent->mSampleCount - mOffset : 0;
 			if (aSamplesToRead > left)
-				aSamplesToRead = left;
+				aSamplesToRead = (unsigned int)left;
 			if (aSamplesToRead == 0)
 				return 0;
 		}
@@ -1408,22 +1438,34 @@ namespace SoLoud
 	{
 		if (mCodec.mOgg)
 		{
-			int pos = (int)floor(mBaseSamplerate * aSeconds + 0.5);
+			// ###### flutter_soloud local patch (64-bit files) ######
+			// The frame in 64 bits: an int holds under 13 hours at 48 kHz.
+			// Before the start is the start, past the end is the end, where
+			// the length is known: an Ogg's count may be off (see
+			// hasEnded()), and a FLAC's of 0 is unknown.
+			const double frame = floor(mBaseSamplerate * aSeconds + 0.5);
+			if (std::isnan(frame))
+				return INVALID_PARAMETER;
+			const bool counted = mParent->mFiletype == WAVSTREAM_WAV ||
+				(mParent->mFiletype != WAVSTREAM_OGG && mParent->mSampleCount > 0);
+			const uint64_t last = counted ? mParent->mSampleCount :
+				mParent->mFiletype == WAVSTREAM_OGG ? 0xFFFFFFFFu : (uint64_t)INT64_MAX;
+			const uint64_t pos = frame <= 0 ? 0 : frame >= (double)last ? last : (uint64_t)frame;
 			mStreamEnded = false;
 
 			switch (mParent->mFiletype)
 			{
 #if !defined(NO_XIPH_LIBS)
 			case WAVSTREAM_OGG:
-				mCodec.mOgg->seek(pos);
+				mCodec.mOgg->seek((unsigned int)pos);
 				mOffset = pos;
-				mStreamPosition = float(pos / mBaseSamplerate);
+				mStreamPosition = (double)pos / mBaseSamplerate;
 				return 0;
 #endif
 			case WAVSTREAM_FLAC:
 				drflac_seek_to_pcm_frame(mCodec.mFlac, pos);
 				mOffset = pos;
-				mStreamPosition = float(pos / mBaseSamplerate);
+				mStreamPosition = (double)pos / mBaseSamplerate;
 				return 0;
 			case WAVSTREAM_MP3:
 				// Seeks from the nearest point of the seek table before
@@ -1431,12 +1473,20 @@ namespace SoLoud
 				// not be built, by decoding from the start of the file.
 				drmp3_seek_to_pcm_frame(mCodec.mMp3, pos);
 				mOffset = pos;
-				mStreamPosition = float(pos / mBaseSamplerate);
+				mStreamPosition = (double)pos / mBaseSamplerate;
 				return 0;
 			case WAVSTREAM_WAV:
-				drwav_seek_to_pcm_frame(mCodec.mWav, pos);
+				if (!drwav_seek_to_pcm_frame(mCodec.mWav, pos))
+				{
+					// The file could not go there, and the decoder may be
+					// anywhere: back to where the voice was, or its end if
+					// that fails too.
+					if (!drwav_seek_to_pcm_frame(mCodec.mWav, mOffset))
+						mStreamEnded = true;
+					return FILE_LOAD_FAILED;
+				}
 				mOffset = pos;
-				mStreamPosition = float(pos / mBaseSamplerate);
+				mStreamPosition = (double)pos / mBaseSamplerate;
 				return 0;
 			default:
 				break;
@@ -1540,18 +1590,18 @@ namespace SoLoud
 	// ###### flutter_soloud local patch (wavstream read-ahead) ######
 	unsigned int WavStream::readAheadBytes() const
 	{
-		return readAheadBytes(mFileLength, mHead ? mHead->start + (unsigned int)mHead->bytes.size() : 0);
+		return readAheadBytes(mFileLength, mHead ? mHead->start + mHead->bytes.size() : 0);
 	}
 
-	unsigned int WavStream::readAheadBytes(unsigned int aFileLength, unsigned int aHeadEnd) const
+	unsigned int WavStream::readAheadBytes(uint64_t aFileLength, uint64_t aHeadEnd) const
 	{
 		if (aFileLength <= aHeadEnd)
 			return 0;
-		const unsigned int rest = aFileLength - aHeadEnd;
+		const uint64_t rest = aFileLength - aHeadEnd;
 		if (rest <= kWholeFileMaxBytes)
-			return rest;
-		const double duration = mBaseSamplerate > 0 ? mSampleCount / mBaseSamplerate : 0;
-		const unsigned int audio = mAudioStart < aFileLength ? aFileLength - mAudioStart : aFileLength;
+			return (unsigned int)rest;
+		const double duration = mBaseSamplerate > 0 ? (double)mSampleCount / mBaseSamplerate : 0;
+		const uint64_t audio = mAudioStart < aFileLength ? aFileLength - mAudioStart : aFileLength;
 		unsigned int least = mLargestRead > kReadAheadLargestCap / 4 ? kReadAheadLargestCap : 4 * mLargestRead;
 		if (least < kReadAheadMinBytes)
 			least = kReadAheadMinBytes;
@@ -1576,7 +1626,7 @@ namespace SoLoud
 	void WavStream::readHead_internal(DiskFile &aFile)
 	{
 		mHead.reset();
-		mFileLength = aFile.length();
+		mFileLength = aFile.length64();
 		std::shared_ptr<ReadAheadHead> head;
 		try
 		{
@@ -1592,24 +1642,25 @@ namespace SoLoud
 		if (!readAheadFileIdentity(aFile.mFileHandle, id) || !identityKnown(id.inode) || id.size != mFileLength ||
 			id.size > kLargestReadAheadFile)
 			return;
-		head->fileLength = (unsigned int)id.size;
+		head->fileLength = id.size;
 		head->fileModified = id.modified;
 		head->fileModifiedNs = id.modifiedNs;
 		head->fileDevice = id.device;
 		head->fileInode = id.inode;
 		// From the start, headers and tags included, unless they're long:
 		// then from where the audio starts.
-		const unsigned int audioStart = mAudioStart < mFileLength ? mAudioStart : 0;
+		const uint64_t audioStart = mAudioStart < mFileLength ? mAudioStart : 0;
 		head->start = audioStart > kHeadPrefixMaxBytes ? audioStart : 0;
-		const double duration = mBaseSamplerate > 0 ? mSampleCount / mBaseSamplerate : 0;
+		const double duration = mBaseSamplerate > 0 ? (double)mSampleCount / mBaseSamplerate : 0;
 		unsigned int least = mLargestRead > kHeadLargestCap / 2 ? kHeadLargestCap : 2 * mLargestRead;
 		if (least < kHeadMinBytes)
 			least = kHeadMinBytes;
 		const unsigned int most = least > kHeadMaxBytes ? least : kHeadMaxBytes;
-		unsigned int bytes = (audioStart - head->start) +
+		// The headers kept with the audio are kHeadPrefixMaxBytes at most.
+		unsigned int bytes = (unsigned int)(audioStart - head->start) +
 			bytesForSeconds(kHeadSeconds, mFileLength - audioStart, duration, least, most);
 		if (bytes > mFileLength - head->start)
-			bytes = mFileLength - head->start;
+			bytes = (unsigned int)(mFileLength - head->start);
 		try
 		{
 			head->bytes.resize(bytes);
@@ -1618,7 +1669,7 @@ namespace SoLoud
 		{
 			return;
 		}
-		aFile.seek((int)head->start);
+		aFile.seek64((int64_t)head->start);
 		if (aFile.read(head->bytes.data(), bytes) != bytes)
 			return;
 		mHead = head;
@@ -1660,10 +1711,20 @@ namespace SoLoud
 		}
 
 		mBaseSamplerate = (float)decoder.sampleRate;
-		mSampleCount = (unsigned int)decoder.totalPCMFrameCount;
+		mSampleCount = decoder.totalPCMFrameCount;
+		// ###### flutter_soloud local patch (RF64) ######
+		// dr_wav takes an RF64's frame count from its ds64 chunk unchecked:
+		// never more than its data holds.
+		if (decoder.container == drwav_container_rf64 && decoder.fmt.blockAlign > 0 &&
+			(decoder.translatedFormatTag == DR_WAVE_FORMAT_PCM || decoder.translatedFormatTag == DR_WAVE_FORMAT_IEEE_FLOAT))
+		{
+			const uint64_t held = decoder.dataChunkDataSize / decoder.fmt.blockAlign;
+			if (mSampleCount > held)
+				mSampleCount = held;
+		}
 		mFiletype = WAVSTREAM_WAV;
 		// ###### flutter_soloud local patch (wavstream read-ahead) ######
-		mAudioStart = decoder.dataChunkDataPos <= 0xFFFFFFFF ? (unsigned int)decoder.dataChunkDataPos : 0;
+		mAudioStart = decoder.dataChunkDataPos;
 		drwav_uninit(&decoder);
 
 		return SO_NO_ERROR;
@@ -1689,9 +1750,8 @@ namespace SoLoud
 			mChannels = MAX_CHANNELS;
 		}
 		mBaseSamplerate = (float)decoder.getSampleRate();
-		int samples = (int)decoder.getLengthInSamples();
 		mFiletype = WAVSTREAM_OGG;
-		mSampleCount = samples;
+		mSampleCount = decoder.getLengthInSamples();
 		// ###### flutter_soloud local patch (wavstream read-ahead) ######
 		// MBOggDecoder reads a page whole: up to 27 + 255 + 255 * 255
 		// bytes, and the 4 KB read that finishes it.
@@ -1715,10 +1775,10 @@ namespace SoLoud
 		}
 
 		mBaseSamplerate = (float)decoder->sampleRate;
-		mSampleCount = (unsigned int)decoder->totalPCMFrameCount;
+		mSampleCount = decoder->totalPCMFrameCount;
 		mFiletype = WAVSTREAM_FLAC;
 		// ###### flutter_soloud local patch (wavstream read-ahead) ######
-		mAudioStart = decoder->firstFLACFramePosInBytes <= 0xFFFFFFFF ? (unsigned int)decoder->firstFLACFramePosInBytes : 0;
+		mAudioStart = decoder->firstFLACFramePosInBytes;
 		// dr_flac decodes a whole frame before it returns a sample, and a
 		// mix of a high rate takes several: as many of its biggest,
 		// uncompressed (a stereo side channel's extra bit a sample too),
@@ -1756,10 +1816,10 @@ namespace SoLoud
 		drmp3_uint64 samples = drmp3_get_pcm_frame_count(&decoder);
 
 		mBaseSamplerate = (float)decoder.sampleRate;
-		mSampleCount = (unsigned int)samples;
+		mSampleCount = samples;
 		mFiletype = WAVSTREAM_MP3;
 		// ###### flutter_soloud local patch (wavstream read-ahead) ######
-		mAudioStart = decoder.streamStartOffset <= 0xFFFFFFFF ? (unsigned int)decoder.streamStartOffset : 0;
+		mAudioStart = decoder.streamStartOffset;
 
 		// ###### flutter_soloud local patch (MP3 seek table) ######
 		// The seek table that every voice of this sound binds to its decoder
@@ -1953,7 +2013,9 @@ namespace SoLoud
 			res = loadogg(aFile);
 		}
 		else
-		if (tag == MAKEDWORD('R', 'I', 'F', 'F'))
+		// ###### flutter_soloud local patch (RF64) ######
+		// RF64 is a WAV with 64-bit sizes, for 4 GiB or more.
+		if (tag == MAKEDWORD('R', 'I', 'F', 'F') || tag == MAKEDWORD('R', 'F', '6', '4'))
 		{
             printf("[WavStream::parse] -> loadwav\n");
 			res = loadwav(aFile);
@@ -1987,6 +2049,6 @@ namespace SoLoud
 	{
 		if (mBaseSamplerate == 0)
 			return 0;
-		return mSampleCount / mBaseSamplerate;
+		return (double)mSampleCount / mBaseSamplerate;
 	}
 };

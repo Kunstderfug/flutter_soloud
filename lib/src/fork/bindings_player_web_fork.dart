@@ -317,6 +317,11 @@ mixin _FlutterSoLoudWebFork on FlutterSoLoud {
   }
 
   @override
+  ({PlayerErrors error, SoLoudCaptureHealth? result}) getCaptureHealth() {
+    return (error: PlayerErrors.notImplemented, result: null);
+  }
+
+  @override
   ({PlayerErrors error, double seconds}) getCaptureInputLatency() {
     return (error: PlayerErrors.notImplemented, seconds: 0);
   }

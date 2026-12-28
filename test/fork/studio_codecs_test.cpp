@@ -129,7 +129,8 @@ namespace
                 memcpy(bytes, &sample, 4);
             CHECK(fwrite(bytes, 1, bits / 8, file) == bits / 8);
         }
-        CHECK(finalizeCaptureWav(file, samples.size() * bits / 8));
+        CHECK(finalizeCaptureWav(file, samples.size() * bits / 8,
+                                 samples.size() / channels));
         CHECK(fclose(file) == 0);
     }
 
@@ -329,7 +330,7 @@ namespace
         CHECK(take.stats.frameCount == total);
         CHECK(!take.stats.failed);
         CHECK(finalizeCaptureWav(
-            file, total * channels * (format.wavBitsPerSample / 8)));
+            file, total * channels * (format.wavBitsPerSample / 8), total));
         CHECK(fclose(file) == 0);
         take.mirrorSucceeded = mirror.active() && mirror.finish(false);
         return take;
@@ -493,26 +494,28 @@ namespace
         const std::vector<float> odd = {0.5f, -1.0f, 1.0f};
         writeWav(path("odd.wav"), odd, 1, 24);
         const std::vector<uint8_t> bytes = readFile(path("odd.wav"));
-        CHECK(bytes.size() == 44 + 9 + 1);
+        CHECK(bytes.size() == 80 + 9 + 1);
         CHECK(bytes.back() == 0);
         CHECK(le32(bytes, 4) == bytes.size() - 8);
-        CHECK(le16(bytes, 20) == 1);
-        CHECK(le16(bytes, 22) == 1);
-        CHECK(le32(bytes, 24) == 48000);
-        CHECK(le32(bytes, 28) == 48000 * 3);
-        CHECK(le16(bytes, 32) == 3);
-        CHECK(le16(bytes, 34) == 24);
-        CHECK(le32(bytes, 40) == 9);
-        CHECK(unpackPcm24(&bytes[44]) == 4194304);
-        CHECK(unpackPcm24(&bytes[47]) == -8388608);
-        CHECK(unpackPcm24(&bytes[50]) == 8388607);
+        CHECK(memcmp(&bytes[12], "JUNK", 4) == 0);
+        CHECK(le32(bytes, 16) == 28);
+        CHECK(le16(bytes, 56) == 1);
+        CHECK(le16(bytes, 58) == 1);
+        CHECK(le32(bytes, 60) == 48000);
+        CHECK(le32(bytes, 64) == 48000 * 3);
+        CHECK(le16(bytes, 68) == 3);
+        CHECK(le16(bytes, 70) == 24);
+        CHECK(le32(bytes, 76) == 9);
+        CHECK(unpackPcm24(&bytes[80]) == 4194304);
+        CHECK(unpackPcm24(&bytes[83]) == -8388608);
+        CHECK(unpackPcm24(&bytes[86]) == 8388607);
 
         writeWav(path("float.wav"), {0.5f, -2.0f}, 2, 32);
         const std::vector<uint8_t> floats = readFile(path("float.wav"));
-        CHECK(floats.size() == 52);
-        CHECK(le16(floats, 20) == 3);
-        CHECK(le16(floats, 32) == 8);
-        CHECK(le16(floats, 34) == 32);
+        CHECK(floats.size() == 88);
+        CHECK(le16(floats, 56) == 3);
+        CHECK(le16(floats, 68) == 8);
+        CHECK(le16(floats, 70) == 32);
     }
 
     void testLiveFlac()
@@ -554,12 +557,13 @@ namespace
                 {
                     // The float WAV keeps what is above full scale.
                     float loud = 0;
-                    memcpy(&loud, &wav[44 + 10 * 4], 4);
+                    memcpy(&loud, &wav[captureWavHeaderBytes + 10 * 4], 4);
                     CHECK(loud == 1.7f);
                     continue;
                 }
                 for (size_t i = 0; i < expected.size(); ++i)
-                    CHECK(unpackPcm24(&wav[44 + i * 3]) == expected[i]);
+                    CHECK(unpackPcm24(&wav[captureWavHeaderBytes + i * 3]) ==
+                          expected[i]);
             }
         }
     }
@@ -626,6 +630,56 @@ namespace
         StudioOpusInfo info{};
         CHECK(studioCountOpusFrames(name.c_str(), &info) == studioCodecOk);
         CHECK(info.playableFrames == 12345);
+    }
+
+    // A take encodes the same from every header it can have: RIFF, RF64, and
+    // one whose change to RF64 was cut short.
+    void testEncodersReadEveryHeader()
+    {
+        for (const unsigned int channels : {1u, 2u})
+        {
+            for (const unsigned int bits : {24u, 32u})
+            {
+                const std::vector<float> samples = makeSignal(12345, channels);
+                writeWav(path("in.wav"), samples, channels, bits);
+                const std::vector<uint8_t> riff = readFile(path("in.wav"));
+                const uint64_t dataBytes = samples.size() * (bits / 8);
+                const auto put = [](std::vector<uint8_t> &bytes, size_t at,
+                                    uint64_t value, int count) {
+                    for (int i = 0; i < count; ++i)
+                        bytes[at + i] = static_cast<uint8_t>(value >> (8 * i));
+                };
+                // What finalizeCaptureWav() writes for a long take, step by
+                // step.
+                std::vector<uint8_t> ds64 = riff;
+                put(ds64, 4, 72, 4);
+                put(ds64, 76, 0, 4);
+                memcpy(&ds64[12], "ds64", 4);
+                put(ds64, 20, riff.size() - 8, 8);
+                put(ds64, 28, dataBytes, 8);
+                put(ds64, 36, 12345, 8);
+                std::vector<uint8_t> dataSize = ds64;
+                put(dataSize, 76, UINT32_MAX, 4);
+                std::vector<uint8_t> rf64 = dataSize;
+                memcpy(&rf64[0], "RF64", 4);
+                put(rf64, 4, UINT32_MAX, 4);
+                for (const auto &bytes : {riff, ds64, dataSize, rf64})
+                {
+                    writeFile(path("in.wav"), bytes);
+                    CHECK(studioEncodeWavToFlac(path("in.wav").c_str(),
+                                                freshPath("out.flac").c_str(),
+                                                24) == studioCodecOk);
+                    const DecodedFlac flac = decodeFlac(path("out.flac"));
+                    CHECK(!flac.failed);
+                    CHECK(flac.totalFrames == 12345);
+                    CHECK(flac.samples == pcm24Of(samples));
+                    CHECK(studioEncodeWavToOpus(path("in.wav").c_str(),
+                                                freshPath("out.opus").c_str(),
+                                                128000) == studioCodecOk);
+                    checkOpusFile(path("out.opus"), samples, channels);
+                }
+            }
+        }
     }
 
     int gFaultError = 0;
@@ -1489,7 +1543,7 @@ namespace
         }
         CHECK(writer.timedFlushesForTesting() == 2);
         // Nothing has been closed or paused yet.
-        CHECK(readFile(wavPath).size() > 44 + 48000 * 3);
+        CHECK(readFile(wavPath).size() > captureWavHeaderBytes + 48000 * 3);
         if (mirrorFormat == captureMirrorFlac)
         {
             CHECK(decodeFlac(mirrorPath).samples.size() > 48000);
@@ -1501,7 +1555,7 @@ namespace
         }
         writer.stop();
         CHECK(mirror.finish(false));
-        CHECK(finalizeCaptureWav(file, blocks * 480 * 3));
+        CHECK(finalizeCaptureWav(file, blocks * 480 * 3, blocks * 480));
         fclose(file);
         if (mirrorFormat == captureMirrorOpus)
         {
@@ -1640,6 +1694,82 @@ namespace
         fclose(file);
     }
 
+    // Any thread may ask how the writer and the mirror are doing while the
+    // writer thread works, and sees each fail as it happens. For --tsan.
+    void testHealthFromAnotherThread()
+    {
+        const std::vector<float> samples = makeSignal(480, 1);
+        for (const bool wavFails : {false, true})
+        {
+            // A file open for reading only takes no samples.
+            writeFile(path("health.wav"), {0});
+            FILE *file =
+                openStudioFile(path("health.wav"), wavFails ? "rb" : "wb+");
+            CaptureMirror mirror;
+            CHECK(!mirror.health().active);
+            CHECK(!mirror.health().failed);
+            CHECK(mirror.prepare(freshPath("health.flac"),
+                                 makeFormat(24, captureMirrorFlac), 48000, 1) ==
+                  captureMirrorOk);
+            CHECK(mirror.health().active);
+            CHECK(!mirror.health().failed);
+            CaptureWriter writer;
+            CHECK(writer.start(file, 48000, 1, 480, &mirror, 24));
+
+            std::atomic<bool> done{false};
+            std::atomic<bool> sawFailure{false};
+            std::atomic<int> reads{0};
+            std::thread reader([&] {
+                uint64_t frames = 0;
+                while (!done)
+                {
+                    const CaptureMirror::Health health = mirror.health();
+                    const CaptureWriterStats stats = writer.stats();
+                    // Never both, and written frames never go back.
+                    CHECK(!(health.active && health.failed));
+                    CHECK(stats.frameCount >= frames);
+                    frames = stats.frameCount;
+                    // Once seen, a failure stays.
+                    const bool failed = wavFails ? stats.failed : health.failed;
+                    CHECK(failed || !sawFailure);
+                    if (failed)
+                        sawFailure = true;
+                    ++reads;
+                    std::this_thread::yield();
+                }
+            });
+            waitFor([&] { return reads > 10; });
+            for (int i = 0; i < 20; ++i)
+                CHECK(writer.enqueue(samples.data(), 480));
+            if (!wavFails)
+            {
+                CHECK(writer.flushForPause(5000).flushed);
+                CHECK(mirror.active());
+                CHECK(!sawFailure);
+                gFaultOperation = studioFileFlush;
+                gFaultError = ENOSPC;
+                gFaultAfter = 0;
+                studioFileFaultForTesting = injectFault;
+                CHECK(writer.enqueue(samples.data(), 480));
+                writer.flushForPause(5000);
+            }
+            waitFor([&] { return sawFailure.load(); });
+            done = true;
+            reader.join();
+            writer.stop();
+            studioFileFaultForTesting = nullptr;
+            CHECK(writer.stats().failed == wavFails);
+            // The WAV's failure is not the mirror's, and the other way round.
+            CHECK(mirror.health().failed == !wavFails);
+            CHECK(mirror.health().active == wavFails);
+            mirror.finish(true);
+            CHECK(!mirror.health().active);
+            mirror.reset();
+            CHECK(!mirror.health().failed);
+            fclose(file);
+        }
+    }
+
     // Studio codecs run on worker isolates, several at once.
     void testParallelUse()
     {
@@ -1679,6 +1809,7 @@ int main(int argc, char **argv)
     run("live flac", testLiveFlac);
     run("live opus", testLiveOpus);
     run("standalone encoders", testStandaloneEncoders);
+    run("encoders read every header", testEncodersReadEveryHeader);
     run("errors", testErrors);
     run("encoders never touch existing files",
         testEncodersNeverTouchExistingFiles);
@@ -1696,6 +1827,7 @@ int main(int argc, char **argv)
     run("flush while draining silence", testFlushWhileDrainingSilence);
     run("pause barrier", testPauseBarrier);
     run("live failures", testLiveFailures);
+    run("health from another thread", testHealthFromAnotherThread);
     run("parallel use", testParallelUse);
     std::cout << "studio_codecs_test: PASS" << std::endl;
     return 0;

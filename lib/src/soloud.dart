@@ -7334,6 +7334,15 @@ interface class SoLoud with _SoLoudForkApi {
   SoLoudCaptureLevelSnapshot captureLevelSnapshot() =>
       _forkCaptureLevelSnapshot();
 
+  /// Return how the files of the active capture session are doing: whether a
+  /// write failed, and how much was written or lost so far.
+  ///
+  /// Reading it never waits for the disk, so it can be polled while recording
+  /// or paused. A failure shows here when it happens, not only in the result
+  /// of [stopCapture]. Throws like [captureLevelSnapshot] when no capture
+  /// session is running, and on the web.
+  SoLoudCaptureHealth captureHealth() => _forkCaptureHealth();
+
   /// The active capture session's input latency: how long sound at the
   /// microphone takes to reach the end of the buffer handed to the capture
   /// callback, as the platform reports it for the device in use.

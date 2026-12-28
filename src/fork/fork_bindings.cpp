@@ -593,6 +593,32 @@ extern "C"
     return result;
   }
 
+  FFI_PLUGIN_EXPORT enum PlayerErrors
+  getCaptureHealth(uint64_t *writtenFrames, uint64_t *overflowFrames,
+                   uint64_t *silenceFrames, unsigned int *writerFailed,
+                   unsigned int *mirrorActive, unsigned int *mirrorFailed)
+  {
+    if (!gPlayer)
+      return backendNotInited;
+    if (writtenFrames == nullptr || overflowFrames == nullptr ||
+        silenceFrames == nullptr || writerFailed == nullptr ||
+        mirrorActive == nullptr || mirrorFailed == nullptr)
+      return nullPointer;
+
+    CaptureHealthInfo info;
+    PlayerErrors result = gPlayer->getCaptureHealth(&info);
+    if (result == noError)
+    {
+      *writtenFrames = info.writtenFrames;
+      *overflowFrames = info.overflowFrames;
+      *silenceFrames = info.silenceFrames;
+      *writerFailed = info.writerFailed ? 1 : 0;
+      *mirrorActive = info.mirrorActive ? 1 : 0;
+      *mirrorFailed = info.mirrorFailed ? 1 : 0;
+    }
+    return result;
+  }
+
   FFI_PLUGIN_EXPORT enum CaptureControlResult
   pauseCapture(uint64_t *pauseHostTimeNanos, uint64_t *takeFrameCount,
                uint64_t *fileFrameCount, uint64_t *mirrorFrameCount,

@@ -25,6 +25,7 @@ freely, subject to the following restrictions:
 #ifndef SOLOUD_FILE_H
 #define SOLOUD_FILE_H
 
+#include <stdint.h>
 #include <stdio.h>
 #include "soloud.h"
 
@@ -53,6 +54,23 @@ namespace SoLoud
 		// (soloud_wavstream.h) asks nothing in its length(), as its voice
 		// reads in the mix: this asks the file.
 		virtual unsigned int currentLength() { return length(); }
+		// ###### flutter_soloud local patch (64-bit files) ######
+		// The same calls for a file of any size. length(), pos() and
+		// currentLength() give 0xFFFFFFFF for a value that does not fit in
+		// 32 bits, and seek() cannot go past 2 GiB, so a caller that may
+		// meet a large file uses these. A subclass that has only the 32-bit
+		// calls gets these on top of them, and is then limited to what they
+		// can express. seek64() leaves the position where it is for an
+		// offset that is negative or that the file type cannot reach.
+		virtual uint64_t length64() { return length(); }
+		virtual uint64_t currentLength64() { return currentLength(); }
+		virtual uint64_t pos64() { return pos(); }
+		virtual void seek64(int64_t aOffset)
+		{
+			if (aOffset < 0 || aOffset > 0x7FFFFFFF)
+				return;
+			seek((int)aOffset);
+		}
 	};
 
 	class DiskFile : public File
@@ -65,6 +83,10 @@ namespace SoLoud
 		virtual unsigned int length();
 		virtual void seek(int aOffset);
 		virtual unsigned int pos();
+		virtual uint64_t length64();
+		virtual uint64_t currentLength64() { return length64(); }
+		virtual uint64_t pos64();
+		virtual void seek64(int64_t aOffset);
 		virtual ~DiskFile();
 		DiskFile();
 		DiskFile(FILE *fp);
@@ -85,6 +107,7 @@ namespace SoLoud
 		virtual unsigned int length();
 		virtual void seek(int aOffset);
 		virtual unsigned int pos();
+		virtual void seek64(int64_t aOffset);
 		virtual const unsigned char * getMemPtr();
 		virtual ~MemoryFile();
 		MemoryFile();

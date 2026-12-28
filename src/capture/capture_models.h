@@ -112,6 +112,25 @@ struct CaptureClockInfo
   uint64_t lastInputBufferHostTimeNanos = 0;
 };
 
+// How the running take's files are doing.
+struct CaptureHealthInfo
+{
+  // Frames written to the WAV file, overflow silence included. They reach the
+  // system with the next flush, up to about a second later.
+  uint64_t writtenFrames = 0;
+  // Input frames that did not fit in the writer's queue, and the silent
+  // frames written in their place so far.
+  uint64_t overflowFrames = 0;
+  uint64_t silenceFrames = 0;
+  // A write, seek or flush of the WAV file failed. Stays set.
+  bool writerFailed = false;
+  // The mirror file is being written.
+  bool mirrorActive = false;
+  // The mirror could not be started or a write to it failed: the file will
+  // not be kept. Stays set. False without a mirror.
+  bool mirrorFailed = false;
+};
+
 struct CapturePauseInfo
 {
   // Host time (same clock as the clock snapshot) when input stopped being

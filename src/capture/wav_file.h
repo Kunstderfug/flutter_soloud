@@ -7,21 +7,38 @@
 #include <string>
 #include <vector>
 
-// Bytes before the samples in a WAV written here.
-constexpr uint32_t captureWavHeaderBytes = 44;
+// Bytes before the samples in a WAV written here:
+//   0  "RIFF", RIFF size, "WAVE"
+//  12  "JUNK", 28, 28 zero bytes: room for the ds64 chunk of an RF64
+//  48  "fmt ", 16, the format
+//  72  "data", data size
+constexpr uint32_t captureWavHeaderBytes = 80;
+// The same in takes recorded before 27 Dec 2026, which have no JUNK chunk.
+constexpr uint32_t legacyCaptureWavHeaderBytes = 44;
 
 // The header of a WAV being recorded: 24-bit PCM or 32-bit float, with sizes
 // that finalizeCaptureWav() fills in at the end.
 bool writeCaptureWavHeader(FILE *file, unsigned int sampleRate,
                            unsigned int channels, unsigned int bitsPerSample);
-// Adds the RIFF pad byte after an odd number of data bytes, writes both sizes
+// Whether a take of this many data bytes is too large for the 32-bit sizes of
+// a RIFF header. The RIFF size also counts the header and the pad byte, so it
+// runs out up to 73 bytes before the data size does.
+bool captureWavNeedsRf64(uint64_t dataSizeBytes);
+// Adds the RIFF pad byte after an odd number of data bytes, writes the sizes
 // and flushes. The data size stays exact; only the RIFF size counts the pad.
-bool finalizeCaptureWav(FILE *file, uint64_t dataSizeBytes);
+// A take too large for RIFF becomes an RF64 (EBU Tech 3306) in place, for
+// which [sampleCount] is its length in frames. That takes three writes, in an
+// order that leaves a file CaptureWavReader reads in full if the app dies
+// between any two of them.
+bool finalizeCaptureWav(FILE *file, uint64_t dataSizeBytes,
+                        uint64_t sampleCount);
 
-// Reads mono or stereo 24-bit PCM or 32-bit float WAV files in chunks. Also
-// reads a take whose recording was cut short, where the sizes in the header
-// are still the ones written at the start: its audio runs to the end of the
-// file.
+// Reads mono or stereo 24-bit PCM or 32-bit float WAV files in chunks, RIFF or
+// RF64, of any size. Also reads a take whose recording was cut short, where the
+// sizes in the header are still the ones written at the start, and one cut
+// short while finalizeCaptureWav() was turning it into an RF64: its audio runs
+// to the end of the file. So does that of an older take of 4 GiB or more, whose
+// RIFF header could not hold its size.
 class CaptureWavReader
 {
 public:

@@ -120,6 +120,12 @@ void main() {
     await _waitForInput(0);
     await _sleep(300);
 
+    final live = soloud.captureHealth();
+    expect(live.writtenFrames, greaterThan(0));
+    expect(live.writerFailed, isFalse);
+    expect(live.mirrorActive, isTrue);
+    expect(live.mirrorFailed, isFalse);
+
     final pause = soloud.pauseCapture();
     expect(pause.flushed, isTrue);
     expect(pause.inputDeviceStopped, isTrue);
@@ -132,6 +138,11 @@ void main() {
     // block buffer until stop).
     expect(pause.mirrorFrameCount, pause.fileFrameCount);
     final atPause = File(p.wav).readAsBytesSync();
+    final health = soloud.captureHealth();
+    expect(health.writtenFrames, pause.fileFrameCount);
+    expect(health.overflowFrames, pause.writerOverflowFrames);
+    expect(health.silenceFrames, pause.writerSilenceFrames);
+    expect(health.mirrorActive, isTrue);
 
     final paused = soloud.captureClockSnapshot();
     expect(paused.paused, isTrue);

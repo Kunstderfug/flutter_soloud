@@ -107,6 +107,24 @@ void main() {
       expect(level.frameCount, 9600);
     });
 
+    test('health keeps each value in its place', () {
+      const health = SoLoudCaptureHealth(
+        writtenFrames: 0x200000000,
+        overflowFrames: 480,
+        silenceFrames: 240,
+        writerFailed: false,
+        mirrorActive: true,
+        mirrorFailed: false,
+      );
+
+      expect(health.writtenFrames, 0x200000000);
+      expect(health.overflowFrames, 480);
+      expect(health.silenceFrames, 240);
+      expect(health.writerFailed, isFalse);
+      expect(health.mirrorActive, isTrue);
+      expect(health.mirrorFailed, isFalse);
+    });
+
     test('clock estimates leave paused time out', () {
       const paused = SoLoudCaptureClockSnapshot(
         hostTimeNanos: 1_750_000_000,

@@ -260,6 +260,18 @@ extern "C"
       uint64_t *lastInputBufferEndFrame,
       uint64_t *lastInputBufferHostTimeNanos);
 
+  /// How the running take's files are doing, also while paused. Frames written
+  /// to the WAV file, input frames that did not fit in the writer's queue, the
+  /// silent frames written in their place, and 0 or 1 for: a write to the WAV
+  /// file failed, the mirror file is being written, the mirror could not be
+  /// started or a write to it failed. The failures stay set. Never waits for
+  /// the disk. Any thread may call it, but not while another one starts or
+  /// stops the take. invalidParameter when nothing is recording.
+  FFI_PLUGIN_EXPORT enum PlayerErrors
+  getCaptureHealth(uint64_t *writtenFrames, uint64_t *overflowFrames,
+                   uint64_t *silenceFrames, unsigned int *writerFailed,
+                   unsigned int *mirrorActive, unsigned int *mirrorFailed);
+
   /// Pause the capture session: no input is kept, the input device is
   /// stopped where it can be (releasing the microphone) and the WAV file is
   /// written out and flushed. Files stay open. A wrong state changes nothing.

@@ -91,7 +91,7 @@ Future<OutputBuffer> testInputCapture() async {
         'Overflow compensation did not preserve the capture duration',
       );
       assert(
-        wavFile.existsSync() && wavFile.lengthSync() > 44,
+        wavFile.existsSync() && wavFile.lengthSync() > 80,
         'The WAV safety recording is empty',
       );
 

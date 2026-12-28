@@ -517,3 +517,38 @@ final class SoLoudCaptureLevelSnapshot {
   /// Number of captured input frames at the time of the snapshot.
   final int frameCount;
 }
+
+/// How the running take's files are doing (`SoLoud.captureHealth()`).
+final class SoLoudCaptureHealth {
+  /// Create a capture health snapshot.
+  const SoLoudCaptureHealth({
+    required this.writtenFrames,
+    required this.overflowFrames,
+    required this.silenceFrames,
+    required this.writerFailed,
+    required this.mirrorActive,
+    required this.mirrorFailed,
+  });
+
+  /// Frames written to the WAV file so far, [silenceFrames] included.
+  final int writtenFrames;
+
+  /// Input frames lost because the disk was too slow and the writer's queue
+  /// was full.
+  final int overflowFrames;
+
+  /// Silent frames written in place of [overflowFrames] so far, so the take
+  /// keeps its timing.
+  final int silenceFrames;
+
+  /// Whether a write to the WAV file failed. Stays true for the session.
+  final bool writerFailed;
+
+  /// Whether the mirror file is being written.
+  final bool mirrorActive;
+
+  /// Whether the mirror could not be started or a write to it failed. The WAV
+  /// goes on without it. Stays true for the session, and is false when no
+  /// mirror was asked for.
+  final bool mirrorFailed;
+}

@@ -124,8 +124,8 @@ namespace SoLoud
 	{
 		std::vector<unsigned char> bytes;
 		// Where bytes[0] is in the file.
-		unsigned int start;
-		unsigned int fileLength;
+		uint64_t start;
+		uint64_t fileLength;
 		long long fileModified; // In seconds,
 		unsigned int fileModifiedNs; // and nanoseconds past them.
 		unsigned long long fileDevice;
@@ -149,7 +149,7 @@ namespace SoLoud
 	// past that is read on from the file, as a DiskFile reads it. length()
 	// is the longest the file has been seen to be, and asks the file
 	// nothing; currentLength(), and a read that reaches that length, ask it.
-	// With no head and no reader (the knob off, or a file of 2 GB or more)
+	// With no head and no reader (the knob off, or a file of 1 TiB or more)
 	// it is a DiskFile. Only one thread at a time may call it (the voice's,
 	// under the audio mutex). Its destructor never waits, and frees no ring:
 	// the reader lets go of the file and frees the ring by itself.
@@ -181,6 +181,11 @@ namespace SoLoud
 		virtual unsigned int currentLength();
 		virtual void seek(int aOffset);
 		virtual unsigned int pos();
+		// ###### flutter_soloud local patch (64-bit files) ######
+		virtual uint64_t length64();
+		virtual uint64_t currentLength64();
+		virtual void seek64(int64_t aOffset);
+		virtual uint64_t pos64();
 		// Whether a reader runs for it (one could be started, and the file
 		// is longer than its head).
 		bool isReadingAhead() const { return mState != nullptr; }
@@ -193,10 +198,10 @@ namespace SoLoud
 		result open_internal(const char *aFilename, std::shared_ptr<const ReadAheadHead> aHead,
 							 const WavStream *aSource, unsigned int aRingBytes);
 		unsigned int readFile_internal(unsigned char *aDst, unsigned int aBytes);
-		void copyFromRing_internal(unsigned char *aDst, unsigned int aOffset, unsigned int aBytes);
-		void requestFrom_internal(unsigned int aOffset);
-		void publishReadPos_internal(unsigned int aOffset);
-		void kick_internal(unsigned int aEnd);
+		void copyFromRing_internal(unsigned char *aDst, uint64_t aOffset, unsigned int aBytes);
+		void requestFrom_internal(uint64_t aOffset);
+		void publishReadPos_internal(uint64_t aOffset);
+		void kick_internal(uint64_t aEnd);
 		// Asks the file its size, and keeps it in mSeenLength if longer.
 		void refreshLength_internal();
 
@@ -206,21 +211,21 @@ namespace SoLoud
 		std::shared_ptr<const ReadAheadHead> mHead;
 		std::shared_ptr<ReadAheadState> mState;
 		// The bytes the head holds, [mHeadStart, mHeadEnd): none without one.
-		unsigned int mHeadStart;
-		unsigned int mHeadEnd;
+		uint64_t mHeadStart;
+		uint64_t mHeadEnd;
 		// The file's length when it opened: what the head and the reader
 		// hold. And its length as last seen: more once a read past it, or
 		// currentLength(), found the file grown (length() reports it).
-		unsigned int mLength;
-		unsigned int mSeenLength;
-		unsigned int mPos;
+		uint64_t mLength;
+		uint64_t mSeenLength;
+		uint64_t mPos;
 		bool mEof;
 		// The request this voice made last: its generation, and the offset
 		// the reader fills from.
 		unsigned int mGeneration;
-		unsigned int mBase;
+		uint64_t mBase;
 		// Where this voice told the reader it reads from.
-		unsigned int mReadPos;
+		uint64_t mReadPos;
 		// Whether the disk handle is at mPos already.
 		bool mDiskAtPos;
 	};
@@ -228,7 +233,7 @@ namespace SoLoud
 	class WavStreamInstance : public AudioSourceInstance
 	{
 		WavStream *mParent;
-		unsigned int mOffset;
+		uint64_t mOffset; // In frames.
 		File *mFile;
 		union codec
 		{
@@ -270,7 +275,9 @@ namespace SoLoud
 		char *mFilename;
 		File *mMemFile;
 		File *mStreamFile;
-		unsigned int mSampleCount;
+		// ###### flutter_soloud local patch (64-bit files) ######
+		// In frames, for each channel.
+		uint64_t mSampleCount;
 		// ###### flutter_soloud local patch (MP3 seek table) ######
 		// The seek table of an MP3: mMp3SeekPointCount drmp3_seek_point,
 		// built once by loadmp3() and bound to the decoder of every voice,
@@ -285,10 +292,10 @@ namespace SoLoud
 		// share (a voice keeps its own reference), and the file's length
 		// then. Null and 0 for a source not loaded from a file.
 		std::shared_ptr<const ReadAheadHead> mHead;
-		unsigned int mFileLength;
+		uint64_t mFileLength;
 		// Where the parser found the audio starts in the file (past its
 		// headers and tags), where a loop restarts; 0 if it doesn't say.
-		unsigned int mAudioStart;
+		uint64_t mAudioStart;
 		// The most its decoder may read for one mix, if more than usual: a
 		// FLAC's biggest frames, as many as 50 ms of its audio takes; an Ogg
 		// page at its biggest and the 4 KB read that finishes it. 0 if the
@@ -300,7 +307,7 @@ namespace SoLoud
 		// its head; and for a voice's file of aFileLength bytes whose head
 		// (none: 0) ends at aHeadEnd.
 		unsigned int readAheadBytes() const;
-		unsigned int readAheadBytes(unsigned int aFileLength, unsigned int aHeadEnd) const;
+		unsigned int readAheadBytes(uint64_t aFileLength, uint64_t aHeadEnd) const;
 		void readHead_internal(DiskFile &aFile);
 		void resetReadAhead_internal();
 

@@ -44,6 +44,10 @@ public:
     bool isRecording() const;
     PlayerErrors clockSnapshot(CaptureClockInfo *info) const;
     PlayerErrors levelSnapshot(CaptureLevelInfo *info);
+    // Reads only atomics that the writer thread publishes, so it never waits
+    // for the disk. Works while paused. Any thread may call it, but not while
+    // another one starts or stops the session.
+    PlayerErrors healthSnapshot(CaptureHealthInfo *info) const;
     double inputLatencySeconds() const;
     CaptureControlResult pause(CapturePauseInfo *info);
     CaptureControlResult resume(CaptureResumeInfo *info);

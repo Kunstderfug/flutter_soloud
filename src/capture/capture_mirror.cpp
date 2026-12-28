@@ -83,8 +83,8 @@ CaptureMirrorStatus CaptureMirror::prepare(const std::string &filePath,
     catch (...)
     {
     }
-    mActive = status == captureMirrorOk;
-    mFailed = !mActive;
+    mHealth.store(status == captureMirrorOk ? activeBit : failedBit,
+                  std::memory_order_release);
     return status;
 }
 
@@ -118,7 +118,7 @@ StudioCodecResult CaptureMirror::open(const std::string &filePath,
 
 bool CaptureMirror::encode(const float *samples, ma_uint32 frameCount)
 {
-    if (!mActive || samples == nullptr || frameCount == 0)
+    if (!active() || samples == nullptr || frameCount == 0)
         return true;
     bool succeeded = false;
     // Runs on the writer thread, where an exception would end the app.
@@ -149,7 +149,7 @@ bool CaptureMirror::encode(const float *samples, ma_uint32 frameCount)
 
 bool CaptureMirror::encodePcm24(const int32_t *samples, ma_uint32 frameCount)
 {
-    if (!mActive || samples == nullptr || frameCount == 0)
+    if (!active() || samples == nullptr || frameCount == 0)
         return true;
     bool succeeded = false;
     try
@@ -174,13 +174,13 @@ bool CaptureMirror::finishEncode(bool succeeded, ma_uint32 frameCount)
     if (succeeded)
         mFrameCount += frameCount;
     else
-        mFailed = true;
+        mHealth.fetch_or(failedBit, std::memory_order_release);
     return succeeded;
 }
 
 bool CaptureMirror::flush()
 {
-    if (!mActive)
+    if (!active())
         return true;
     bool succeeded = false;
     if (mFormat == captureMirrorFlac)
@@ -190,14 +190,14 @@ bool CaptureMirror::flush()
     else
         succeeded = flushWavPackCaptureMirror(mWavPack);
     if (!succeeded)
-        mFailed = true;
+        mHealth.fetch_or(failedBit, std::memory_order_release);
     return succeeded;
 }
 
 bool CaptureMirror::finish(bool deleteOutput)
 {
-    bool kept = !deleteOutput && !mFailed;
-    if (mActive)
+    bool kept = !deleteOutput && !failed();
+    if (active())
     {
         if (kept)
             kept = closeKeeping();
@@ -205,7 +205,7 @@ bool CaptureMirror::finish(bool deleteOutput)
             discard();
     }
     mWavPack = nullptr;
-    mActive = false;
+    mHealth.fetch_and(~activeBit, std::memory_order_release);
     return kept;
 }
 
@@ -234,7 +234,7 @@ void CaptureMirror::reset()
     mFormat = captureMirrorNone;
     mBitsPerSample = 0;
     mChannels = 0;
-    mFailed = false;
+    mHealth.store(0, std::memory_order_release);
     mTakesPcm24 = false;
     mIntBuffer.clear();
     mFrameCount = 0;

@@ -9,14 +9,17 @@
 #include "../../src/soloud/src/backend/miniaudio/miniaudio.h"
 #include "../support/out_of_memory_allocator.h"
 
+#include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <csignal>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <iostream>
 #include <memory>
 #include <string>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
@@ -545,7 +548,7 @@ namespace
         const std::vector<float> samples(88200);
         CHECK(fwrite(samples.data(), 4, samples.size(), file) ==
               samples.size());
-        CHECK(finalizeCaptureWav(file, samples.size() * 4));
+        CHECK(finalizeCaptureWav(file, samples.size() * 4, samples.size()));
         CHECK(fclose(file) == 0);
         std::string bytes = readFile(name);
         unsigned int hash = 0;
@@ -553,6 +556,103 @@ namespace
                       reinterpret_cast<unsigned char *>(&bytes[0]),
                       static_cast<int>(bytes.size()), true, &hash) == noError);
         return hash;
+    }
+
+    struct Health
+    {
+        uint64_t written = 0, overflow = 0, silence = 0;
+        unsigned int writerFailed = 7, mirrorActive = 7, mirrorFailed = 7;
+    };
+
+    PlayerErrors readHealth(Health *health)
+    {
+        return getCaptureHealth(&health->written, &health->overflow,
+                                &health->silence, &health->writerFailed,
+                                &health->mirrorActive, &health->mirrorFailed);
+    }
+
+    std::atomic<bool> gMirrorDiskFull{false};
+
+    int mirrorDiskFull(StudioFileOperation operation)
+    {
+        return gMirrorDiskFull && (operation == studioFileWrite ||
+                                   operation == studioFileFlush)
+                   ? ENOSPC
+                   : 0;
+    }
+
+    // getCaptureHealth() while a take records, asked by a thread that is not
+    // the session's: a mirror and then a WAV whose disk fills up show at once,
+    // not only when the take stops.
+    void testLiveHealth()
+    {
+        removeTake();
+        Health health;
+        CHECK(readHealth(&health) == invalidParameter);
+        CHECK(health.writerFailed == 7); // Nothing is written on an error.
+
+        studioFileFaultForTesting = mirrorDiskFull;
+        CHECK(startTake(Request{}) == noError);
+        std::atomic<bool> done{false};
+        std::atomic<bool> recorded{false}, mirrorGone{false}, writerGone{false};
+        std::thread reader([&] {
+            uint64_t written = 0;
+            while (!done)
+            {
+                Health now;
+                CHECK(readHealth(&now) == noError);
+                CHECK(now.written >= written);
+                written = now.written;
+                CHECK(now.mirrorActive + now.mirrorFailed == 1);
+                CHECK(now.mirrorFailed == 1 || !mirrorGone);
+                CHECK(now.writerFailed == 1 || !writerGone);
+                recorded = written > 0;
+                mirrorGone = now.mirrorFailed == 1;
+                writerGone = now.writerFailed == 1;
+                std::this_thread::sleep_for(std::chrono::microseconds(200));
+            }
+        });
+        const auto waitFor = [](const std::atomic<bool> &seen) {
+            for (int i = 0; i < 5000 && !seen; ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            CHECK(seen);
+        };
+        waitFor(recorded);
+        CHECK(!mirrorGone);
+        CHECK(!writerGone);
+        CHECK(readHealth(&health) == noError);
+        CHECK(health.writerFailed == 0);
+        CHECK(health.mirrorActive == 1);
+        CHECK(health.mirrorFailed == 0);
+
+        gMirrorDiskFull = true;
+        waitFor(mirrorGone);
+        CHECK(!writerGone);
+
+        // No file of this process may grow from here on, as on a full disk.
+        rlimit before{};
+        CHECK(getrlimit(RLIMIT_FSIZE, &before) == 0);
+        rlimit full = before;
+        full.rlim_cur = 1;
+        signal(SIGXFSZ, SIG_IGN);
+        CHECK(setrlimit(RLIMIT_FSIZE, &full) == 0);
+        waitFor(writerGone);
+        CHECK(setrlimit(RLIMIT_FSIZE, &before) == 0);
+        done = true;
+        reader.join();
+        CHECK(cancelCapture() == noError);
+        gMirrorDiskFull = false;
+        studioFileFaultForTesting = openFault;
+        CHECK(readHealth(&health) == invalidParameter);
+        removeTake();
+
+        // The next take starts healthy, also one without a mirror.
+        CHECK(startTake(Request{}) == noError);
+        CHECK(readHealth(&health) == noError);
+        CHECK(health.writerFailed == 0 && health.mirrorActive == 1 &&
+              health.mirrorFailed == 0);
+        CHECK(cancelCapture() == noError);
+        removeTake();
     }
 
     template <typename Test>
@@ -578,6 +678,7 @@ int main(int argc, char **argv)
     run("replaced files survive", testReplacedFilesSurvive);
     run("moved folder", testMovedFolder);
     run("voice gone before playback", testVoiceGoneBeforePlayback);
+    run("live health", testLiveHealth);
     run("no memory", [] { testNoMemory(Request{}); });
     run("no memory while playing", [] {
         Request request;

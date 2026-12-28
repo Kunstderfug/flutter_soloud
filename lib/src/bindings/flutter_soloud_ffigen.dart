@@ -857,6 +857,51 @@ PlayerErrors getCaptureClockSnapshotWithPause(
   );
 }
 
+/// How the running take's files are doing, also while paused. Frames written
+/// to the WAV file, input frames that did not fit in the writer's queue, the
+/// silent frames written in their place, and 0 or 1 for: a write to the WAV
+/// file failed, the mirror file is being written, the mirror could not be
+/// started or a write to it failed. The failures stay set. Never waits for
+/// the disk. invalidParameter when nothing is recording.
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+  )
+>(symbol: 'getCaptureHealth')
+external int _getCaptureHealth(
+  ffi.Pointer<ffi.Uint64> writtenFrames,
+  ffi.Pointer<ffi.Uint64> overflowFrames,
+  ffi.Pointer<ffi.Uint64> silenceFrames,
+  ffi.Pointer<ffi.UnsignedInt> writerFailed,
+  ffi.Pointer<ffi.UnsignedInt> mirrorActive,
+  ffi.Pointer<ffi.UnsignedInt> mirrorFailed,
+);
+
+PlayerErrors getCaptureHealth(
+  ffi.Pointer<ffi.Uint64> writtenFrames,
+  ffi.Pointer<ffi.Uint64> overflowFrames,
+  ffi.Pointer<ffi.Uint64> silenceFrames,
+  ffi.Pointer<ffi.UnsignedInt> writerFailed,
+  ffi.Pointer<ffi.UnsignedInt> mirrorActive,
+  ffi.Pointer<ffi.UnsignedInt> mirrorFailed,
+) {
+  return PlayerErrors.fromValue(
+    _getCaptureHealth(
+      writtenFrames,
+      overflowFrames,
+      silenceFrames,
+      writerFailed,
+      mirrorActive,
+      mirrorFailed,
+    ),
+  );
+}
+
 /// Input latency of the active capture session in seconds: how long sound
 /// at the microphone takes to reach the end of the buffer handed to the
 /// capture callback. 0 when nothing is recording or the back end does not

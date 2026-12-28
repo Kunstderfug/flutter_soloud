@@ -34,10 +34,43 @@ distribution.
 #include <windows.h>
 #include <io.h>
 #include <fcntl.h>
+#else
+#include <sys/types.h>
 #endif
 
 namespace SoLoud
 {
+	// ###### flutter_soloud local patch (64-bit files) ######
+	// ftell() and fseek() take a long, which is 32 bits on Windows and on
+	// 32-bit systems. False when the position was not changed: a system whose
+	// off_t is 32 bits (32-bit Android) cannot reach past 2 GiB.
+	static bool seekHandle(FILE *aFile, int64_t aOffset, int aOrigin)
+	{
+#ifdef _WIN32
+		return _fseeki64(aFile, aOffset, aOrigin) == 0;
+#else
+		const off_t offset = (off_t)aOffset;
+		if ((int64_t)offset != aOffset)
+			return false;
+		return fseeko(aFile, offset, aOrigin) == 0;
+#endif
+	}
+
+	// -1 when the position is not known.
+	static int64_t tellHandle(FILE *aFile)
+	{
+#ifdef _WIN32
+		return _ftelli64(aFile);
+#else
+		return (int64_t)ftello(aFile);
+#endif
+	}
+
+	static unsigned int saturate32(uint64_t aValue)
+	{
+		return aValue > 0xFFFFFFFFu ? 0xFFFFFFFFu : (unsigned int)aValue;
+	}
+
 	unsigned int File::read8()
 	{
 		unsigned char d = 0;
@@ -78,16 +111,27 @@ mFileHandle(fp)
 
 	unsigned int DiskFile::length()
 	{
+		return saturate32(length64());
+	}
+
+	uint64_t DiskFile::length64()
+	{
 		if (!mFileHandle)
 			return 0;
-		unsigned int pos = (unsigned int)ftell(mFileHandle);
-		fseek(mFileHandle, 0, SEEK_END);
-		unsigned int len = (unsigned int)ftell(mFileHandle);
-		fseek(mFileHandle, pos, SEEK_SET);
-		return len;
+		const int64_t pos = tellHandle(mFileHandle);
+		if (pos < 0 || !seekHandle(mFileHandle, 0, SEEK_END))
+			return 0;
+		const int64_t len = tellHandle(mFileHandle);
+		seekHandle(mFileHandle, pos, SEEK_SET);
+		return len < 0 ? 0 : (uint64_t)len;
 	}
 
 	void DiskFile::seek(int aOffset)
+	{
+		seek64(aOffset);
+	}
+
+	void DiskFile::seek64(int64_t aOffset)
 	{
 		if (!mFileHandle)
 			return;
@@ -96,14 +140,20 @@ mFileHandle(fp)
 		// that on POSIX, but the Windows C runtime moves the position.
 		if (aOffset < 0)
 			return;
-		fseek(mFileHandle, aOffset, SEEK_SET);
+		seekHandle(mFileHandle, aOffset, SEEK_SET);
 	}
 
 	unsigned int DiskFile::pos()
 	{
+		return saturate32(pos64());
+	}
+
+	uint64_t DiskFile::pos64()
+	{
 		if (!mFileHandle)
 			return 0;
-		return (unsigned int)ftell(mFileHandle);
+		const int64_t pos = tellHandle(mFileHandle);
+		return pos < 0 ? 0 : (uint64_t)pos;
 	}
 
 	FILE *DiskFile::getFilePtr()
@@ -199,6 +249,13 @@ mFileHandle(fp)
 			mOffset = mDataLength;
 	}
 
+	void MemoryFile::seek64(int64_t aOffset)
+	{
+		if (aOffset < 0)
+			return;
+		mOffset = aOffset > (int64_t)mDataLength ? mDataLength : (unsigned int)aOffset;
+	}
+
 	unsigned int MemoryFile::pos()
 	{
 		return mOffset;
@@ -272,7 +329,13 @@ mFileHandle(fp)
 		if (res != SO_NO_ERROR)
 			return res;
 
-		unsigned int len = df.length();
+		// ###### flutter_soloud local patch (64-bit files) ######
+		// A MemoryFile holds less than 4 GiB: a larger file is refused, not
+		// cut short.
+		const uint64_t fileLength = df.length64();
+		if (fileLength > 0xFFFFFFFFu)
+			return OUT_OF_MEMORY;
+		unsigned int len = (unsigned int)fileLength;
 		mDataPtr = new unsigned char[len];
 		if (mDataPtr == NULL)
 			return OUT_OF_MEMORY;
@@ -294,7 +357,10 @@ mFileHandle(fp)
 		mOffset = 0;
 		mDataOwned = false;
 
-		unsigned int len = aFile->length();
+		const uint64_t fileLength = aFile->length64();
+		if (fileLength > 0xFFFFFFFFu)
+			return OUT_OF_MEMORY;
+		unsigned int len = (unsigned int)fileLength;
 		mDataPtr = new unsigned char[len];
 		if (mDataPtr == NULL)
 			return OUT_OF_MEMORY;

@@ -197,6 +197,10 @@ mixin _FlutterSoLoudForkApi {
   ({PlayerErrors error, SoLoudCaptureLevelSnapshot? result})
   getCaptureLevelSnapshot();
 
+  /// How the files of the active capture session are doing.
+  @mustBeOverridden
+  ({PlayerErrors error, SoLoudCaptureHealth? result}) getCaptureHealth();
+
   /// Input latency of the active capture session in seconds; 0 when nothing
   /// is recording or the back end does not report it.
   @mustBeOverridden

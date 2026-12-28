@@ -225,6 +225,19 @@ CASE("retireDartCallbacksFinalizer") {
 }
 
 // --- mixer capture ----------------------------------------------------------
+CASE("getCaptureHealth") {
+  uint64_t frames = 0;
+  unsigned int flag = 0;
+  // No take is being recorded, so valid arguments are an error too.
+  ERR(getCaptureHealth(&frames, &frames, &frames, &flag, &flag, &flag));
+  ERR(getCaptureHealth(nullptr, nullptr, nullptr, nullptr, nullptr, nullptr));
+  ERR(getCaptureHealth(nullptr, &frames, &frames, &flag, &flag, &flag));
+  ERR(getCaptureHealth(&frames, nullptr, &frames, &flag, &flag, &flag));
+  ERR(getCaptureHealth(&frames, &frames, nullptr, &flag, &flag, &flag));
+  ERR(getCaptureHealth(&frames, &frames, &frames, nullptr, &flag, &flag));
+  ERR(getCaptureHealth(&frames, &frames, &frames, &flag, nullptr, &flag));
+  ERR(getCaptureHealth(&frames, &frames, &frames, &flag, &flag, nullptr));
+}
 CASE("startMixerCapture") {
   ERR(startMixerCapture(-1, 44100, 2, 4096, 1024, 0));
   ERR(startMixerCapture(99, 44100, 2, 4096, 1024, 0));

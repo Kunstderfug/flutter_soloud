@@ -103,8 +103,10 @@ private:
     // mirror failed.
     std::atomic<uint64_t> mMirrorFrames{0};
 
-    // Files are flushed about once a second, so a crash loses at most that
-    // much. Writer thread only.
+    // Files are handed to the system (fflush) about once a second while the
+    // disk keeps up, so a crash of the app loses about that much. They are not
+    // forced onto the disk (no fsync), so a power cut, or a disk that stops
+    // answering, can lose more. Writer thread only.
     std::chrono::milliseconds mFlushInterval{1000};
     std::chrono::steady_clock::time_point mLastFlush;
     bool mUnflushedFrames = false;

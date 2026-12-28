@@ -34,9 +34,36 @@ namespace
         return writeBytes(file, bytes, sizeof(bytes));
     }
 
-    uint32_t clampWavSize(uint64_t value)
+    void putU32le(uint8_t *bytes, uint32_t value)
     {
-        return value > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(value);
+        for (int i = 0; i < 4; ++i)
+            bytes[i] = static_cast<uint8_t>(value >> (8 * i));
+    }
+
+    void putU64le(uint8_t *bytes, uint64_t value)
+    {
+        putU32le(bytes, static_cast<uint32_t>(value));
+        putU32le(bytes + 4, static_cast<uint32_t>(value >> 32));
+    }
+
+    // Where the fields finalizeCaptureWav() fills in are (see wav_file.h).
+    constexpr int64_t riffSizeOffset = 4;
+    constexpr int64_t junkChunkOffset = 12;
+    constexpr int64_t dataSizeOffset = captureWavHeaderBytes - 4;
+    // The sizes and the table length of a ds64 chunk with an empty table.
+    constexpr uint32_t ds64Bytes = 28;
+
+    // On its way to the system before the next write starts.
+    bool writeAt(FILE *file, int64_t offset, const void *data, size_t size)
+    {
+        return seekStudioFile(file, offset, SEEK_SET) &&
+               writeBytes(file, data, size) && fflush(file) == 0;
+    }
+
+    // The RIFF size of a finished take: all after its own field, pad included.
+    uint64_t captureRiffSize(uint64_t dataSizeBytes)
+    {
+        return dataSizeBytes + (dataSizeBytes & 1) + captureWavHeaderBytes - 8;
     }
 
     uint32_t readU16le(const uint8_t *bytes)
@@ -49,6 +76,12 @@ namespace
     {
         return readU16le(bytes) | (readU16le(bytes + 2) << 16);
     }
+
+    uint64_t readU64le(const uint8_t *bytes)
+    {
+        return readU32le(bytes) |
+               (static_cast<uint64_t>(readU32le(bytes + 4)) << 32);
+    }
 }
 
 bool writeCaptureWavHeader(FILE *file, unsigned int sampleRate,
@@ -59,9 +92,13 @@ bool writeCaptureWavHeader(FILE *file, unsigned int sampleRate,
         return false;
     const auto blockAlign =
         static_cast<uint16_t>(channels * (bitsPerSample / 8));
+    const uint8_t junk[ds64Bytes] = {};
     return writeBytes(file, "RIFF", 4) &&
            writeU32le(file, captureWavHeaderBytes - 8) &&
-           writeBytes(file, "WAVE", 4) && writeBytes(file, "fmt ", 4) &&
+           writeBytes(file, "WAVE", 4) && writeBytes(file, "JUNK", 4) &&
+           writeU32le(file, ds64Bytes) &&
+           writeBytes(file, junk, sizeof(junk)) &&
+           writeBytes(file, "fmt ", 4) &&
            writeU32le(file, 16) &&
            writeU16le(file, bitsPerSample == 32 ? 3 : 1) &&
            writeU16le(file, static_cast<uint16_t>(channels)) &&
@@ -72,23 +109,48 @@ bool writeCaptureWavHeader(FILE *file, unsigned int sampleRate,
            writeBytes(file, "data", 4) && writeU32le(file, 0);
 }
 
-bool finalizeCaptureWav(FILE *file, uint64_t dataSizeBytes)
+bool captureWavNeedsRf64(uint64_t dataSizeBytes)
+{
+    return dataSizeBytes > UINT32_MAX ||
+           captureRiffSize(dataSizeBytes) > UINT32_MAX;
+}
+
+bool finalizeCaptureWav(FILE *file, uint64_t dataSizeBytes,
+                        uint64_t sampleCount)
 {
     if (file == nullptr)
         return false;
     bool succeeded = seekStudioFile(file, 0, SEEK_END);
-    const uint64_t pad = dataSizeBytes & 1;
-    if (pad != 0)
+    if ((dataSizeBytes & 1) != 0)
     {
         const unsigned char zero = 0;
         succeeded = writeBytes(file, &zero, 1) && succeeded;
     }
-    succeeded = seekStudioFile(file, 40, SEEK_SET) && succeeded;
-    succeeded = writeU32le(file, clampWavSize(dataSizeBytes)) && succeeded;
-    succeeded = seekStudioFile(file, 4, SEEK_SET) && succeeded;
-    succeeded = writeU32le(file, clampWavSize(dataSizeBytes + pad +
-                                              captureWavHeaderBytes - 8)) &&
-                succeeded;
+    const uint64_t riffSize = captureRiffSize(dataSizeBytes);
+    if (!captureWavNeedsRf64(dataSizeBytes))
+    {
+        uint8_t size[4];
+        putU32le(size, static_cast<uint32_t>(dataSizeBytes));
+        succeeded = writeAt(file, dataSizeOffset, size, 4) && succeeded;
+        putU32le(size, static_cast<uint32_t>(riffSize));
+        succeeded = writeAt(file, riffSizeOffset, size, 4) && succeeded;
+    }
+    else
+    {
+        // The 64-bit sizes first, then the data size that points to them, and
+        // the RF64 tag last. Each needs the one before it, so a write that
+        // fails ends the change there: CaptureWavReader still reads the file.
+        uint8_t ds64[8 + ds64Bytes] = {'d', 's', '6', '4'};
+        putU32le(ds64 + 4, ds64Bytes);
+        putU64le(ds64 + 8, riffSize);
+        putU64le(ds64 + 16, dataSizeBytes);
+        putU64le(ds64 + 24, sampleCount);
+        const uint8_t inDs64[4] = {0xff, 0xff, 0xff, 0xff};
+        const uint8_t rf64[8] = {'R', 'F', '6', '4', 0xff, 0xff, 0xff, 0xff};
+        succeeded = writeAt(file, junkChunkOffset, ds64, sizeof(ds64)) &&
+                    writeAt(file, dataSizeOffset, inDs64, sizeof(inDs64)) &&
+                    writeAt(file, 0, rf64, sizeof(rf64)) && succeeded;
+    }
     succeeded = seekStudioFile(file, 0, SEEK_END) && succeeded;
     succeeded = fflush(file) == 0 && succeeded;
     return succeeded;
@@ -127,10 +189,17 @@ StudioCodecResult CaptureWavReader::open(const std::string &path)
     StudioCodecResult result = readExact(riff, sizeof(riff));
     if (result != studioCodecOk)
         return result;
-    if (memcmp(riff, "RIFF", 4) != 0 || memcmp(riff + 8, "WAVE", 4) != 0)
+    const bool rf64 = memcmp(riff, "RF64", 4) == 0;
+    if ((!rf64 && memcmp(riff, "RIFF", 4) != 0) ||
+        memcmp(riff + 8, "WAVE", 4) != 0)
         return studioCodecDamagedAudio;
+    const uint32_t riffSize = readU32le(riff + 4);
 
     bool formatSeen = false;
+    bool firstChunk = true;
+    // An RF64's data size, from its ds64 chunk.
+    uint64_t rf64DataBytes = 0;
+    bool ds64Seen = false;
     int64_t position = sizeof(riff);
     while (true)
     {
@@ -141,6 +210,31 @@ StudioCodecResult CaptureWavReader::open(const std::string &path)
         position += sizeof(chunk);
         const uint32_t size = readU32le(chunk + 4);
 
+        // An RF64 starts with its ds64 chunk. The one exception is the room
+        // left for it in a take's own header, which finalizeCaptureWav() never
+        // leaves, but a power cut that kept only some of its writes can.
+        // In a RIFF, a ds64 chunk is a change to RF64 that was cut short: it
+        // is skipped, and the sizes below say that the audio runs to the end.
+        if (rf64 && firstChunk)
+        {
+            if (memcmp(chunk, "ds64", 4) == 0)
+            {
+                uint8_t sizes[ds64Bytes];
+                if (size < sizeof(sizes))
+                    return studioCodecDamagedAudio;
+                result = readExact(sizes, sizeof(sizes));
+                if (result != studioCodecOk)
+                    return result;
+                rf64DataBytes = readU64le(sizes + 8);
+                ds64Seen = true;
+            }
+            else if (memcmp(chunk, "JUNK", 4) != 0 || size != ds64Bytes)
+            {
+                return studioCodecDamagedAudio;
+            }
+        }
+        firstChunk = false;
+
         if (memcmp(chunk, "data", 4) == 0)
         {
             if (!formatSeen)
@@ -148,14 +242,20 @@ StudioCodecResult CaptureWavReader::open(const std::string &path)
             const auto available = static_cast<uint64_t>(fileSize - position);
             const uint64_t blockAlign =
                 static_cast<uint64_t>(mChannels) * mBytesPerSample;
+            const bool sizeUnset = size == 0 || size == UINT32_MAX;
             // Still the header written at the start of a recording, or a size
             // too large for the field: the audio runs to the end of the file.
             const bool unfinished =
-                size == 0 && readU32le(riff + 4) == captureWavHeaderBytes - 8;
+                size == 0 && (rf64 ? !ds64Seen
+                                   : riffSize == captureWavHeaderBytes - 8 ||
+                                         riffSize ==
+                                             legacyCaptureWavHeaderBytes - 8);
             uint64_t dataBytes = size;
-            if (unfinished || size == UINT32_MAX)
+            if (rf64DataBytes != 0 && sizeUnset)
+                dataBytes = rf64DataBytes;
+            else if (unfinished || size == UINT32_MAX)
                 dataBytes = available - available % blockAlign;
-            else if (size > available || size % blockAlign != 0)
+            if (dataBytes > available || dataBytes % blockAlign != 0)
                 return studioCodecDamagedAudio;
             mFrameCount = dataBytes / blockAlign;
             mFramesLeft = mFrameCount;

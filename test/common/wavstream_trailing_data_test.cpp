@@ -140,7 +140,7 @@ Played playTheEnd(SoLoud::WavStream &source, CountingFile *counting) {
     std::unique_ptr<SoLoud::AudioSourceInstance> voice(source.createInstance());
     voice->init(source, 0);
     const double rate = source.mBaseSamplerate;
-    const unsigned int start = source.mSampleCount > 3 * rate ? source.mSampleCount - (unsigned int)(3 * rate) : 0;
+    const uint64_t start = source.mSampleCount > 3 * rate ? source.mSampleCount - (uint64_t)(3 * rate) : 0;
     std::vector<float> scratch(kBlock * MAX_CHANNELS);
     // A quarter frame past [start]: the seek rounds to the nearest frame.
     voice->seek((start + 0.25) / rate, scratch.data(), (unsigned int)scratch.size());
@@ -208,8 +208,8 @@ void testStaleXingSize() {
     EXPECT(source.loadMem(bytes.data(), (unsigned int)bytes.size(), true, true) == SoLoud::SO_NO_ERROR,
            "MP3 with an inaccurate Xing size loads");
     const auto audio = playTheEnd(source, nullptr);
-    EXPECT(audio.frames == source.mSampleCount && audio.ended, "stale Xing size cut audio at %llu of %u",
-           audio.frames, source.mSampleCount);
+    EXPECT(audio.frames == source.mSampleCount && audio.ended, "stale Xing size cut audio at %llu of %llu",
+           audio.frames, (unsigned long long)source.mSampleCount);
 }
 
 // A stale byte count can also land on zeros inside a frame. The frames go
@@ -226,15 +226,15 @@ void testZerosInsideAFrame() {
     EXPECT(fromDisk.load(path.c_str()) == SoLoud::SO_NO_ERROR, "the MP3 loads from disk");
     const Played disk = playTheEnd(fromDisk, nullptr);
     EXPECT(disk.frames == fromDisk.mSampleCount && disk.ended,
-           "zeros inside a frame, from disk: played %llu of %u frames, ended %d", disk.frames,
-           fromDisk.mSampleCount, disk.ended);
+           "zeros inside a frame, from disk: played %llu of %llu frames, ended %d", disk.frames,
+           (unsigned long long)fromDisk.mSampleCount, disk.ended);
     SoLoud::WavStream inMemory;
     EXPECT(inMemory.loadMem(bytes.data(), (unsigned int)bytes.size(), true, true) == SoLoud::SO_NO_ERROR,
            "the MP3 loads into memory");
     const Played memory = playTheEnd(inMemory, nullptr);
     EXPECT(memory.frames == inMemory.mSampleCount && memory.ended,
-           "zeros inside a frame, from memory: played %llu of %u frames, ended %d", memory.frames,
-           inMemory.mSampleCount, memory.ended);
+           "zeros inside a frame, from memory: played %llu of %llu frames, ended %d", memory.frames,
+           (unsigned long long)inMemory.mSampleCount, memory.ended);
 }
 
 void testFile(const std::string &asset, Tail tail) {
@@ -272,30 +272,30 @@ void testFile(const std::string &asset, Tail tail) {
     // few short of the file's alone: minimp3 drops a last frame that is not
     // followed by another frame's header.
     if (tail != Tail::Zeros)
-        EXPECT(throughFile.mSampleCount == plain.mSampleCount, "%s: a count of %u, not %u", what.c_str(),
-               throughFile.mSampleCount, plain.mSampleCount);
+        EXPECT(throughFile.mSampleCount == plain.mSampleCount, "%s: a count of %llu, not %llu", what.c_str(),
+               (unsigned long long)throughFile.mSampleCount, (unsigned long long)plain.mSampleCount);
     const Played viaFile = playTheEnd(throughFile, &counting);
     std::printf("  %-60s read %llu bytes past the audio, at most %llu in one call\n", what.c_str(),
                 counting.pastTheAudio, viaFile.mostInACall);
     EXPECT(counting.pastTheAudio <= kMostPastTheAudio, "%s: the voice read %llu bytes past the audio", what.c_str(),
            counting.pastTheAudio);
-    EXPECT(viaFile.frames == throughFile.mSampleCount, "%s: played %llu of %u frames", what.c_str(), viaFile.frames,
-           throughFile.mSampleCount);
+    EXPECT(viaFile.frames == throughFile.mSampleCount, "%s: played %llu of %llu frames", what.c_str(), viaFile.frames,
+           (unsigned long long)throughFile.mSampleCount);
     EXPECT(viaFile.ended, "%s: the voice ended", what.c_str());
 
     SoLoud::WavStream fromDisk;
     EXPECT(fromDisk.load(path.c_str()) == SoLoud::SO_NO_ERROR, "%s: loads from disk", what.c_str());
     const Played disk = playTheEnd(fromDisk, nullptr);
-    EXPECT(disk.frames == fromDisk.mSampleCount && disk.ended, "%s from disk: played %llu of %u frames, ended %d",
-           what.c_str(), disk.frames, fromDisk.mSampleCount, disk.ended);
+    EXPECT(disk.frames == fromDisk.mSampleCount && disk.ended, "%s from disk: played %llu of %llu frames, ended %d",
+           what.c_str(), disk.frames, (unsigned long long)fromDisk.mSampleCount, disk.ended);
 
     SoLoud::WavStream inMemory;
     EXPECT(inMemory.loadMem(bytes.data(), (unsigned int)bytes.size(), true, true) == SoLoud::SO_NO_ERROR,
            "%s: loads into memory", what.c_str());
     const Played memory = playTheEnd(inMemory, nullptr);
     EXPECT(memory.frames == inMemory.mSampleCount && memory.ended,
-           "%s from memory: played %llu of %u frames, ended %d", what.c_str(), memory.frames, inMemory.mSampleCount,
-           memory.ended);
+           "%s from memory: played %llu of %llu frames, ended %d", what.c_str(), memory.frames,
+           (unsigned long long)inMemory.mSampleCount, memory.ended);
 }
 
 } // namespace

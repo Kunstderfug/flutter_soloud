@@ -672,6 +672,34 @@ mixin _FlutterSoLoudFfiFork on FlutterSoLoud {
   }
 
   @override
+  ({PlayerErrors error, SoLoudCaptureHealth? result}) getCaptureHealth() {
+    final frames = calloc<ffi.Uint64>(3);
+    final flags = calloc<ffi.UnsignedInt>(3);
+    final error = native.getCaptureHealth(
+      frames,
+      frames + 1,
+      frames + 2,
+      flags,
+      flags + 1,
+      flags + 2,
+    );
+    final result = error == native.PlayerErrors.noError
+        ? SoLoudCaptureHealth(
+            writtenFrames: frames[0],
+            overflowFrames: frames[1],
+            silenceFrames: frames[2],
+            writerFailed: flags[0] != 0,
+            mirrorActive: flags[1] != 0,
+            mirrorFailed: flags[2] != 0,
+          )
+        : null;
+    calloc
+      ..free(frames)
+      ..free(flags);
+    return (error: PlayerErrors.values[error.value], result: result);
+  }
+
+  @override
   ({PlayerErrors error, double seconds}) getCaptureInputLatency() {
     final seconds = calloc<ffi.Double>();
     final error = native.getCaptureInputLatency(seconds);

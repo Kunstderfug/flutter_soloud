@@ -466,7 +466,7 @@ PlayerErrors CaptureSession::stop(CaptureStopInfo *info)
     if (mirrorFormat != captureMirrorNone)
         mirrorSucceeded =
             mMirror.finish(!mirrorSucceeded) && mirrorSucceeded;
-    const bool wavFinalized = finalizeCaptureWav(mFile, dataBytes);
+    const bool wavFinalized = finalizeCaptureWav(mFile, dataBytes, writerStats.frameCount);
     const bool wavClosed = fclose(mFile) == 0;
 
     info->sampleRate = mSampleRate;
@@ -560,6 +560,21 @@ PlayerErrors CaptureSession::levelSnapshot(CaptureLevelInfo *info)
     info->peakSinceLastRead = intervalPeak > 0.0f ? intervalPeak : peak;
     info->heldPeak = mHeldPeak.load();
     info->frameCount = mFrameCount.load();
+    return noError;
+}
+
+PlayerErrors CaptureSession::healthSnapshot(CaptureHealthInfo *info) const
+{
+    if (!mRecording || info == nullptr)
+        return invalidParameter;
+    const CaptureWriterStats writer = mWriter.stats();
+    const CaptureMirror::Health mirror = mMirror.health();
+    info->writtenFrames = writer.frameCount;
+    info->overflowFrames = writer.overflowFrames;
+    info->silenceFrames = writer.silenceFrames;
+    info->writerFailed = writer.failed;
+    info->mirrorActive = mirror.active;
+    info->mirrorFailed = mirror.failed;
     return noError;
 }
 
@@ -760,6 +775,11 @@ PlayerErrors Player::getCaptureClockSnapshot(CaptureClockInfo *info) const
 PlayerErrors Player::getCaptureLevelSnapshot(CaptureLevelInfo *info)
 {
     return mCaptureSession->levelSnapshot(info);
+}
+
+PlayerErrors Player::getCaptureHealth(CaptureHealthInfo *info) const
+{
+    return mCaptureSession->healthSnapshot(info);
 }
 
 double Player::getCaptureInputLatency() const

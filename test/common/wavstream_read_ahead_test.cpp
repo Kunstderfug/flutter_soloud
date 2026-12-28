@@ -1194,8 +1194,8 @@ void testTrailingTag(const std::string &path, Trailing trailing) {
     // file's alone: minimp3 drops a last frame that isn't followed by
     // another's header.
     if (trailing != Trailing::Zeros)
-        CHECK(stream.mSampleCount == plain.mSampleCount, "%s with %s: %u samples, not %u", path.c_str(), name,
-              stream.mSampleCount, plain.mSampleCount);
+        CHECK(stream.mSampleCount == plain.mSampleCount, "%s with %s: %llu samples, not %llu", path.c_str(), name,
+              (unsigned long long)stream.mSampleCount, (unsigned long long)plain.mSampleCount);
     // An MP3 counted from its Info or Xing frame keeps its count after zeros,
     // but dr_mp3 scans them for a header after its last frame (and, finding
     // none, drops it): the voice ends a frame short, having read them in the
@@ -1230,8 +1230,8 @@ void testTrailingTag(const std::string &path, Trailing trailing) {
     }
     SoLoud::gWavStreamReadAheadTestDelayUs.store(0);
     const unsigned long long misses = SoLoud::gWavStreamReadAheadMisses.load() - before;
-    CHECK(total == stream.mSampleCount, "%s with %s: played %llu of %u samples", path.c_str(), name, total,
-          stream.mSampleCount);
+    CHECK(total == stream.mSampleCount, "%s with %s: played %llu of %llu samples", path.c_str(), name, total,
+          (unsigned long long)stream.mSampleCount);
     CHECK(inst->hasEnded(), "%s with %s: ended", path.c_str(), name);
     if (!SANITIZED)
         CHECK(misses == 0, "%s with %s: %llu reads missed the ring by its end", path.c_str(), name, misses);
@@ -1249,8 +1249,8 @@ void testTrailingTag(const std::string &path, Trailing trailing) {
     }
     std::fill(bytes.begin(), bytes.end(), 0); // Its own copy plays: the bytes given are gone
     std::vector<unsigned char>().swap(bytes);
-    CHECK(held.mSampleCount == plain.mSampleCount, "%s with %s in memory: %u samples, not %u", path.c_str(), name,
-          held.mSampleCount, plain.mSampleCount);
+    CHECK(held.mSampleCount == plain.mSampleCount, "%s with %s in memory: %llu samples, not %llu", path.c_str(), name,
+          (unsigned long long)held.mSampleCount, (unsigned long long)plain.mSampleCount);
     SoLoud::AudioSourceInstance *voice = held.createInstance();
     voice->init(held, 0);
     unsigned long long played = 0;
@@ -1260,8 +1260,8 @@ void testTrailingTag(const std::string &path, Trailing trailing) {
         if (n < kBlock)
             break;
     }
-    CHECK(played == held.mSampleCount, "%s with %s in memory: played %llu of %u samples", path.c_str(), name, played,
-          held.mSampleCount);
+    CHECK(played == held.mSampleCount, "%s with %s in memory: played %llu of %llu samples", path.c_str(), name, played,
+          (unsigned long long)held.mSampleCount);
     CHECK(voice->hasEnded(), "%s with %s in memory: ended", path.c_str(), name);
     delete voice;
     std::printf("  %-40s with %s ends, held in memory\n", path.c_str(), name);

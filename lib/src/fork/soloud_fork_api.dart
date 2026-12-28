@@ -301,6 +301,15 @@ mixin _SoLoudForkApi {
     return ret.result!;
   }
 
+  SoLoudCaptureHealth _forkCaptureHealth() {
+    final ret = _soloud._controller.soLoudFFI.getCaptureHealth();
+    _soloud._logPlayerError(ret.error, from: 'captureHealth() result');
+    if (ret.error != PlayerErrors.noError || ret.result == null) {
+      throw SoLoudCppException.fromPlayerError(ret.error);
+    }
+    return ret.result!;
+  }
+
   Duration? _forkCaptureInputLatency() {
     final ret = _soloud._controller.soLoudFFI.getCaptureInputLatency();
     // Not built for this platform, or no engine (so nothing recording):

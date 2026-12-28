@@ -4,6 +4,7 @@
 #include "flac_file_encoder.h"
 #include "opus_file_encoder.h"
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -24,9 +25,10 @@ enum CaptureMirrorStatus
     captureMirrorCodecFailed,
 };
 
-// The compressed copy written next to the safety WAV. Not thread-safe: the
-// session's thread calls prepare() before the writer thread starts and
-// finish() after it ended; in between only the writer thread touches it.
+// The compressed copy written next to the safety WAV. Not thread-safe, apart
+// from health(), active() and failed(): the session's thread calls prepare()
+// before the writer thread starts and finish() after it ended; in between only
+// the writer thread touches it.
 class CaptureMirror
 {
 public:
@@ -49,8 +51,25 @@ public:
     void reset();
 
     unsigned int format() const { return mFormat; }
-    bool active() const { return mActive; }
-    bool failed() const { return mFailed; }
+    // Whether it is still encoding, and whether it broke, at one moment. Safe
+    // on any thread while the writer thread uses the mirror; the rest of this
+    // class is not.
+    struct Health
+    {
+        bool active;
+        bool failed;
+    };
+    Health health() const
+    {
+        const unsigned int bits = mHealth.load(std::memory_order_acquire);
+        return {bits == activeBit, (bits & failedBit) != 0};
+    }
+    // Whether its file is open. After a failure that lasts until finish().
+    bool active() const
+    {
+        return (mHealth.load(std::memory_order_acquire) & activeBit) != 0;
+    }
+    bool failed() const { return health().failed; }
     // Whether the writer calls encodePcm24() instead of encode().
     bool takesPcm24() const { return mTakesPcm24; }
     uint64_t frameCount() const { return mFrameCount; }
@@ -66,8 +85,11 @@ private:
     unsigned int mFormat = captureMirrorNone;
     unsigned int mBitsPerSample = 0;
     unsigned int mChannels = 0;
-    bool mActive = false;
-    bool mFailed = false;
+    static constexpr unsigned int activeBit = 1;
+    static constexpr unsigned int failedBit = 2;
+    // Written by one thread at a time: the session's before the writer thread
+    // starts and after it ends, the writer thread between.
+    std::atomic<unsigned int> mHealth{0};
     bool mTakesPcm24 = false;
     FlacFileEncoder mFlac;
     OpusFileEncoder mOpus;

@@ -94,7 +94,7 @@ void main() {
       await _waitForInput(9600);
       // Readers without delete sharing (such as Dart's Windows file open)
       // must be able to inspect the WAV both while recording and while paused.
-      expect(File(wav).readAsBytesSync().length, greaterThanOrEqualTo(44));
+      expect(File(wav).readAsBytesSync().length, greaterThanOrEqualTo(80));
       final pause = soloud.pauseCapture();
       expect(pause.flushed, isTrue);
       expect(pause.fileFrameCount, pause.takeFrameCount);
@@ -111,9 +111,10 @@ void main() {
       expect(stop.mirrorSucceeded, mirrored);
 
       final view = ByteData.sublistView(File(wav).readAsBytesSync());
-      expect(view.getUint16(20, Endian.little), bits == 24 ? 1 : 3);
-      expect(view.getUint16(32, Endian.little), bytesPerFrame);
-      expect(view.getUint16(34, Endian.little), bits);
+      // The format follows the room left for an RF64's 64-bit sizes.
+      expect(view.getUint16(56, Endian.little), bits == 24 ? 1 : 3);
+      expect(view.getUint16(68, Endian.little), bytesPerFrame);
+      expect(view.getUint16(70, Endian.little), bits);
       expect(view.getUint32(4, Endian.little), view.lengthInBytes - 8);
       expect(view.lengthInBytes.isEven, isTrue);
       if (format == SoLoudCaptureMirrorFormat.opus) {

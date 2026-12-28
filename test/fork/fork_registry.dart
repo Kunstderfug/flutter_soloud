@@ -49,6 +49,9 @@ const forkBeforeInitExempt = {
   'captureLevelSnapshot': 'throws its own error without a capture session',
   'captureHealth': 'throws its own error without a capture session',
   'captureInputLatency': 'null without a capture session',
+  'captureMonitorState': 'process-wide, readable at any time',
+  'revokeCaptureMonitor': 'process-wide, works at any time',
+  'setCaptureMonitor': 'throws its own error without a capture session',
   'pauseCapture': 'throws its own error without a capture session',
   'resumeCapture': 'throws its own error without a capture session',
 };

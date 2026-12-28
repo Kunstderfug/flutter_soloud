@@ -98,6 +98,7 @@ namespace SoLoud
 #include <vector>
 #include "soloud_common.h"
 #include "../../../../analyzer.h"
+#include "../../../../capture/capture_monitor.h" // ###### flutter_soloud local patch (live monitoring) ######
 #include "../../../../mixeroutput/mixer_output.h"
 #include "../../../../device_lifecycle_test_hooks.h"
 #if defined(_WIN32) || defined(_WIN64)
@@ -820,10 +821,49 @@ namespace SoLoud
     static std::atomic<bool> gIosInterruptionActive{false};
 #endif
 
+    // ###### flutter_soloud local patch (live monitoring) ######
+    /// What tells whether gDevice still plays to the output it did. CoreAudio
+    /// and WASAPI move a running device to the new default output, and AAudio
+    /// to a new stream, before they report "rerouted".
+    static CaptureMonitor::OutputIdentity monitorOutputOf(const ma_device *pDevice)
+    {
+        (void)pDevice;
+#if defined(MA_HAS_COREAUDIO)
+        return {(uintptr_t)pDevice->coreaudio.deviceObjectIDPlayback,
+                (uintptr_t)pDevice->coreaudio.audioUnitPlayback};
+#elif defined(__ANDROID__)
+        return {(uintptr_t)pDevice->aaudio.pStreamPlayback, 0};
+#elif defined(MA_HAS_WASAPI)
+        return {(uintptr_t)pDevice->wasapi.pAudioClientPlayback,
+                (uintptr_t)pDevice->wasapi.pRenderClient};
+#else
+        return {0, 0};
+#endif
+    }
+
+    /// Declare after gDeviceOperationMutex is taken, where gDevice is opened.
+    struct AdoptMonitorOutput
+    {
+        ~AdoptMonitorOutput()
+        {
+            if (gDeviceInitialized.load(std::memory_order_acquire))
+                CaptureMonitor::adoptOutput(monitorOutputOf(&gDevice));
+        }
+    };
+    // ###### end local patch ######
+
     // Added by Marco Bavagnoli
     void on_notification(const ma_device_notification* pNotification)
     {
         MA_ASSERT(pNotification != NULL);
+
+        // ###### flutter_soloud local patch (live monitoring) ######
+        // Ahead of the admission below, which can wait and can refuse.
+        if (pNotification->type == ma_device_notification_type_rerouted ||
+            pNotification->type == ma_device_notification_type_stopped ||
+            pNotification->type == ma_device_notification_type_interruption_began)
+            CaptureMonitor::revoke();
+        // ###### end local patch ######
 
         // Device-state notifications remain authoritative during teardown,
         // after the callback target has deliberately been cleared.
@@ -1018,6 +1058,7 @@ namespace SoLoud
                                     queue:nil
                                usingBlock:^(NSNotification * _Nonnull note) {
                                    (void)note;
+                                   CaptureMonitor::revoke(); // ###### flutter_soloud local patch (live monitoring) ######
                                    if (!gDeviceInitialized.load(std::memory_order_acquire))
                                        return;
                                    ma_device_notification notification = {};
@@ -1881,6 +1922,12 @@ namespace SoLoud
             Analyzer::publishPlayheadFrame(-1);
         }
 #endif
+        // ###### flutter_soloud local patch (live monitoring) ######
+        // Last, after every tap: only the device gets it.
+        CaptureMonitor::checkOutput(monitorOutputOf(pDevice));
+        CaptureMonitor::mixInto((float *)pOutput, frameCount, outChannels,
+                                pDevice->sampleRate);
+        // ###### end local patch ######
     }
 
     // Waits, for at most 2 s, while gDevice is stopping.
@@ -1928,6 +1975,8 @@ namespace SoLoud
 
     static void soloud_miniaudio_deinit(SoLoud::Soloud *aSoloud)
     {
+        // ###### flutter_soloud local patch (live monitoring) ###### Before waiting for the lock.
+        const CaptureMonitor::OutputReplacement monitorReplacement;
         std::lock_guard<std::recursive_mutex> operationLock(gDeviceOperationMutex);
 
         // Clean up initialization thread if it's still running
@@ -2001,6 +2050,8 @@ namespace SoLoud
     // state and keeps MPRemoteCommandCenter routing intact.
     result soloud_miniaudio_pause(SoLoud::Soloud *aSoloud)
     {
+        // ###### flutter_soloud local patch (live monitoring) ###### Before waiting for the lock.
+        const CaptureMonitor::OutputReplacement monitorReplacement;
         std::lock_guard<std::recursive_mutex> operationLock(gDeviceOperationMutex);
         if (!gDeviceInitialized.load(std::memory_order_acquire))
             return 0; // No device to pause.
@@ -2115,6 +2166,8 @@ namespace SoLoud
     // where it left off. Idempotent: a no-op if the device is already stopped.
     result miniaudio_stopAudioDevice()
     {
+        // ###### flutter_soloud local patch (live monitoring) ###### Before waiting for the lock.
+        const CaptureMonitor::OutputReplacement monitorReplacement;
         std::lock_guard<std::recursive_mutex> operationLock(gDeviceOperationMutex);
         const ScopedRerouteHold rerouteHold;
 
@@ -2363,7 +2416,10 @@ namespace SoLoud
 
     result miniaudio_init(SoLoud::Soloud *aSoloud, unsigned int aFlags, unsigned int aSamplerate, unsigned int aBuffer, unsigned int aChannels, void *pPlaybackInfos_id)
     {
+        // ###### flutter_soloud local patch (live monitoring) ###### Before waiting for the lock.
+        const CaptureMonitor::OutputReplacement monitorReplacement;
         std::unique_lock<std::recursive_mutex> operationLock(gDeviceOperationMutex);
+        const AdoptMonitorOutput adoptMonitorOutput; // ###### flutter_soloud local patch (live monitoring) ######
         // Opens notification admission as well as publishing the pointer.
         // Retired again by the guard on any failure return below.
         NotificationPublishGuard notificationGuard(aSoloud);
@@ -2608,7 +2664,10 @@ namespace SoLoud
     // Background thread function to initialize the audio device
     static void miniaudio_init_thread_func()
     {
+        // ###### flutter_soloud local patch (live monitoring) ###### Before waiting for the lock.
+        const CaptureMonitor::OutputReplacement monitorReplacement;
         std::lock_guard<std::recursive_mutex> operationLock(gDeviceOperationMutex);
+        const AdoptMonitorOutput adoptMonitorOutput; // ###### flutter_soloud local patch (live monitoring) ######
         std::lock_guard<std::mutex> lock(gInitMutex);
         
         if (!gDeviceInitDeferred)
@@ -2666,7 +2725,10 @@ namespace SoLoud
 
     result miniaudio_changeDevice_impl(void *pPlaybackInfos_id)
     {
+        // ###### flutter_soloud local patch (live monitoring) ###### Before waiting for the lock.
+        const CaptureMonitor::OutputReplacement monitorReplacement;
         std::lock_guard<std::recursive_mutex> operationLock(gDeviceOperationMutex);
+        const AdoptMonitorOutput adoptMonitorOutput; // ###### flutter_soloud local patch (live monitoring) ######
         SoLoud::Soloud *currentSoloud =
             gSoloud.load(std::memory_order_acquire);
         if (currentSoloud == nullptr)
@@ -2786,7 +2848,10 @@ namespace SoLoud
     result miniaudio_changeLinuxBackend_impl(int aBackend)
     {
 #if (defined(__linux__) || defined(__LINUX__)) && !defined(__ANDROID__)
+        // ###### flutter_soloud local patch (live monitoring) ###### Before waiting for the lock.
+        const CaptureMonitor::OutputReplacement monitorReplacement;
         std::lock_guard<std::recursive_mutex> operationLock(gDeviceOperationMutex);
+        const AdoptMonitorOutput adoptMonitorOutput; // ###### flutter_soloud local patch (live monitoring) ######
         SoLoud::Soloud *currentSoloud =
             gSoloud.load(std::memory_order_acquire);
         if (currentSoloud == nullptr)

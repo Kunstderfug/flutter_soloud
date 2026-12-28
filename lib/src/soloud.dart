@@ -7343,6 +7343,52 @@ interface class SoLoud with _SoLoudForkApi {
   /// session is running or it is just ending, and on the web.
   SoLoudCaptureHealth captureHealth() => _forkCaptureHealth();
 
+  /// Return whether the running take's input is played live on the output
+  /// device, and the route generation to pass to [setCaptureMonitor].
+  ///
+  /// Works at any time, also before [init]. Throws on the web.
+  SoLoudCaptureMonitorState captureMonitorState() => _forkCaptureMonitorState();
+
+  /// Play the running take's input live on the output device, change its
+  /// [volume] (0 to 2), or stop playing it.
+  ///
+  /// The input is added after everything else, so it is heard but never gets
+  /// into the take's files, the mixer output stream or the visualization data.
+  /// It keeps the input gain of the take.
+  ///
+  /// Through a loudspeaker this feeds back, so it is only ever turned on for
+  /// one output. First read [captureMonitorState], then check that the output
+  /// in use is safe, such as headphones, then pass the
+  /// [SoLoudCaptureMonitorState.routeGeneration] read before. Monitoring turns
+  /// itself off, and the generation changes, when the take ends and when the
+  /// output device is opened, changed, rerouted, interrupted, stopped or
+  /// closed; do the same steps to turn it on again. Pausing the take keeps it
+  /// on.
+  ///
+  /// It does not start the output device. With nothing playing, the device
+  /// stops after its idle timeout, which ends monitoring too: see
+  /// [setAudioDeviceIdleTimeout].
+  ///
+  /// Throws a [SoLoudCppException] when [routeGeneration] is no longer the
+  /// current one, when no take is running, for a [volume] out of range and on
+  /// the web. With [enabled] false monitoring always stops, whatever the
+  /// [routeGeneration].
+  void setCaptureMonitor({
+    required bool enabled,
+    required int routeGeneration,
+    double volume = 1,
+  }) => _forkSetCaptureMonitor(
+    enabled: enabled,
+    volume: volume,
+    routeGeneration: routeGeneration,
+  );
+
+  /// Stop playing the input at once and return the new route generation.
+  ///
+  /// Nothing recorded so far is played later. Works at any time, also before
+  /// [init]. On the web it does nothing and returns 0.
+  int revokeCaptureMonitor() => _forkRevokeCaptureMonitor();
+
   /// The active capture session's input latency: how long sound at the
   /// microphone takes to reach the end of the buffer handed to the capture
   /// callback, as the platform reports it for the device in use.

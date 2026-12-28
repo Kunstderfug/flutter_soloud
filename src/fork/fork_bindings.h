@@ -274,6 +274,38 @@ extern "C"
                    uint64_t *silenceFrames, unsigned int *writerFailed,
                    unsigned int *mirrorActive, unsigned int *mirrorFailed);
 
+  /// Live monitoring: the running take's input, after its input gain, played
+  /// on the output device. It is mixed in last, so the take's files, the mixer
+  /// output stream and the analyzers never contain it.
+  ///
+  /// The route generation starts at 1 and grows each time monitoring is
+  /// revoked: by revokeCaptureMonitor(), when the take ends, and when the
+  /// output device is opened, replaced, rerouted, interrupted, stopped or
+  /// closed. Works without an engine. nullPointer for a null argument.
+  FFI_PLUGIN_EXPORT enum PlayerErrors
+  getCaptureMonitorState(uint64_t *routeGeneration, unsigned int *enabled,
+                         float *volume);
+
+  /// Turns monitoring off at once, makes the buffered input unplayable and
+  /// returns the new route generation. Any thread may call it at any time: it
+  /// takes no lock and never waits.
+  FFI_PLUGIN_EXPORT uint64_t revokeCaptureMonitor();
+
+  /// Turns monitoring on, or changes its volume, if [expectedGeneration] is
+  /// still the route generation. Read the generation first, then check that
+  /// the output is safe to monitor on, then call this: an output that changed
+  /// in between is refused. invalidParameter, with monitoring as it was, for
+  /// another generation, while the output is being replaced, when no take is
+  /// running, and for a volume that is not finite or not in 0 to 2;
+  /// backendNotInited without an engine. It does not start the output device.
+  ///
+  /// [enabled] 0 always turns monitoring off and makes the buffered input
+  /// unplayable, whatever the generation and with or without an engine. The
+  /// volume is stored if it is valid; if not, the result is invalidParameter.
+  FFI_PLUGIN_EXPORT enum PlayerErrors
+  setCaptureMonitor(unsigned int enabled, float volume,
+                    uint64_t expectedGeneration);
+
   /// Pause the capture session: no input is kept, the input device is
   /// stopped where it can be (releasing the microphone) and the WAV file is
   /// written out and flushed. Files stay open. A wrong state changes nothing.

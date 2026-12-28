@@ -700,6 +700,44 @@ mixin _FlutterSoLoudFfiFork on FlutterSoLoud {
   }
 
   @override
+  ({PlayerErrors error, SoLoudCaptureMonitorState? result})
+  getCaptureMonitorState() {
+    final generation = calloc<ffi.Uint64>();
+    final enabled = calloc<ffi.UnsignedInt>();
+    final volume = calloc<ffi.Float>();
+    final error = native.getCaptureMonitorState(generation, enabled, volume);
+    final result = error == native.PlayerErrors.noError
+        ? SoLoudCaptureMonitorState(
+            routeGeneration: generation.value,
+            enabled: enabled.value != 0,
+            volume: volume.value,
+          )
+        : null;
+    calloc
+      ..free(generation)
+      ..free(enabled)
+      ..free(volume);
+    return (error: PlayerErrors.values[error.value], result: result);
+  }
+
+  @override
+  int revokeCaptureMonitor() => native.revokeCaptureMonitor();
+
+  @override
+  PlayerErrors setCaptureMonitor({
+    required bool enabled,
+    required double volume,
+    required int expectedGeneration,
+  }) {
+    final error = native.setCaptureMonitor(
+      enabled ? 1 : 0,
+      volume,
+      expectedGeneration,
+    );
+    return PlayerErrors.values[error.value];
+  }
+
+  @override
   ({PlayerErrors error, double seconds}) getCaptureInputLatency() {
     final seconds = calloc<ffi.Double>();
     final error = native.getCaptureInputLatency(seconds);

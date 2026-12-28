@@ -953,6 +953,37 @@ PlayerErrors getCaptureLevelSnapshot(
   );
 }
 
+/// Live monitoring: the running take's input, after its input gain, played
+/// on the output device. It is mixed in last, so the take's files, the mixer
+/// output stream and the analyzers never contain it.
+///
+/// The route generation starts at 1 and grows each time monitoring is
+/// revoked: by revokeCaptureMonitor(), when the take ends, and when the
+/// output device is opened, replaced, rerouted, interrupted, stopped or
+/// closed. Works without an engine. nullPointer for a null argument.
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.Float>,
+  )
+>(symbol: 'getCaptureMonitorState')
+external int _getCaptureMonitorState(
+  ffi.Pointer<ffi.Uint64> routeGeneration,
+  ffi.Pointer<ffi.UnsignedInt> enabled,
+  ffi.Pointer<ffi.Float> volume,
+);
+
+PlayerErrors getCaptureMonitorState(
+  ffi.Pointer<ffi.Uint64> routeGeneration,
+  ffi.Pointer<ffi.UnsignedInt> enabled,
+  ffi.Pointer<ffi.Float> volume,
+) {
+  return PlayerErrors.fromValue(
+    _getCaptureMonitorState(routeGeneration, enabled, volume),
+  );
+}
+
 @ffi.Native<
   ffi.UnsignedInt Function(
     ffi.UnsignedInt,
@@ -3515,6 +3546,12 @@ CaptureControlResult resumeCapture(
 @ffi.Native<ffi.Void Function(ffi.Pointer<ffi.Void>)>()
 external void retireDartCallbacksFinalizer(ffi.Pointer<ffi.Void> token);
 
+/// Turns monitoring off at once, makes the buffered input unplayable and
+/// returns the new route generation. Any thread may call it at any time: it
+/// takes no lock and never waits.
+@ffi.Native<ffi.Uint64 Function()>()
+external int revokeCaptureMonitor();
+
 /// After specified time, pause the channel.
 @ffi.Native<ffi.UnsignedInt Function(ffi.UnsignedInt, ffi.Float)>(
   symbol: 'schedulePause',
@@ -3945,6 +3982,36 @@ PlayerErrors setBufferStream(
       onBufferingCallback,
       onMetadataCallback,
     ),
+  );
+}
+
+/// Turns monitoring on, or changes its volume, if [expectedGeneration] is
+/// still the route generation. Read the generation first, then check that
+/// the output is safe to monitor on, then call this: an output that changed
+/// in between is refused. invalidParameter, with monitoring as it was, for
+/// another generation, while the output is being replaced, when no take is
+/// running, and for a volume that is not finite or not in 0 to 2;
+/// backendNotInited without an engine. It does not start the output device.
+///
+/// [enabled] 0 always turns monitoring off and makes the buffered input
+/// unplayable, whatever the generation and with or without an engine. The
+/// volume is stored if it is valid; if not, the result is invalidParameter.
+@ffi.Native<ffi.UnsignedInt Function(ffi.UnsignedInt, ffi.Float, ffi.Uint64)>(
+  symbol: 'setCaptureMonitor',
+)
+external int _setCaptureMonitor(
+  int enabled,
+  double volume,
+  int expectedGeneration,
+);
+
+PlayerErrors setCaptureMonitor(
+  int enabled,
+  double volume,
+  int expectedGeneration,
+) {
+  return PlayerErrors.fromValue(
+    _setCaptureMonitor(enabled, volume, expectedGeneration),
   );
 }
 

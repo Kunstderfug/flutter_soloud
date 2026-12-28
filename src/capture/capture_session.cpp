@@ -1,6 +1,7 @@
 #include "capture_session.h"
 
 #include "capture_format.h"
+#include "capture_monitor.h"
 #include "capture_processing.h"
 #include "player.h"
 #include "soloud.h"
@@ -193,6 +194,7 @@ void CaptureSession::handleFrames(const void *input, ma_uint32 frameCount)
     atomicMaxFloat(mPeakSinceLastRead, peak);
     atomicMaxFloat(mHeldPeak, peak);
     mWriter.enqueue(samples, frameCount);
+    CaptureMonitor::push(samples, frameCount, mChannels, mSampleRate);
     const uint64_t endFrame = mFrameCount.fetch_add(frameCount) + frameCount;
     publishLastInputBuffer(endFrame, arrivalHostTimeNanos);
 }
@@ -502,8 +504,12 @@ PlayerErrors CaptureSession::cancel()
 
 void CaptureSession::withdrawHealth() noexcept
 {
-    if ((mHealthGeneration.load() & 1) != 0)
-        mHealthGeneration.fetch_add(1);
+    if ((mHealthGeneration.load() & 1) == 0)
+        return;
+    mHealthGeneration.fetch_add(1);
+    // After the line above: monitoring is allowed only while a take runs, so
+    // from here on nothing can allow the new generation without a new take.
+    CaptureMonitor::revoke();
 }
 
 void CaptureSession::abandon() noexcept
@@ -623,6 +629,8 @@ CaptureControlResult CaptureSession::pause(CapturePauseInfo *info)
     mPaused.store(true);
     while (mCallbacksInFlight.load() != 0)
         std::this_thread::yield();
+    // Resume must not play what was left from before the pause.
+    CaptureMonitor::dropBuffered();
     mAwaitingResumeInput.store(false);
 
     // Release the microphone. This stops only the capture device, never the

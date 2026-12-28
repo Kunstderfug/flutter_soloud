@@ -201,6 +201,24 @@ mixin _FlutterSoLoudForkApi {
   @mustBeOverridden
   ({PlayerErrors error, SoLoudCaptureHealth? result}) getCaptureHealth();
 
+  /// Whether the input is monitored, and the route generation to allow it for.
+  @mustBeOverridden
+  ({PlayerErrors error, SoLoudCaptureMonitorState? result})
+  getCaptureMonitorState();
+
+  /// Turn monitoring off at once. Returns the new route generation, 0 on the
+  /// web.
+  @mustBeOverridden
+  int revokeCaptureMonitor();
+
+  /// Turn monitoring on for route generation [expectedGeneration], or off.
+  @mustBeOverridden
+  PlayerErrors setCaptureMonitor({
+    required bool enabled,
+    required double volume,
+    required int expectedGeneration,
+  });
+
   /// Input latency of the active capture session in seconds; 0 when nothing
   /// is recording or the back end does not report it.
   @mustBeOverridden

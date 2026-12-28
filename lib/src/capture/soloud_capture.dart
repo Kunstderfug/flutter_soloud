@@ -518,6 +518,28 @@ final class SoLoudCaptureLevelSnapshot {
   final int frameCount;
 }
 
+/// Whether the input is played live on the output device, and for which output
+/// (`SoLoud.captureMonitorState()`).
+final class SoLoudCaptureMonitorState {
+  /// Create a monitor state.
+  const SoLoudCaptureMonitorState({
+    required this.routeGeneration,
+    required this.enabled,
+    required this.volume,
+  });
+
+  /// Grows each time monitoring is revoked. Pass it to
+  /// `SoLoud.setCaptureMonitor()` to turn monitoring on for the output in use
+  /// now.
+  final int routeGeneration;
+
+  /// Whether the input is being played.
+  final bool enabled;
+
+  /// The monitoring volume last set, 0 to 2.
+  final double volume;
+}
+
 /// How the running take's files are doing (`SoLoud.captureHealth()`).
 final class SoLoudCaptureHealth {
   /// Create a capture health snapshot.

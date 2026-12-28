@@ -125,6 +125,18 @@ void main() {
       expect(health.mirrorFailed, isFalse);
     });
 
+    test('monitor state keeps each value in its place', () {
+      const state = SoLoudCaptureMonitorState(
+        routeGeneration: 0x200000000,
+        enabled: true,
+        volume: 0.5,
+      );
+
+      expect(state.routeGeneration, 0x200000000);
+      expect(state.enabled, isTrue);
+      expect(state.volume, 0.5);
+    });
+
     test('clock estimates leave paused time out', () {
       const paused = SoLoudCaptureClockSnapshot(
         hostTimeNanos: 1_750_000_000,

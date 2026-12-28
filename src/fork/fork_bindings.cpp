@@ -5,6 +5,7 @@
 #include "fork_bindings.h"
 
 #include "bindings_internal.h"
+#include "../capture/capture_monitor.h"
 #include "../player.h"
 #include "../plugin_audio_barrier.h"
 #ifdef SOLOUD_ENABLE_CLAP
@@ -591,6 +592,63 @@ extern "C"
       *lastInputBufferHostTimeNanos = info.lastInputBufferHostTimeNanos;
     }
     return result;
+  }
+
+  FFI_PLUGIN_EXPORT enum PlayerErrors
+  getCaptureMonitorState(uint64_t *routeGeneration, unsigned int *enabled,
+                         float *volume)
+  {
+    if (routeGeneration == nullptr || enabled == nullptr || volume == nullptr)
+      return nullPointer;
+    const CaptureMonitor::State state = CaptureMonitor::state();
+    *routeGeneration = state.generation;
+    *enabled = state.enabled ? 1 : 0;
+    *volume = state.volume;
+    return noError;
+  }
+
+  // Called while the system reports a route change, on its thread: no player,
+  // no lock.
+  FFI_PLUGIN_EXPORT uint64_t revokeCaptureMonitor()
+  {
+    return CaptureMonitor::revoke();
+  }
+
+  FFI_PLUGIN_EXPORT enum PlayerErrors
+  setCaptureMonitor(unsigned int enabled, float volume,
+                    uint64_t expectedGeneration)
+  {
+    // Before any check: turning it off never fails.
+    if (enabled == 0)
+      CaptureMonitor::mute();
+    if (!CaptureMonitor::isValidVolume(volume))
+      return invalidParameter;
+    if (enabled == 0)
+    {
+      CaptureMonitor::setVolume(volume);
+      return noError;
+    }
+
+    struct Request
+    {
+      float volume;
+      uint64_t generation;
+    } request{volume, expectedGeneration};
+    return soloud_fork::withPlayerOperation(
+        [](Player &pinned, void *context)
+        {
+          // The take first. One that ends after this look revokes, and then
+          // the generation no longer matches.
+          CaptureHealthInfo health;
+          const PlayerErrors running = pinned.getCaptureHealth(&health);
+          if (running != noError)
+            return running;
+          const Request &wanted = *static_cast<const Request *>(context);
+          return CaptureMonitor::enable(wanted.volume, wanted.generation)
+                     ? noError
+                     : invalidParameter;
+        },
+        &request);
   }
 
   FFI_PLUGIN_EXPORT enum PlayerErrors

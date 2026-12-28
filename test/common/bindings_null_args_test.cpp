@@ -238,6 +238,26 @@ CASE("getCaptureHealth") {
   ERR(getCaptureHealth(&frames, &frames, &frames, &flag, nullptr, &flag));
   ERR(getCaptureHealth(&frames, &frames, &frames, &flag, &flag, nullptr));
 }
+CASE("captureMonitor") {
+  uint64_t generation = 0;
+  unsigned int enabled = 1;
+  float volume = 0;
+  ERR(getCaptureMonitorState(nullptr, nullptr, nullptr));
+  ERR(getCaptureMonitorState(nullptr, &enabled, &volume));
+  ERR(getCaptureMonitorState(&generation, nullptr, &volume));
+  ERR(getCaptureMonitorState(&generation, &enabled, nullptr));
+  CALL(getCaptureMonitorState(&generation, &enabled, &volume));
+  CALL((revokeCaptureMonitor(), 0));
+  // No take is running, so nothing can be turned on.
+  ERR(setCaptureMonitor(1, 1.0f, revokeCaptureMonitor()));
+  ERR(setCaptureMonitor(1, 1.0f, 0));
+  ERR(setCaptureMonitor(1, 1.0f, UINT64_MAX));
+  for (float bad : {kNaN, kInf, -kInf, -0.5f, 2.5f}) {
+    ERR(setCaptureMonitor(1, bad, 1));
+    ERR(setCaptureMonitor(0, bad, 1));
+  }
+  CALL(setCaptureMonitor(0, 1.0f, 0));
+}
 CASE("startMixerCapture") {
   ERR(startMixerCapture(-1, 44100, 2, 4096, 1024, 0));
   ERR(startMixerCapture(99, 44100, 2, 4096, 1024, 0));

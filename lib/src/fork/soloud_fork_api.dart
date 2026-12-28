@@ -310,6 +310,34 @@ mixin _SoLoudForkApi {
     return ret.result!;
   }
 
+  SoLoudCaptureMonitorState _forkCaptureMonitorState() {
+    final ret = _soloud._controller.soLoudFFI.getCaptureMonitorState();
+    _soloud._logPlayerError(ret.error, from: 'captureMonitorState() result');
+    if (ret.error != PlayerErrors.noError || ret.result == null) {
+      throw SoLoudCppException.fromPlayerError(ret.error);
+    }
+    return ret.result!;
+  }
+
+  void _forkSetCaptureMonitor({
+    required bool enabled,
+    required double volume,
+    required int routeGeneration,
+  }) {
+    final error = _soloud._controller.soLoudFFI.setCaptureMonitor(
+      enabled: enabled,
+      volume: volume,
+      expectedGeneration: routeGeneration,
+    );
+    _soloud._logPlayerError(error, from: 'setCaptureMonitor() result');
+    if (error != PlayerErrors.noError) {
+      throw SoLoudCppException.fromPlayerError(error);
+    }
+  }
+
+  int _forkRevokeCaptureMonitor() =>
+      _soloud._controller.soLoudFFI.revokeCaptureMonitor();
+
   Duration? _forkCaptureInputLatency() {
     final ret = _soloud._controller.soLoudFFI.getCaptureInputLatency();
     // Not built for this platform, or no engine (so nothing recording):

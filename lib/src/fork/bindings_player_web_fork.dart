@@ -322,6 +322,22 @@ mixin _FlutterSoLoudWebFork on FlutterSoLoud {
   }
 
   @override
+  ({PlayerErrors error, SoLoudCaptureMonitorState? result})
+  getCaptureMonitorState() {
+    return (error: PlayerErrors.notImplemented, result: null);
+  }
+
+  @override
+  int revokeCaptureMonitor() => 0;
+
+  @override
+  PlayerErrors setCaptureMonitor({
+    required bool enabled,
+    required double volume,
+    required int expectedGeneration,
+  }) => PlayerErrors.notImplemented;
+
+  @override
   ({PlayerErrors error, double seconds}) getCaptureInputLatency() {
     return (error: PlayerErrors.notImplemented, seconds: 0);
   }

@@ -976,6 +976,50 @@ namespace SoLoud
         forgetOutputReroute(); // ###### flutter_soloud local patch (live monitoring) ######
     }
 
+    // ###### flutter_soloud local patch (live monitoring) ######
+    // Whether miniaudio has given up gDevice's output unit to reroute it, and
+    // has not reported a new one. It says nothing when it cannot open one, and
+    // keeps the old output's id, so that must not be adopted again.
+    static std::atomic<bool> gOutputUnitGone{false};
+
+    /// gDevice was closed.
+    static void forgetClosedOutput()
+    {
+        gOutputUnitGone.store(false);
+        CaptureMonitor::forgetOutputDevice();
+    }
+
+#if defined(MA_HAS_COREAUDIO) && !defined(MA_APPLE_MOBILE)
+    // Set on a thread while the engine itself stops gDevice.
+    static thread_local bool tEngineStopsOutput = false;
+    static ma_AudioOutputUnitStop_proc gAudioOutputUnitStop = nullptr;
+
+    /// A reroute first stops the old output's unit, then disposes of it, and
+    /// only then opens the new one. It is the only one to stop gDevice's unit
+    /// apart from stop_device_and_wait() and ma_device_uninit(), after which
+    /// the output is forgotten anyway. Private to miniaudio, so check it when
+    /// miniaudio is updated.
+    static OSStatus audioOutputUnitStopHook(AudioUnit aUnit)
+    {
+        if (!tEngineStopsOutput &&
+            aUnit == (AudioUnit)gDevice.coreaudio.audioUnitPlayback)
+        {
+            gOutputUnitGone.store(true);
+            CaptureMonitor::forgetOutputDevice();
+        }
+        return gAudioOutputUnitStop(aUnit);
+    }
+
+    /// Call after `context` is opened.
+    static void interposeOutputUnitStop()
+    {
+        gAudioOutputUnitStop =
+            (ma_AudioOutputUnitStop_proc)context.coreaudio.AudioOutputUnitStop;
+        context.coreaudio.AudioOutputUnitStop = (ma_proc)audioOutputUnitStopHook;
+    }
+#endif
+    // ###### end local patch ######
+
     /// ma_device_uninit(), leaving reroutes marked off the zeroed device.
     /// ma_device_uninit() ends by zeroing gDevice, isTearingDown included, so
     /// a reroute queued while it ran -- one the stream reported before
@@ -987,7 +1031,7 @@ namespace SoLoud
     static void uninitDevice()
     {
         ma_device_uninit(&gDevice);
-        CaptureMonitor::forgetOutputDevice(); // ###### flutter_soloud local patch (live monitoring) ######
+        forgetClosedOutput(); // ###### flutter_soloud local patch (live monitoring) ######
         gDeviceInitialized.store(false, std::memory_order_release);
         markDeviceTearingDown();
         forgetOutputReroute(); // ###### flutter_soloud local patch (live monitoring) ######
@@ -1091,6 +1135,8 @@ namespace SoLoud
         static std::mutex mutex;
         std::lock_guard<std::mutex> lock(mutex);
         CaptureMonitor::Output output = monitorOutputOf(&gDevice);
+        if (gOutputUnitGone.load())
+            output.deviceId = 0;
         // Mixed at the device's own rate: see mix_monitor().
         output.sampleRate = gDevice.playback.internalSampleRate;
         output.period = gDevice.playback.internalPeriodSizeInFrames;
@@ -1257,6 +1303,7 @@ namespace SoLoud
 #else
             CaptureMonitor::hold(CaptureMonitor::kRerouting);
 #if !defined(MA_APPLE_MOBILE)
+            gOutputUnitGone.store(false);
             // Also while an operation is under way that will not adopt, like a
             // pause: nothing reports this output again. gDevice is not closed
             // meanwhile, since that waits for this notice to return.
@@ -1908,6 +1955,12 @@ namespace SoLoud
         if (gAAudioJobThreadLive)
             interposeAAudioStreams();
 #endif
+        // ###### flutter_soloud local patch (live monitoring) ######
+#if defined(MA_HAS_COREAUDIO) && !defined(MA_APPLE_MOBILE)
+        if (gEngineContextInitialized && context.backend == ma_backend_coreaudio)
+            interposeOutputUnitStop();
+#endif
+        // ###### end local patch ######
         return result;
     }
 
@@ -2541,8 +2594,18 @@ namespace SoLoud
             outputStarted();
 #endif
         ma_result result = MA_SUCCESS;
+        // ###### flutter_soloud local patch (live monitoring) ######
+#if defined(MA_HAS_COREAUDIO) && !defined(MA_APPLE_MOBILE)
+        tEngineStopsOutput = true;
+#endif
+        // ###### end local patch ######
         if (ma_device_get_state(&gDevice) != ma_device_state_stopping)
             result = ma_device_stop(&gDevice);
+        // ###### flutter_soloud local patch (live monitoring) ######
+#if defined(MA_HAS_COREAUDIO) && !defined(MA_APPLE_MOBILE)
+        tEngineStopsOutput = false;
+#endif
+        // ###### end local patch ######
         wait_while_device_stopping();
         return result;
     }
@@ -3082,7 +3145,7 @@ namespace SoLoud
         if (startResult != MA_SUCCESS) {
             soloud_platform_log("miniaudio_init: ma_device_start failed with error %d\n", startResult);
             ma_device_uninit(&gDevice);
-            CaptureMonitor::forgetOutputDevice(); // ###### flutter_soloud local patch (live monitoring) ######
+            forgetClosedOutput(); // ###### flutter_soloud local patch (live monitoring) ######
             close_engine_context();
             gDeviceInitialized = false;
             return UNKNOWN_ERROR;

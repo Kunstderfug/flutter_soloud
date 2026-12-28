@@ -46,10 +46,11 @@ public:
         uint32_t outputDeviceId;
     };
 
-    /// Takes no lock. Adopting and forgetting an output only happen under a
-    /// hold, and starting and ending one each start a new generation. So with
-    /// the same generation and no hold before and after, the device read in
-    /// between is that generation's.
+    /// Takes no lock. Outputs are only adopted under a hold, and starting and
+    /// ending one each start a new generation. enable() sets the volume before
+    /// it turns monitoring on, which starts a new epoch. So with the whole word
+    /// the same before and after, the device and the volume read in between
+    /// belong to it.
     static State state() noexcept
     {
         uint64_t word = sState.load();
@@ -60,7 +61,7 @@ public:
             const float volume = sVolume.load();
             SOLOUD_TEST_BARRIER(captureMonitorStateRead);
             const uint64_t after = sState.load();
-            if (((word ^ after) >> kHoldShift) == 0)
+            if (word == after)
                 return {generationOf(after), isEnabled(after), volume,
                         deviceId};
             word = after;
@@ -228,8 +229,9 @@ public:
         sAdoptedDeviceId.store(output.deviceId);
     }
 
-    /// The output is closed: state() reports no device until the next one is
-    /// adopted. Call only while an OutputReplacement or a hold is in force.
+    /// The output is closed, or about to be: state() reports no device until
+    /// the next one is adopted. Needs no hold: it only takes the device away.
+    /// Changes nothing about what is allowed.
     static void forgetOutputDevice() noexcept { sAdoptedDeviceId.store(0); }
 
     /// Revokes if the output is no longer the one seen before: some back ends

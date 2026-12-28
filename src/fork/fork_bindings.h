@@ -289,8 +289,9 @@ extern "C"
   /// on every other platform, while the output is being replaced, rerouted or
   /// interrupted, while the take is paused, when no output device is open, and
   /// when the output is not known. A device that is only stopped keeps its id.
-  /// Also 0 after that device was removed, until the output is changed or
-  /// opened again, even if macOS goes on playing on the default output.
+  /// Also 0 after that device was removed, even if macOS goes on playing on the
+  /// default output, or after a reroute failed, until the output is changed or
+  /// opened again.
   FFI_PLUGIN_EXPORT enum PlayerErrors
   getCaptureMonitorState(uint64_t *routeGeneration, unsigned int *enabled,
                          float *volume, uint32_t *outputDeviceId);

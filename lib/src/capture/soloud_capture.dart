@@ -549,9 +549,10 @@ final class SoLoudCaptureMonitorState {
   /// 0 when there is none to report: on every other platform, while the output
   /// is being replaced, rerouted or interrupted, while the take is paused, when
   /// no output device is open, and when the output is not known. Also 0 after
-  /// that device was removed, until the output is changed or opened again, even
-  /// if macOS goes on playing on the default output. Treat 0 as an output that
-  /// must not be monitored on, never as a device.
+  /// that device was removed, even if macOS goes on playing on the default
+  /// output, or after a reroute failed, until the output is changed or opened
+  /// again. Treat 0 as an output that must not be monitored on, never as a
+  /// device.
   final int outputDeviceId;
 
   @override

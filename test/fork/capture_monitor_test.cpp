@@ -1354,6 +1354,28 @@ namespace
         }
     }
 
+    // Monitoring is turned on, at another volume, just after a reader has read
+    // the old one. Both are of the same generation.
+    void testStateNotTornByEnable()
+    {
+        using soloud_test::DeviceBarrier;
+        setDevices(48000, 480, 48000, 480);
+        enableRing(1.0f);
+        CHECK(!CaptureMonitor::disable(-1.0f));
+        const Monitor off = reportedOutput();
+        CHECK(!off.enabled && off.volume == 1.0f);
+        soloud_test::armBarrier(DeviceBarrier::captureMonitorStateRead);
+        std::future<Monitor> reader = std::async(std::launch::async, reportedOutput);
+        soloud_test::waitBarrierReached(DeviceBarrier::captureMonitorStateRead);
+        CHECK(CaptureMonitor::enable(0.5f, off.generation) ==
+              CaptureMonitor::Allowed::yes);
+        soloud_test::releaseBarrier(DeviceBarrier::captureMonitorStateRead);
+        const Monitor read = reader.get();
+        CHECK(read.generation == off.generation);
+        CHECK(read.enabled && read.volume == 0.5f);
+        CaptureMonitor::revoke();
+    }
+
     // Each round is three generations: the change, the new output, and the
     // same output after a revocation. So the generation alone tells which
     // device a reader must have been given.
@@ -1516,6 +1538,7 @@ int main(int argc, char **argv)
 
     run("output device", testOutputDevice);
     run("output device not torn", testOutputDeviceNotTorn);
+    run("state not torn by enable", testStateNotTornByEnable);
     run("output device stress", testOutputDeviceStress);
     run("ring", testRing);
     run("extremes", testExtremes);

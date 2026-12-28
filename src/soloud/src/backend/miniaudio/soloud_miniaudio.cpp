@@ -88,7 +88,6 @@ namespace SoLoud
 #endif
 #include <math.h>
 #include <algorithm>
-#include <cmath> // ###### flutter_soloud local patch (live monitoring) ######
 #include <atomic>
 #include <chrono>
 #include <thread>
@@ -508,6 +507,33 @@ namespace SoLoud
     // whether its stream has reported an error and no other was opened since.
     static ma_AAudioStreamBuilder *gOutputStreamBuilder = nullptr;
     static bool gOutputReroutePending = false;
+    // Guarded by gAAudioStreamGate: the number of the last reroute an error
+    // has asked for. forgetOutputReroute() takes one too, to end them all.
+    static ma_uintptr gOutputReroute = 0;
+    // Guarded by gAAudioStreamGate: whether kRerouting is held for a reroute
+    // that is not known to be over, and whether an outputRerouteDone() is in
+    // the job thread's queue. There is only ever one, however many errors
+    // there are: the queue is short, and miniaudio drops a reroute that finds
+    // it full.
+    static bool gOutputRerouteHeld = false;
+    static bool gOutputRerouteDonePosted = false;
+    static ma_result outputRerouteDone(ma_job *pJob); // Below.
+
+    /// Have outputRerouteDone() run once the reroutes queued so far are over.
+    /// Call with gAAudioStreamGate, which every error that queues one takes.
+    /// If the queue is full this does nothing, and openAAudioStream() asks
+    /// again when one of those reroutes opens its stream.
+    static void postOutputRerouteDone()
+    {
+        if (!gOutputRerouteHeld || gOutputRerouteDonePosted)
+            return;
+        ma_job job = ma_job_init(MA_JOB_TYPE_CUSTOM);
+        job.data.custom.proc = outputRerouteDone;
+        job.data.custom.data0 = gOutputReroute;
+        gOutputRerouteDonePosted =
+            ma_device_job_thread_post(&context.aaudio.jobThread, &job) ==
+            MA_SUCCESS;
+    }
     // ###### end local patch ######
 
     /// The error callback AAudio calls for this context's streams, in place of
@@ -535,10 +561,20 @@ namespace SoLoud
         if (pUserData == &gDevice)
         {
             gOutputReroutePending = true;
+            gOutputRerouteHeld = true;
+            ++gOutputReroute;
             CaptureMonitor::hold(CaptureMonitor::kRerouting);
         }
         // ###### end local patch ######
         gMiniaudioErrorCallback(pStream, pUserData, error);
+        // ###### flutter_soloud local patch (live monitoring) ######
+        // miniaudio reports "rerouted" before it has started the new stream,
+        // and tries others if that fails. The job thread takes one job at a
+        // time, so one posted now comes when the reroute just queued is over,
+        // however it went.
+        if (pUserData == &gDevice)
+            postOutputRerouteDone();
+        // ###### end local patch ######
     }
 
     static ma_aaudio_result_t openAAudioStream(ma_AAudioStreamBuilder *pBuilder,
@@ -565,6 +601,7 @@ namespace SoLoud
             {
                 gOutputReroutePending = false;
                 gOutputStreamSerial.fetch_add(1);
+                postOutputRerouteDone();
             }
         }
         // ###### end local patch ######
@@ -784,7 +821,10 @@ namespace SoLoud
         std::lock_guard<std::mutex> lock(gAAudioStreamGate);
         gDeviceStreamBuilders.clear();
         gOpenDeviceStreams.clear();
-        gOutputStreamBuilder = nullptr; // ###### flutter_soloud local patch (live monitoring) ######
+        // ###### flutter_soloud local patch (live monitoring) ######
+        gOutputStreamBuilder = nullptr;
+        gOutputRerouteDonePosted = false; // This context's queue is new.
+        // ###### end local patch ######
     }
 #endif
 
@@ -814,6 +854,8 @@ namespace SoLoud
 #if defined(MA_HAS_AAUDIO)
         std::lock_guard<std::mutex> lock(gAAudioStreamGate);
         gOutputReroutePending = false;
+        gOutputRerouteHeld = false;
+        ++gOutputReroute;
         CaptureMonitor::release(CaptureMonitor::kRerouting);
 #endif
     }
@@ -876,19 +918,16 @@ namespace SoLoud
     /// ALSA's, moves without a word. Those stay unknown, and so unmonitored.
     static CaptureMonitor::Output monitorOutputOf(const ma_device *pDevice)
     {
-        CaptureMonitor::Output output = {0, 0, false, pDevice->sampleRate, 0};
+        // Mixed at the device's own rate: see mix_monitor().
+        CaptureMonitor::Output output = {
+            0, 0, false, pDevice->playback.internalSampleRate,
+            pDevice->playback.internalPeriodSizeInFrames};
         if (pDevice->pContext == nullptr)
             return output;
 
         // More than a period where miniaudio itself collects blocks (web).
-        const uint32_t internalRate = pDevice->playback.internalSampleRate;
-        const double period =
-            internalRate == 0
-                ? 0.0
-                : (double)pDevice->playback.internalPeriodSizeInFrames *
-                      pDevice->sampleRate / internalRate;
-        output.period = (uint32_t)std::ceil(period);
-        if (output.period < pDevice->playback.intermediaryBufferCap)
+        if (!pDevice->playback.converter.hasResampler &&
+            output.period < pDevice->playback.intermediaryBufferCap)
             output.period = pDevice->playback.intermediaryBufferCap;
 
         switch (pDevice->pContext->backend)
@@ -960,6 +999,11 @@ namespace SoLoud
 
     static void adoptMonitorOutput()
     {
+        // An operation on gDevice and a reroute that miniaudio makes by itself
+        // can both be here. The reroute's notice comes after it has changed
+        // the device, so whichever is last has read the output in use.
+        static std::mutex mutex;
+        std::lock_guard<std::mutex> lock(mutex);
         const CaptureMonitor::Output output = monitorOutputOf(&gDevice);
 #if defined(MA_HAS_COREAUDIO) && !defined(MA_APPLE_MOBILE)
         if (gDevice.pContext == &context &&
@@ -981,6 +1025,32 @@ namespace SoLoud
         }
     };
 
+#if defined(MA_HAS_AAUDIO)
+    /// On the job thread, which no operation on gDevice runs beside. If there
+    /// has been another error since this was posted, its reroute is behind
+    /// this, so go behind that. If no stream was opened, nothing can be allowed
+    /// until one is, or the device is closed.
+    static ma_result outputRerouteDone(ma_job *pJob)
+    {
+        std::lock_guard<std::mutex> lock(gAAudioStreamGate);
+        gOutputRerouteDonePosted = false;
+        if (!gOutputRerouteHeld)
+            return MA_SUCCESS;
+        if (pJob->data.custom.data0 != gOutputReroute)
+        {
+            postOutputRerouteDone();
+            return MA_SUCCESS;
+        }
+        if (gOutputReroutePending)
+            return MA_SUCCESS;
+        gOutputRerouteHeld = false;
+        if (gDeviceInitialized.load(std::memory_order_acquire))
+            adoptMonitorOutput();
+        CaptureMonitor::release(CaptureMonitor::kRerouting);
+        return MA_SUCCESS;
+    }
+#endif
+
     /// Ahead of the engine's admission of a notification, which can wait and
     /// can refuse.
     static void monitorOutputNotified(ma_device_notification_type aType)
@@ -997,24 +1067,22 @@ namespace SoLoud
             CaptureMonitor::release(CaptureMonitor::kInterrupted);
             break;
         case ma_device_notification_type_rerouted:
-        {
-            CaptureMonitor::hold(CaptureMonitor::kRerouting);
 #if defined(MA_HAS_AAUDIO)
-            // On the job thread, which no operation on gDevice runs beside.
+            // The new stream has yet to start. The hold from the error that
+            // caused this lasts until outputRerouteDone().
+            CaptureMonitor::revoke();
+#else
+            CaptureMonitor::hold(CaptureMonitor::kRerouting);
+#if !defined(MA_APPLE_MOBILE)
+            // Also while an operation is under way that will not adopt, like a
+            // pause: nothing reports this output again. gDevice is not closed
+            // meanwhile, since that waits for this notice to return.
             if (gDeviceInitialized.load(std::memory_order_acquire))
-                adoptMonitorOutput();
-            // Not if the new stream has failed already. Its reroute is next.
-            std::lock_guard<std::mutex> lock(gAAudioStreamGate);
-            if (gOutputReroutePending)
-                break;
-#elif !defined(MA_APPLE_MOBILE)
-            // An operation that is replacing gDevice adopts the result itself.
-            if (!CaptureMonitor::replacing() &&
-                gDeviceInitialized.load(std::memory_order_acquire))
                 adoptMonitorOutput();
 #endif
             CaptureMonitor::release(CaptureMonitor::kRerouting);
-        } break;
+#endif
+            break;
         default:
             break;
         }
@@ -2105,13 +2173,19 @@ namespace SoLoud
     // only the engine's audio. The microphone goes straight into the buffer
     // the device asked to have filled.
     //
-    // The callback's while the device runs, start_output_device()'s before.
+    // Set up by start_output_device() before gDevice first starts, and the
+    // callback's from then on: miniaudio restarts a device by itself when it
+    // reroutes it, so a stop does not mean that no callback runs.
     static std::vector<float> gEngineBlock;
     static ma_uint32 gEngineBlockFrames = 0;
     static ma_uint32 gEngineBlockLeft = 0;
     static bool gEngineBlockReady = false;
-    // Guarded by gDeviceOperationMutex: the block size gDevice is opened with.
+    // Asks the callback to drop what is left of the block.
+    static std::atomic<bool> gEngineBlockStale{false};
+    // Guarded by gDeviceOperationMutex: the block size gDevice is opened with,
+    // and whether it has yet to start for the first time.
     static ma_uint32 gEngineBlockWanted = 0;
+    static bool gEngineBlockUnset = false;
 
     /// Call when periodSizeInFrames is set.
     static void use_engine_block(ma_device_config &aConfig)
@@ -2119,29 +2193,58 @@ namespace SoLoud
 #if !defined(__EMSCRIPTEN__)
         aConfig.noFixedSizedCallback = MA_TRUE;
         gEngineBlockWanted = aConfig.periodSizeInFrames;
+        gEngineBlockUnset = true;
 #endif
     }
 
-    /// ma_device_start(&gDevice), without anything left from before the stop.
-    /// Call with gDeviceOperationMutex and, where there is one, a
+    /// ma_device_start(&gDevice), without the engine block left from before the
+    /// stop. Leaves gDevice's converter alone: CoreAudio and WASAPI reroutes
+    /// rebuild it, also while the device is stopped, and take none of our
+    /// locks. Call with gDeviceOperationMutex and, where there is one, a
     /// ScopedRerouteHold.
     static ma_result start_output_device()
     {
 #if !defined(__EMSCRIPTEN__)
         if (ma_device_get_state(&gDevice) == ma_device_state_stopped)
         {
-            gEngineBlockLeft = 0;
-            gEngineBlockFrames = gEngineBlockWanted != 0
-                                     ? gEngineBlockWanted
-                                     : gDevice.playback.internalPeriodSizeInFrames;
-            gEngineBlock.resize((size_t)gEngineBlockFrames *
-                                gDevice.playback.channels);
-            // Its filter remembers the last few milliseconds.
-            ma_data_converter_reset(&gDevice.playback.converter);
+            if (gEngineBlockUnset)
+            {
+                gEngineBlockUnset = false;
+                gEngineBlockLeft = 0;
+                gEngineBlockFrames = gEngineBlockWanted;
+                gEngineBlock.resize((size_t)gEngineBlockFrames *
+                                    gDevice.playback.channels);
+            }
+            gEngineBlockStale.store(true);
         }
 #endif
         return ma_device_start(&gDevice);
     }
+
+    /// Adds the microphone to what goes to the device, after every tap and at
+    /// the device's own rate. The callback's thread.
+    static void mix_monitor(ma_device *pDevice, float *aFrames,
+                            ma_uint32 aFrameCount, ma_uint32 aChannels,
+                            ma_uint32 aSampleRate)
+    {
+        const CaptureMonitor::Output output = monitorOutputOf(pDevice);
+        CaptureMonitor::checkOutput(output.first, output.second);
+        CaptureMonitor::mixInto(aFrames, aFrameCount, aChannels, aSampleRate);
+    }
+
+    // The callback's: whether it last had an engine to render.
+    static bool gEngineRendered = false;
+
+    // Where gDevice's rate is not the engine's, miniaudio resamples what the
+    // data callback renders. The filter would go on playing the microphone
+    // from its history after a revoke, so there it is added to what comes out.
+    static const soloud_device_resampler::OutputHook gMonitorAfterResampler = {
+        [](float *frames, ma_uint32 frameCount, ma_uint32 channels,
+           ma_uint32 sampleRate)
+        {
+            if (gEngineRendered)
+                mix_monitor(&gDevice, frames, frameCount, channels, sampleRate);
+        }};
 
     void soloud_miniaudio_audiomixer(ma_device* pDevice, void* pOutput, const void* pInput, ma_uint32 frameCount)
     {
@@ -2154,6 +2257,8 @@ namespace SoLoud
         }
         else
         {
+            if (gEngineBlockStale.exchange(false))
+                gEngineBlockLeft = 0;
             // As miniaudio does it: the next block is rendered as soon as the
             // last one is used up.
             float *out = (float *)pOutput;
@@ -2182,14 +2287,10 @@ namespace SoLoud
             }
             ready = gEngineBlockReady;
         }
-        if (!ready)
-            return;
-
-        // Last, after every tap: only the device gets it.
-        const CaptureMonitor::Output output = monitorOutputOf(pDevice);
-        CaptureMonitor::checkOutput(output.first, output.second);
-        CaptureMonitor::mixInto((float *)pOutput, frameCount, channels,
-                                pDevice->sampleRate);
+        gEngineRendered = ready;
+        if (ready && !pDevice->playback.converter.hasResampler)
+            mix_monitor(pDevice, (float *)pOutput, frameCount, channels,
+                        pDevice->sampleRate);
     }
     // ###### end local patch ######
 
@@ -2704,7 +2805,7 @@ namespace SoLoud
         aSoloud->mRenderWorkerWanted = true;
 #endif
         ma_device_config deviceConfig = ma_device_config_init(ma_device_type_playback);
-        use_device_resampler(deviceConfig);
+        use_device_resampler(deviceConfig, &gMonitorAfterResampler); // ###### flutter_soloud local patch (live monitoring) ######
         if (pPlaybackInfos_id != NULL)
         {
             deviceConfig.playback.pDeviceID = (ma_device_id*)pPlaybackInfos_id;
@@ -3051,7 +3152,7 @@ namespace SoLoud
         gDeviceStopped.store(true, std::memory_order_release);
 
         ma_device_config deviceConfig = ma_device_config_init(ma_device_type_playback);
-        use_device_resampler(deviceConfig);
+        use_device_resampler(deviceConfig, &gMonitorAfterResampler); // ###### flutter_soloud local patch (live monitoring) ######
         deviceConfig.playback.pDeviceID = (ma_device_id *)pPlaybackInfos_id;
         // With the render-ahead ring the device period is the small configured
         // one, decoupled from the engine mix quantum (mBufferSize).
@@ -3156,7 +3257,7 @@ namespace SoLoud
         close_engine_context();
 
         ma_device_config deviceConfig = ma_device_config_init(ma_device_type_playback);
-        use_device_resampler(deviceConfig);
+        use_device_resampler(deviceConfig, &gMonitorAfterResampler); // ###### flutter_soloud local patch (live monitoring) ######
         deviceConfig.playback.pDeviceID = nullptr;
         deviceConfig.periodSizeInFrames =
             currentSoloud->isRenderAheadEnabled()

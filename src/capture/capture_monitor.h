@@ -21,8 +21,8 @@
 /// revoke() ends that generation: whatever replaces, stops or reroutes the
 /// output, or pauses or ends the take, revokes, and the app has to allow the
 /// new generation once it has looked at the new output. While such a change is
-/// under way (hold(), OutputReplacement) nothing can be allowed, and the
-/// generations seen meanwhile are over by the time it ends.
+/// under way (hold(), OutputReplacement) nothing can be allowed, and the step
+/// that ends it also ends the generations seen meanwhile.
 ///
 /// All state is process-wide and never destroyed, so no callback, however
 /// late, can reach freed memory. Header-only, for every list of sources to
@@ -52,13 +52,7 @@ public:
     /// lock, allocates nothing and touches no engine.
     static uint64_t revoke() noexcept
     {
-        uint64_t word = sState.load();
-        uint64_t next;
-        do
-        {
-            next = ((word >> kGenerationShift) + 1) << kGenerationShift;
-        } while (!sState.compare_exchange_weak(word, next));
-        return generationOf(next);
+        return advance([](uint64_t held) { return held; });
     }
 
     /// Mutes within the generation and makes all buffered audio unplayable.
@@ -72,7 +66,7 @@ public:
     }
 
     /// Reasons nothing can be allowed for now.
-    enum Hold : uint32_t
+    enum Hold : uint64_t
     {
         kCapturePaused = 1,
         kInterrupted = 2,
@@ -82,16 +76,17 @@ public:
     /// Revokes, and refuses to allow anything until release().
     static void hold(Hold reason) noexcept
     {
-        sHolds.fetch_or(reason);
-        revoke();
+        advance([reason](uint64_t held)
+                { return held | (uint64_t{reason} << kHoldShift); });
     }
 
-    /// Revokes once more, after the hold is gone: a generation read during the
-    /// hold must not become usable by its end.
+    /// Ends the hold and starts a new generation, in one step: at no moment
+    /// can a generation read during the hold be allowed.
     static void release(Hold reason) noexcept
     {
-        sHolds.fetch_and(~static_cast<uint32_t>(reason));
-        revoke();
+        advance([reason](uint64_t held)
+                { return held & ~(uint64_t{reason} << kHoldShift); });
+        SOLOUD_TEST_BARRIER(captureMonitorReleased);
     }
 
     static bool isValidVolume(float volume) noexcept
@@ -137,7 +132,7 @@ public:
         // Every change below is made before it revokes, so one that these
         // checks miss makes the exchange fail.
         while (generationOf(word) == expectedGeneration &&
-               sReplacements.load() == 0 && sHolds.load() == 0)
+               (word & kHeldMask) == 0)
         {
             if (!sOutputKnown.load())
             {
@@ -165,26 +160,22 @@ public:
 
     /// Held while the output device is replaced, stopped or closed: revokes at
     /// once, and nothing can be allowed until it is over. A generation read
-    /// meanwhile is over too by then.
+    /// meanwhile ends in the same step.
     class OutputReplacement
     {
     public:
         OutputReplacement() noexcept
         {
-            sReplacements.fetch_add(1);
-            revoke();
+            advance([](uint64_t held) { return held + kOneReplacement; });
         }
         ~OutputReplacement()
         {
-            sReplacements.fetch_sub(1);
-            revoke();
+            advance([](uint64_t held) { return held - kOneReplacement; });
+            SOLOUD_TEST_BARRIER(captureMonitorReleased);
         }
         OutputReplacement(const OutputReplacement &) = delete;
         OutputReplacement &operator=(const OutputReplacement &) = delete;
     };
-
-    /// Whether an OutputReplacement is under way. It adopts the output itself.
-    static bool replacing() noexcept { return sReplacements.load() != 0; }
 
     struct Output
     {
@@ -194,6 +185,7 @@ public:
         /// Whether those handles, or a notification, tell when the output
         /// moves to other hardware. Monitoring is refused without.
         bool known;
+        /// The rate mixInto() is called at for this output.
         uint32_t sampleRate;
         /// The most frames it asks for at a time, in [sampleRate].
         uint32_t period;
@@ -446,13 +438,18 @@ public:
 
 private:
     // The whole permission in one word, so that it changes in one step:
-    // generation - 1 | epoch | enabled. The epoch tells apart the stretches of
-    // audio within one generation. Every frame in the ring carries the word it
-    // was pushed under and is played only under that same word.
+    // generation - 1 (34 bits) | OutputReplacements under way (8) | holds (3) |
+    // epoch (18) | enabled (1). The epoch tells apart the stretches of audio
+    // within one generation. Every frame in the ring carries the word it was
+    // pushed under and is played only under that same word.
     static constexpr uint64_t kEnabled = 1;
-    static constexpr unsigned kGenerationShift = 21;
-    static constexpr uint64_t kGenerationMask = ~uint64_t{0}
-                                                << kGenerationShift;
+    static constexpr unsigned kHoldShift = 19;
+    static constexpr uint64_t kOneReplacement = uint64_t{1} << 22;
+    static constexpr unsigned kGenerationShift = 30;
+    static constexpr uint64_t kEpochMask =
+        (uint64_t{1} << kHoldShift) - 1 - kEnabled;
+    static constexpr uint64_t kHeldMask =
+        (uint64_t{1} << kGenerationShift) - (uint64_t{1} << kHoldShift);
     static constexpr uint32_t kCheckFrames = 32;
     static constexpr uint32_t kMinMargin = 64;
     static constexpr uint32_t kMaxMargin = 8192;
@@ -469,7 +466,6 @@ private:
     static_assert(std::atomic<uintptr_t>::is_always_lock_free);
     static_assert(std::atomic<uint32_t>::is_always_lock_free);
     static_assert(std::atomic<float>::is_always_lock_free);
-    static_assert(std::atomic<int>::is_always_lock_free);
     static_assert(std::atomic<bool>::is_always_lock_free);
 
     struct Slot
@@ -490,8 +486,22 @@ private:
     // Disabled, in the same generation.
     static uint64_t nextEpoch(uint64_t word) noexcept
     {
-        return (word & kGenerationMask) |
-               (((word & ~kEnabled) + 2) & ~kGenerationMask);
+        return (word & ~(kEpochMask | kEnabled)) |
+               ((word + (kEnabled << 1)) & kEpochMask);
+    }
+    // Starts a new generation, disabled, and changes what holds it back with
+    // [change], all in one step. Returns the new generation.
+    template <typename Change>
+    static uint64_t advance(Change change) noexcept
+    {
+        uint64_t word = sState.load();
+        uint64_t next;
+        do
+        {
+            next = (((word >> kGenerationShift) + 1) << kGenerationShift) |
+                   change(word & kHeldMask);
+        } while (!sState.compare_exchange_weak(word, next));
+        return generationOf(next);
     }
     static Slot &slotAt(uint32_t index) noexcept
     {
@@ -563,9 +573,7 @@ private:
 
     static inline std::atomic<uint64_t> sState{0};
     static inline std::atomic<float> sVolume{0.0f};
-    static inline std::atomic<int> sReplacements{0};
     static inline std::mutex sSetterMutex;
-    static inline std::atomic<uint32_t> sHolds{0};
     // The output that can be allowed, and the one the callback last ran on.
     static inline std::atomic<uintptr_t> sAdoptedFirst{0};
     static inline std::atomic<uintptr_t> sAdoptedSecond{0};

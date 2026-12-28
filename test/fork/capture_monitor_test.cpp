@@ -550,14 +550,65 @@ namespace
         stopTake();
     }
 
+    // A generation read during a hold, tried right when the hold ends.
+    void testReleaseBoundary()
+    {
+        using soloud_test::DeviceBarrier;
+        startTake();
+        for (const bool replacement : {false, true})
+        {
+            allow(1.0f);
+            std::promise<uint64_t> held;
+            soloud_test::armBarrier(DeviceBarrier::captureMonitorReleased);
+            std::thread holder([&held, replacement] {
+                if (replacement)
+                {
+                    const CaptureMonitor::OutputReplacement replacing;
+                    held.set_value(CaptureMonitor::state().generation);
+                    return;
+                }
+                CaptureMonitor::hold(CaptureMonitor::kInterrupted);
+                held.set_value(CaptureMonitor::state().generation);
+                CaptureMonitor::release(CaptureMonitor::kInterrupted);
+            });
+            const uint64_t during = held.get_future().get();
+            soloud_test::waitBarrierReached(
+                DeviceBarrier::captureMonitorReleased);
+            CHECK(setCaptureMonitor(1, 1.0f, during) == invalidParameter);
+            CHECK(monitor().enabled == 0);
+            const uint64_t fresh = allow(1.0f);
+            CHECK(fresh == during + 1);
+            soloud_test::releaseBarrier(DeviceBarrier::captureMonitorReleased);
+            holder.join();
+            // Nothing of the hold is left to come.
+            CHECK(monitor().enabled == 1 && monitor().generation == fresh);
+        }
+        stopTake();
+    }
+
+    // The null device as if its hardware ran at [rate], set up the way
+    // miniaudio does it when it moves a device to another output. Stopped.
+    void setHardwareRate(uint32_t rate)
+    {
+        ma_device &device = SoLoud::gDevice;
+        device.playback.internalPeriodSizeInFrames = 1024 * rate / 48000;
+        device.playback.internalSampleRate = rate;
+        CHECK(ma_device__post_init_setup(&device, ma_device_type_playback) ==
+              MA_SUCCESS);
+        CHECK(device.playback.converter.hasResampler == (rate != 48000));
+        reroute();
+    }
+
     // What the hardware is given, past everything miniaudio puts between it
     // and the data callback. The device is stopped, so this thread is the
     // output callback, and with no take the input callback too.
-    void testHardwareSide()
+    void testHardwareSide(uint32_t rate)
     {
         CHECK(stopAudioDevice(1) == noError);
+        setHardwareRate(rate);
         CaptureMonitor::setInput(48000, 480, 480);
-        const std::vector<float> input(480, 0.25f);
+        const std::vector<float> input(480 * 12, 0.25f);
+        const uint32_t inputPerRequest = 100 * 48000 / rate + 1;
         std::vector<float> hardware(480 * 2);
         const auto request = [&](ma_uint32 frames) {
             std::fill(hardware.begin(), hardware.end(), 9.0f);
@@ -572,13 +623,18 @@ namespace
             CHECK(CaptureMonitor::enable(1.0f,
                                          CaptureMonitor::state().generation) ==
                   CaptureMonitor::Allowed::yes);
-            for (int i = 0; i < 12; ++i)
+            // The first is skipped.
+            for (const uint32_t frames : {960u, 480u * 12})
                 CaptureMonitor::push(CaptureMonitor::permission(), input.data(),
-                                     480, 1);
+                                     frames, 1);
             // Requests that do not line up with the engine's blocks.
             for (int i = 0; i < 5; ++i)
+            {
                 request(100);
-            CHECK(request(100).back() == 0.25f);
+                CaptureMonitor::push(CaptureMonitor::permission(), input.data(),
+                                     inputPerRequest, 1);
+            }
+            CHECK(std::fabs(request(100).back() - 0.25f) < 0.001f);
         };
         const auto checkSilent = [&] {
             for (const ma_uint32 frames : {100u, 480u, 480u, 480u, 100u})
@@ -605,7 +661,100 @@ namespace
 
         // miniaudio itself collects nothing.
         CHECK(SoLoud::gDevice.playback.intermediaryBufferCap == 0);
+        setHardwareRate(48000);
         CHECK(startAudioDevice() == noError);
+    }
+
+    std::atomic<int> gConverterResets{0};
+
+    // Reroutes that miniaudio makes by itself can rebuild the converter of a
+    // stopped device, and restart it, without any lock of ours. So starting
+    // must leave the converter alone, and the engine's block to the callback.
+    void testStartTouchesNothingShared()
+    {
+        CHECK(stopAudioDevice(1) == noError);
+        setHardwareRate(44100);
+        ma_device &device = SoLoud::gDevice;
+        ma_resampler &resampler = device.playback.converter.resampler;
+        ma_resampling_backend_vtable *const real = resampler.pBackendVTable;
+        ma_resampling_backend_vtable counting = *real;
+        counting.onReset = [](void *, ma_resampling_backend *) -> ma_result {
+            gConverterResets.fetch_add(1);
+            return MA_SUCCESS;
+        };
+        resampler.pBackendVTable = &counting;
+        std::vector<float> hardware(100 * 2);
+        ma_device__read_frames_from_client(&device, 100, hardware.data());
+        const ma_uint32 left = SoLoud::gEngineBlockLeft;
+        CHECK(left > 0);
+
+        // Nothing but the start itself: this output callback does nothing.
+        const auto onData = device.onData;
+        device.onData = [](ma_device *, void *, const void *, ma_uint32) {};
+        CHECK(startAudioDevice() == noError);
+        CHECK(stopAudioDevice(1) == noError);
+        device.onData = onData;
+        CHECK(gConverterResets.load() == 0);
+        CHECK(SoLoud::gEngineBlockLeft == left);
+        CHECK(SoLoud::gEngineBlockStale.load());
+        // The next callback starts with a new block.
+        SoLoud::soloud_miniaudio_audiomixer(&device, hardware.data(), nullptr,
+                                            100);
+        CHECK(!SoLoud::gEngineBlockStale.load());
+        CHECK(SoLoud::gEngineBlockLeft == SoLoud::gEngineBlockFrames - 100);
+
+        resampler.pBackendVTable = real;
+        setHardwareRate(48000);
+        CHECK(startAudioDevice() == noError);
+    }
+
+    ma_device_notification_proc gRealOnNotification = nullptr;
+
+    // The output has moved, and nothing will say so again.
+    void rerouteUnseen()
+    {
+        CaptureMonitor::adoptOutput({7, 0, true, 48000, 1024});
+        CaptureMonitor::checkOutput(8, 0);
+        reroute();
+    }
+
+    void testRerouteDuringOperation()
+    {
+        startTake();
+        CHECK(startAudioDevice() == noError);
+        uint64_t before = allow(1.0f);
+        {
+            const CaptureMonitor::OutputReplacement replacement;
+            rerouteUnseen();
+            CHECK(setCaptureMonitor(1, 1.0f, monitor().generation) ==
+                  invalidParameter);
+        }
+        checkRevoked(before);
+        before = allow(1.0f);
+
+        // In the middle of a pause and of an explicit stop.
+        ma_device &device = SoLoud::gDevice;
+        for (const bool pause : {true, false})
+        {
+            gRealOnNotification = device.onNotification;
+            device.onNotification = [](const ma_device_notification *what) {
+                if (what->type == ma_device_notification_type_stopped)
+                    rerouteUnseen();
+                gRealOnNotification(what);
+            };
+            if (pause)
+                CHECK(SoLoud::soloud_miniaudio_pause(nullptr) == 0);
+            else
+                CHECK(stopAudioDevice(1) == noError);
+            device.onNotification = gRealOnNotification;
+            checkRevoked(before);
+            CHECK(startAudioDevice() == noError);
+            before = allow(1.0f);
+            // And the running output is the one it was given for.
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            CHECK(monitor().enabled == 1 && monitor().generation == before);
+        }
+        stopTake();
     }
 
     void testReplacementHoldsPermission()
@@ -1124,9 +1273,14 @@ int main(int argc, char **argv)
         run("post tap with sound", [] { testPostTap(true); });
         run("revoke", testRevoke);
         run("late input", testLateInput);
-        run("hardware side", testHardwareSide);
+        run("hardware side", [] { testHardwareSide(48000); });
+        run("hardware side at 44.1 kHz", [] { testHardwareSide(44100); });
+        run("hardware side at 8 kHz", [] { testHardwareSide(8000); });
+        run("start touches nothing shared", testStartTouchesNothingShared);
         run("output replaced", testOutputReplaced);
         run("holds", testHolds);
+        run("release boundary", testReleaseBoundary);
+        run("reroute during an operation", testRerouteDuringOperation);
         run("setters interleaved", testSettersInterleaved);
         run("replacement holds permission", testReplacementHoldsPermission);
         run("take and engine end", testTakeAndEngineEnd);

@@ -48,9 +48,19 @@ namespace soloud_device_resampler
     constexpr ma_uint32 kMaxTaps = 2048;
     constexpr double kPi = 3.14159265358979323846;
 
+    /// Called on the callback's thread with every stretch of output, right
+    /// after it is resampled. What it changes goes to the device and never
+    /// into the filter. Pass one, with static storage, to
+    /// use_device_resampler().
+    struct OutputHook
+    {
+        void (*process)(float *frames, ma_uint32 frameCount, ma_uint32 channels, ma_uint32 sampleRate);
+    };
+
     struct State
     {
         ma_uint32 channels;
+        ma_uint32 sampleRateOut;
         ma_uint32 taps;        // window length, a multiple of 4
         ma_uint32 phases;      // table rows, less one
         ma_uint32 rateIn;      // reduced
@@ -197,6 +207,7 @@ namespace soloud_device_resampler
         s->channels = config->channels;
         s->taps = l.taps;
         s->phases = l.phases;
+        s->sampleRateOut = config->sampleRateOut;
         s->rateIn = l.rateIn;
         s->rateOut = l.rateOut;
         s->advanceInt = l.rateIn / l.rateOut;
@@ -272,7 +283,7 @@ namespace soloud_device_resampler
     // for a seek (no output): with no output count, it takes every frame of
     // the input count; with no input count, zeros (if there is no input
     // either) for every output. A null count is never written.
-    inline ma_result onProcess(void *, ma_resampling_backend *backend, const void *framesIn,
+    inline ma_result onProcess(void *userData, ma_resampling_backend *backend, const void *framesIn,
                                ma_uint64 *frameCountIn, void *framesOut, ma_uint64 *frameCountOut)
     {
         if ((framesOut != NULL && frameCountOut == NULL) || (frameCountIn == NULL && frameCountOut == NULL))
@@ -305,6 +316,9 @@ namespace soloud_device_resampler
                 s->inTimeInt += 1;
             }
         }
+        const OutputHook *hook = (const OutputHook *)userData;
+        if (hook != NULL && out != NULL && outDone > 0)
+            hook->process(out, (ma_uint32)outDone, s->channels, s->sampleRateOut);
         if (frameCountIn != NULL)
             *frameCountIn = inDone;
         if (frameCountOut != NULL)
@@ -379,10 +393,12 @@ namespace soloud_device_resampler
     }
 } // namespace soloud_device_resampler
 
-// Sets a playback device's converter to this resampler.
-inline void use_device_resampler(ma_device_config &config)
+// Sets a playback device's converter to this resampler, also when miniaudio
+// rebuilds it for another output.
+inline void use_device_resampler(ma_device_config &config,
+                                 const soloud_device_resampler::OutputHook *hook = NULL)
 {
     config.resampling.algorithm = ma_resample_algorithm_custom;
     config.resampling.pBackendVTable = soloud_device_resampler::vtable();
-    config.resampling.pBackendUserData = NULL;
+    config.resampling.pBackendUserData = (void *)hook;
 }

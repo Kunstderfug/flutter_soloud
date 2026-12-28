@@ -686,6 +686,158 @@ void checkMonitorFollowsReroutes(SoLoud::Soloud &soloud)
 	CaptureMonitor::revoke();
 }
 
+int32_t (*gRequestStart)(ma_AAudioStream *) = nullptr;
+std::atomic<int> gStartsToFail{0};
+std::atomic<int> gStarts{0};
+std::atomic<int> gAllowedAtStart{0};
+
+// miniaudio starting a stream, on the job thread: before it has, nothing can
+// be allowed.
+int32_t startStream(ma_AAudioStream *stream)
+{
+	gStarts++;
+	if (allowMonitor() == CaptureMonitor::Allowed::yes)
+		gAllowedAtStart++;
+	if (gStartsToFail.load() > 0)
+	{
+		gStartsToFail--;
+		return kAAudioErrorDisconnected;
+	}
+	return gRequestStart(stream);
+}
+
+// miniaudio reports a reroute before it starts the new stream, and opens
+// another one if that fails.
+void checkMonitorWaitsForStart(SoLoud::Soloud &soloud)
+{
+	std::printf("live monitoring while a rerouted stream fails to start\n");
+	std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+	startLikePlayer(soloud);
+	std::this_thread::sleep_for(std::chrono::milliseconds(500));
+	CaptureMonitor::setInput(48000, 480, 480);
+	ma_proc &requestStart = SoLoud::context.aaudio.AAudioStream_requestStart;
+	gRequestStart = (int32_t (*)(ma_AAudioStream *))requestStart;
+	requestStart = (ma_proc)startStream;
+
+	// The first start only, and then all that miniaudio tries.
+	for (const int failures : {1, 4})
+	{
+		const int starts = failures == 1 ? 2 : 4;
+		check(allowMonitor() == CaptureMonitor::Allowed::yes,
+			  "the output can be monitored on");
+		gStarts = 0;
+		gAllowedAtStart = 0;
+		gStartsToFail = failures;
+		reportDisconnect(currentStream());
+		for (int waited = 0; gStarts.load() < starts && waited < 5000;
+			 waited += 10)
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+		std::printf("  %d starts, allowed at %d of them\n", gStarts.load(),
+					gAllowedAtStart.load());
+		check(gStarts.load() == starts, "miniaudio tried again");
+		check(gAllowedAtStart.load() == 0,
+			  "nothing can be allowed before a stream has started");
+		check(allowMonitor() == CaptureMonitor::Allowed::yes,
+			  failures == 1 ? "it can once one has"
+							: "nor is it refused for good when none does");
+		if (failures == 1)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(300));
+			check(CaptureMonitor::state().enabled && mixesOver(500) > 0,
+				  "and that is the stream now playing");
+		}
+	}
+
+	requestStart = (ma_proc)gRequestStart;
+	soloud.miniaudio_changeDevice(nullptr);
+	soloud.resume();
+	std::this_thread::sleep_for(std::chrono::milliseconds(500));
+	check(allowMonitor() == CaptureMonitor::Allowed::yes && mixesOver(500) > 0,
+		  "the device recovers");
+	CaptureMonitor::revoke();
+}
+
+// The job thread's queue is short. However full it is when a stream fails, as
+// long as its reroute gets in, the output can be monitored on afterwards.
+void checkMonitorSurvivesFullQueue(SoLoud::Soloud &soloud)
+{
+	std::printf("live monitoring with the job queue full\n");
+	std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+	startLikePlayer(soloud);
+	std::this_thread::sleep_for(std::chrono::milliseconds(500));
+	CaptureMonitor::setInput(48000, 480, 480);
+
+	// Many errors with room for some, then one with room for its reroute only.
+	for (const bool roomForOne : {false, true})
+	{
+		check(allowMonitor() == CaptureMonitor::Allowed::yes,
+			  "the output can be monitored on");
+		const int reroutes = gReroutes.load();
+		ParkedJobThread parking;
+		ma_job park = ma_job_init(MA_JOB_TYPE_CUSTOM);
+		park.data.custom.proc = parkJobThread;
+		park.data.custom.data0 = (ma_uintptr)&parking;
+		ma_device_job_thread_post(&SoLoud::context.aaudio.jobThread, &park);
+		{
+			std::unique_lock<std::mutex> lock(parking.mutex);
+			parking.cv.wait(lock, [&parking] { return parking.parked; });
+		}
+		ma_job filler = ma_job_init(MA_JOB_TYPE_CUSTOM);
+		filler.data.custom.proc = doNothing;
+		if (roomForOne)
+		{
+			// Fill it to find how much fits, then again to one short of that.
+			int fits = 0;
+			while (ma_device_job_thread_post(
+					   &SoLoud::context.aaudio.jobThread, &filler) == MA_SUCCESS)
+				fits++;
+			{
+				std::lock_guard<std::mutex> lock(parking.mutex);
+				parking.released = true;
+				parking.cv.notify_all();
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(300));
+			parking.parked = parking.released = false;
+			ma_device_job_thread_post(&SoLoud::context.aaudio.jobThread, &park);
+			{
+				std::unique_lock<std::mutex> lock(parking.mutex);
+				parking.cv.wait(lock, [&parking] { return parking.parked; });
+			}
+			for (int i = 0; i < fits - 1; i++)
+				ma_device_job_thread_post(&SoLoud::context.aaudio.jobThread,
+										  &filler);
+			reportDisconnect(currentStream());
+			check(ma_device_job_thread_post(&SoLoud::context.aaudio.jobThread,
+											&filler) != MA_SUCCESS,
+				  "the reroute took the last place");
+		}
+		else
+		{
+			for (int i = 0; i < 100; i++)
+				reportDisconnect(currentStream());
+		}
+		{
+			std::lock_guard<std::mutex> lock(parking.mutex);
+			parking.released = true;
+			parking.cv.notify_all();
+		}
+		// Until no reroute has come for a while.
+		waitForReroutes(reroutes + 1, 3000);
+		for (int last = -1; last != gReroutes.load();)
+		{
+			last = gReroutes.load();
+			std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+		}
+		std::printf("  %d reroutes\n", gReroutes.load() - reroutes);
+		check(gReroutes.load() > reroutes, "the output was rerouted");
+		check(allowMonitor() == CaptureMonitor::Allowed::yes,
+			  roomForOne ? "it can be monitored on when only the reroute fit"
+						 : "it can be monitored on after a burst of errors");
+	}
+	CaptureMonitor::revoke();
+}
+
 void checkSettledDevice(SoLoud::Soloud &soloud)
 {
 	std::printf("settled device\n");
@@ -752,6 +904,8 @@ int main(int argc, char **argv)
 	checkFailedInitLeavesNoStream(soloud);
 	checkOperationWaitsForQueueRoom(soloud);
 	checkMonitorFollowsReroutes(soloud);
+	checkMonitorWaitsForStart(soloud);
+	checkMonitorSurvivesFullQueue(soloud);
 	stress(soloud, seconds);
 	// Whatever order the stress ended in, nothing is left refused.
 	checkMonitorFollowsReroutes(soloud);

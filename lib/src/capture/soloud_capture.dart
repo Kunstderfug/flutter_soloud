@@ -1,6 +1,7 @@
 import 'package:flutter_soloud/src/exceptions/exceptions.dart';
 import 'package:flutter_soloud/src/fork/fork_enums.dart';
 import 'package:flutter_soloud/src/soloud.dart';
+import 'package:meta/meta.dart';
 
 /// Native capture mirror formats supported by SoLoud capture.
 ///
@@ -520,12 +521,14 @@ final class SoLoudCaptureLevelSnapshot {
 
 /// Whether the input is played live on the output device, and for which output
 /// (`SoLoud.captureMonitorState()`).
+@immutable
 final class SoLoudCaptureMonitorState {
   /// Create a monitor state.
   const SoLoudCaptureMonitorState({
     required this.routeGeneration,
     required this.enabled,
     required this.volume,
+    this.outputDeviceId = 0,
   });
 
   /// Grows each time monitoring is revoked. Pass it to
@@ -538,6 +541,36 @@ final class SoLoudCaptureMonitorState {
 
   /// The monitoring volume last set, 0 to 2.
   final double volume;
+
+  /// The output device [routeGeneration] applies to: on macOS its CoreAudio
+  /// `AudioObjectID`. The two are read in one step, so this is never the
+  /// device of another generation.
+  ///
+  /// 0 when there is none to report: on every other platform, while the output
+  /// is being replaced, rerouted or interrupted, while the take is paused, when
+  /// no output device is open, and when the output is not known. Also 0 after
+  /// that device was removed, until the output is changed or opened again, even
+  /// if macOS goes on playing on the default output. Treat 0 as an output that
+  /// must not be monitored on, never as a device.
+  final int outputDeviceId;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SoLoudCaptureMonitorState &&
+          other.routeGeneration == routeGeneration &&
+          other.enabled == enabled &&
+          other.volume == volume &&
+          other.outputDeviceId == outputDeviceId;
+
+  @override
+  int get hashCode =>
+      Object.hash(routeGeneration, enabled, volume, outputDeviceId);
+
+  @override
+  String toString() =>
+      'SoLoudCaptureMonitorState(routeGeneration: $routeGeneration, '
+      'enabled: $enabled, volume: $volume, outputDeviceId: $outputDeviceId)';
 }
 
 /// How the running take's files are doing (`SoLoud.captureHealth()`).

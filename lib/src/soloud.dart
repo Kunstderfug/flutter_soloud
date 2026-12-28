@@ -7346,6 +7346,9 @@ interface class SoLoud with _SoLoudForkApi {
   /// Return whether the running take's input is played live on the output
   /// device, and the route generation to pass to [setCaptureMonitor].
   ///
+  /// On macOS it also tells which output device that generation applies to
+  /// ([SoLoudCaptureMonitorState.outputDeviceId]).
+  ///
   /// Works at any time, also before [init]. Throws on the web.
   SoLoudCaptureMonitorState captureMonitorState() => _forkCaptureMonitorState();
 

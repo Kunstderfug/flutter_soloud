@@ -135,6 +135,35 @@ void main() {
       expect(state.routeGeneration, 0x200000000);
       expect(state.enabled, isTrue);
       expect(state.volume, 0.5);
+      // Not given: no device, which allows nothing.
+      expect(state.outputDeviceId, 0);
+    });
+
+    test('monitor states are equal only when every value is', () {
+      SoLoudCaptureMonitorState state({
+        int routeGeneration = 3,
+        bool enabled = true,
+        double volume = 0.5,
+        int outputDeviceId = 0xfffffffe,
+      }) => SoLoudCaptureMonitorState(
+        routeGeneration: routeGeneration,
+        enabled: enabled,
+        volume: volume,
+        outputDeviceId: outputDeviceId,
+      );
+
+      expect(state().outputDeviceId, 0xfffffffe);
+      expect(state(), state());
+      expect(state().hashCode, state().hashCode);
+      expect(state(), isNot(state(routeGeneration: 4)));
+      expect(state(), isNot(state(enabled: false)));
+      expect(state(), isNot(state(volume: 1)));
+      expect(state(), isNot(state(outputDeviceId: 0)));
+      expect(
+        state().toString(),
+        'SoLoudCaptureMonitorState(routeGeneration: 3, enabled: true, '
+        'volume: 0.5, outputDeviceId: 4294967294)',
+      );
     });
 
     test('clock estimates leave paused time out', () {

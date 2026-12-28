@@ -175,6 +175,10 @@ namespace soloud_test
     /// In CaptureMonitor, right after a hold() or an OutputReplacement has
     /// ended. A generation read during it must be over already.
     captureMonitorReleased,
+    /// In CaptureMonitor::state(), after the output device has been read and
+    /// before the generation it belongs to is confirmed. An output replaced
+    /// meanwhile must not leave the two mixed up.
+    captureMonitorStateRead,
     /// In CaptureSession::handleFrames(), after the block's permission to be
     /// monitored has been read and before anything is done with the block.
     captureInputArrived,

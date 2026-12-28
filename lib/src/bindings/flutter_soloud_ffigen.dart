@@ -972,26 +972,37 @@ PlayerErrors getCaptureLevelSnapshot(
 /// when the output device is opened, replaced, rerouted, interrupted, stopped
 /// or closed. It grows again when a pause, an interruption or a change of
 /// output is over, so a generation read during one is of no use after it. Works without an engine. nullPointer for a null argument.
+///
+/// outputDeviceId is the output device that route generation applies to: on
+/// macOS its CoreAudio AudioObjectID, read in one step with the generation. 0
+/// on every other platform, while the output is being replaced, rerouted or
+/// interrupted, while the take is paused, when no output device is open, and
+/// when the output is not known. A device that is only stopped keeps its id.
+/// Also 0 after that device was removed, until the output is changed or
+/// opened again, even if macOS goes on playing on the default output.
 @ffi.Native<
   ffi.UnsignedInt Function(
     ffi.Pointer<ffi.Uint64>,
     ffi.Pointer<ffi.UnsignedInt>,
     ffi.Pointer<ffi.Float>,
+    ffi.Pointer<ffi.Uint32>,
   )
 >(symbol: 'getCaptureMonitorState')
 external int _getCaptureMonitorState(
   ffi.Pointer<ffi.Uint64> routeGeneration,
   ffi.Pointer<ffi.UnsignedInt> enabled,
   ffi.Pointer<ffi.Float> volume,
+  ffi.Pointer<ffi.Uint32> outputDeviceId,
 );
 
 PlayerErrors getCaptureMonitorState(
   ffi.Pointer<ffi.Uint64> routeGeneration,
   ffi.Pointer<ffi.UnsignedInt> enabled,
   ffi.Pointer<ffi.Float> volume,
+  ffi.Pointer<ffi.Uint32> outputDeviceId,
 ) {
   return PlayerErrors.fromValue(
-    _getCaptureMonitorState(routeGeneration, enabled, volume),
+    _getCaptureMonitorState(routeGeneration, enabled, volume, outputDeviceId),
   );
 }
 

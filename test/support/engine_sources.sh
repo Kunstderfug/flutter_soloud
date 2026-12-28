@@ -39,7 +39,7 @@ plugin_sources() {
     PLUGIN_INCLUDES+=(-DNO_WAVPACK_LIBS)
     PLUGIN_LIBS=()
     if [ "$platform" == "apple" ]; then
-        PLUGIN_LIBS=(-framework AudioToolbox -framework CoreFoundation -framework Foundation)
+        PLUGIN_LIBS=(-framework AudioToolbox -framework CoreAudio -framework CoreFoundation -framework Foundation)
     fi
     PLUGIN_SOURCES=()
     local line entry f

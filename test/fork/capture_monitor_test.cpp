@@ -145,14 +145,25 @@ namespace
         uint64_t generation = 0;
         unsigned int enabled = 7;
         float volume = -1.0f;
+        uint32_t deviceId = 99;
     };
 
     Monitor monitor()
     {
         Monitor result;
         CHECK(getCaptureMonitorState(&result.generation, &result.enabled,
-                                     &result.volume) == noError);
+                                     &result.volume,
+                                     &result.deviceId) == noError);
         return result;
+    }
+
+    // Without the export's check that the device is still there: the devices
+    // of these tests are made up.
+    Monitor reportedOutput()
+    {
+        const CaptureMonitor::State state = CaptureMonitor::state();
+        return {state.generation, state.enabled ? 1u : 0u, state.volume,
+                state.outputDeviceId};
     }
 
     // Allows monitoring on the output as it is now.
@@ -794,6 +805,41 @@ namespace
         }
     }
 
+    // Closing the output leaves no device to report. Nor does the null back
+    // end, like every one but CoreAudio on macOS, ever report one.
+    void testOutputDeviceClosed()
+    {
+        startTake();
+        CHECK(startAudioDevice() == noError);
+        CHECK(reportedOutput().deviceId == 0);
+        const auto pretend = [] {
+            const CaptureMonitor::OutputReplacement replacement;
+            CaptureMonitor::adoptOutput({0, 0, true, 48000, 1024, 77});
+        };
+        pretend();
+        CHECK(reportedOutput().deviceId == 77);
+        // Paused: held back, so no device. A stopped output is still open.
+        uint64_t unused = 0;
+        unsigned int flag = 0;
+        CHECK(pauseCapture(&unused, &unused, &unused, &unused, &unused, &unused,
+                           &flag, &flag, &flag) == captureControlOk);
+        CHECK(reportedOutput().deviceId == 0);
+        CHECK(resumeCapture(&unused, &unused, &unused, &flag) ==
+              captureControlOk);
+        CHECK(reportedOutput().deviceId == 77);
+        CHECK(stopAudioDevice(1) == noError);
+        CHECK(reportedOutput().deviceId == 77);
+        stopTake();
+        CHECK(changeDevice(-1) == noError);
+        CHECK(reportedOutput().deviceId == 0);
+        pretend();
+        CHECK(reportedOutput().deviceId == 77);
+        dispose();
+        CHECK(reportedOutput().deviceId == 0);
+        start();
+        CHECK(reportedOutput().deviceId == 0);
+    }
+
     void testReplacementHoldsPermission()
     {
         startTake();
@@ -1204,6 +1250,179 @@ namespace
     }
 
     // ------------------------------------------------------------------
+    // The device reported with the generation, with no output open.
+
+    constexpr uint32_t kNoSuchDevice = 0x7ffffff0;
+
+    void adoptDevice(uint32_t deviceId)
+    {
+        CaptureMonitor::adoptOutput({deviceId, 0, true, 48000, 480, deviceId});
+    }
+
+    void testOutputDevice()
+    {
+        CHECK(reportedOutput().deviceId == 0);
+        uint64_t before = reportedOutput().generation;
+        {
+            const CaptureMonitor::OutputReplacement replacement;
+            adoptDevice(41);
+            CHECK(reportedOutput().deviceId == 0);
+        }
+        Monitor now = reportedOutput();
+        CHECK(now.deviceId == 41 && now.generation == before + 2);
+        // The same output, only the permission is over.
+        revokeCaptureMonitor();
+        CHECK(reportedOutput().deviceId == 41);
+
+        for (const CaptureMonitor::Hold reason :
+             {CaptureMonitor::kCapturePaused, CaptureMonitor::kInterrupted,
+              CaptureMonitor::kRerouting})
+        {
+            CaptureMonitor::hold(reason);
+            CHECK(reportedOutput().deviceId == 0);
+            CaptureMonitor::release(reason);
+            CHECK(reportedOutput().deviceId == 41);
+        }
+
+        // It moved, and the new one is not adopted yet.
+        CaptureMonitor::checkOutput(42, 0);
+        CHECK(reportedOutput().deviceId == 0);
+        CaptureMonitor::hold(CaptureMonitor::kRerouting);
+        adoptDevice(42);
+        CHECK(reportedOutput().deviceId == 0);
+        CaptureMonitor::release(CaptureMonitor::kRerouting);
+        CHECK(reportedOutput().deviceId == 42);
+
+        // An output nothing is known of, then one that has no such id: its
+        // handles are not one.
+        for (const bool known : {false, true})
+        {
+            const CaptureMonitor::OutputReplacement replacement;
+            CaptureMonitor::adoptOutput(
+                {5, 6, known, 48000, 480, known ? 0u : 43u});
+        }
+        CHECK(reportedOutput().deviceId == 0);
+        {
+            const CaptureMonitor::OutputReplacement replacement;
+            CaptureMonitor::adoptOutput({5, 6, false, 48000, 480, 43});
+        }
+        CHECK(reportedOutput().deviceId == 0);
+
+        {
+            const CaptureMonitor::OutputReplacement replacement;
+            adoptDevice(kNoSuchDevice);
+        }
+        CHECK(reportedOutput().deviceId == kNoSuchDevice);
+        // CoreAudio has no such device, as after it was removed.
+#if defined(__APPLE__)
+        CHECK(monitor().deviceId == 0);
+#else
+        CHECK(monitor().deviceId == kNoSuchDevice);
+#endif
+        {
+            const CaptureMonitor::OutputReplacement replacement;
+            CaptureMonitor::forgetOutputDevice();
+        }
+        CHECK(reportedOutput().deviceId == 0);
+    }
+
+    // The output is replaced just after a reader has read the old device.
+    void testOutputDeviceNotTorn()
+    {
+        using soloud_test::DeviceBarrier;
+        for (const bool stillReplacing : {false, true})
+        {
+            {
+                const CaptureMonitor::OutputReplacement replacement;
+                adoptDevice(51);
+            }
+            const uint64_t before = reportedOutput().generation;
+            soloud_test::armBarrier(DeviceBarrier::captureMonitorStateRead);
+            std::future<Monitor> reader = std::async(std::launch::async, reportedOutput);
+            soloud_test::waitBarrierReached(
+                DeviceBarrier::captureMonitorStateRead);
+            CaptureMonitor::hold(CaptureMonitor::kRerouting);
+            adoptDevice(52);
+            if (!stillReplacing)
+                CaptureMonitor::release(CaptureMonitor::kRerouting);
+            soloud_test::releaseBarrier(DeviceBarrier::captureMonitorStateRead);
+            const Monitor read = reader.get();
+            CHECK(read.generation == before + (stillReplacing ? 1 : 2));
+            CHECK(read.deviceId == (stillReplacing ? 0 : 52));
+            if (stillReplacing)
+                CaptureMonitor::release(CaptureMonitor::kRerouting);
+        }
+    }
+
+    // Each round is three generations: the change, the new output, and the
+    // same output after a revocation. So the generation alone tells which
+    // device a reader must have been given.
+    void testOutputDeviceStress()
+    {
+        constexpr uint32_t kRounds = 100000;
+        {
+            const CaptureMonitor::OutputReplacement replacement;
+            CaptureMonitor::forgetOutputDevice();
+        }
+        const uint64_t base = reportedOutput().generation;
+        // Every eighth round closes the output instead.
+        const auto deviceOf = [](uint64_t round) {
+            return round == 0 || round % 8 == 0 ? 0u
+                                                : static_cast<uint32_t>(round);
+        };
+        std::atomic<bool> done{false};
+        std::atomic<int> ready{0};
+        std::atomic<uint64_t> found{0};
+        std::vector<std::thread> readers;
+        for (int i = 0; i < 3; ++i)
+        {
+            readers.emplace_back([&] {
+                uint64_t last = 0;
+                ready.fetch_add(1);
+                while (!done.load())
+                {
+                    const Monitor read = reportedOutput();
+                    CHECK(read.generation >= last && read.generation >= base);
+                    last = read.generation;
+                    const uint64_t since = read.generation - base;
+                    CHECK(read.deviceId ==
+                          (since % 3 == 1 ? 0 : deviceOf((since + 2) / 3)));
+                    found.fetch_add(read.deviceId != 0);
+                }
+            });
+        }
+        waitFor([&ready] { return ready.load() == 3; });
+        for (uint32_t round = 1; round <= kRounds; ++round)
+        {
+            const auto change = [&] {
+                if (deviceOf(round) == 0)
+                    CaptureMonitor::forgetOutputDevice();
+                else
+                    adoptDevice(round);
+            };
+            if (round % 2 == 0)
+            {
+                const CaptureMonitor::OutputReplacement replacement;
+                change();
+            }
+            else
+            {
+                CaptureMonitor::hold(CaptureMonitor::kRerouting);
+                change();
+                CaptureMonitor::release(CaptureMonitor::kRerouting);
+            }
+            revokeCaptureMonitor();
+        }
+        done.store(true);
+        for (std::thread &reader : readers)
+            reader.join();
+        CHECK(found.load() > 0);
+        CHECK(reportedOutput().generation == base + 3ull * kRounds);
+        const CaptureMonitor::OutputReplacement replacement;
+        CaptureMonitor::forgetOutputDevice();
+    }
+
+    // ------------------------------------------------------------------
 
     // Everything at once, with real devices: permission given and taken, the
     // output replaced and stopped, takes coming and going, engines closing.
@@ -1293,7 +1512,11 @@ int main(int argc, char **argv)
 
     const Monitor first = monitor();
     CHECK(first.generation == 1 && first.enabled == 0);
+    CHECK(first.deviceId == 0);
 
+    run("output device", testOutputDevice);
+    run("output device not torn", testOutputDeviceNotTorn);
+    run("output device stress", testOutputDeviceStress);
     run("ring", testRing);
     run("extremes", testExtremes);
     run("partial input", testPartialInput);
@@ -1320,6 +1543,7 @@ int main(int argc, char **argv)
         run("reroute during an operation", testRerouteDuringOperation);
         run("reroute while opening", testRerouteWhileOpening);
         run("setters interleaved", testSettersInterleaved);
+        run("output device closed", testOutputDeviceClosed);
         run("replacement holds permission", testReplacementHoldsPermission);
         run("take and engine end", testTakeAndEngineEnd);
         run("arguments", testArguments);

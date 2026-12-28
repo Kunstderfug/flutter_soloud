@@ -987,6 +987,7 @@ namespace SoLoud
     static void uninitDevice()
     {
         ma_device_uninit(&gDevice);
+        CaptureMonitor::forgetOutputDevice(); // ###### flutter_soloud local patch (live monitoring) ######
         gDeviceInitialized.store(false, std::memory_order_release);
         markDeviceTearingDown();
         forgetOutputReroute(); // ###### flutter_soloud local patch (live monitoring) ######
@@ -1017,6 +1018,9 @@ namespace SoLoud
             output.first = (uintptr_t)pDevice->coreaudio.deviceObjectIDPlayback;
             output.second = (uintptr_t)pDevice->coreaudio.audioUnitPlayback;
             output.known = true;
+#if !defined(MA_APPLE_MOBILE)
+            output.deviceId = pDevice->coreaudio.deviceObjectIDPlayback;
+#endif
             break;
 #endif
 #if defined(MA_HAS_WASAPI)
@@ -3078,6 +3082,7 @@ namespace SoLoud
         if (startResult != MA_SUCCESS) {
             soloud_platform_log("miniaudio_init: ma_device_start failed with error %d\n", startResult);
             ma_device_uninit(&gDevice);
+            CaptureMonitor::forgetOutputDevice(); // ###### flutter_soloud local patch (live monitoring) ######
             close_engine_context();
             gDeviceInitialized = false;
             return UNKNOWN_ERROR;

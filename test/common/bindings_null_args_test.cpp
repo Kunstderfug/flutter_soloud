@@ -242,11 +242,13 @@ CASE("captureMonitor") {
   uint64_t generation = 0;
   unsigned int enabled = 1;
   float volume = 0;
-  ERR(getCaptureMonitorState(nullptr, nullptr, nullptr));
-  ERR(getCaptureMonitorState(nullptr, &enabled, &volume));
-  ERR(getCaptureMonitorState(&generation, nullptr, &volume));
-  ERR(getCaptureMonitorState(&generation, &enabled, nullptr));
-  CALL(getCaptureMonitorState(&generation, &enabled, &volume));
+  uint32_t device = 1;
+  ERR(getCaptureMonitorState(nullptr, nullptr, nullptr, nullptr));
+  ERR(getCaptureMonitorState(nullptr, &enabled, &volume, &device));
+  ERR(getCaptureMonitorState(&generation, nullptr, &volume, &device));
+  ERR(getCaptureMonitorState(&generation, &enabled, nullptr, &device));
+  ERR(getCaptureMonitorState(&generation, &enabled, &volume, nullptr));
+  CALL(getCaptureMonitorState(&generation, &enabled, &volume, &device));
   CALL((revokeCaptureMonitor(), 0));
   // No take is running, so nothing can be turned on.
   ERR(setCaptureMonitor(1, 1.0f, revokeCaptureMonitor()));

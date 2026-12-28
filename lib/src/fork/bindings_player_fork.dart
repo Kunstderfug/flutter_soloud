@@ -212,7 +212,8 @@ mixin _FlutterSoLoudForkApi {
   @mustBeOverridden
   ({PlayerErrors error, SoLoudCaptureHealth? result}) getCaptureHealth();
 
-  /// Whether the input is monitored, and the route generation to allow it for.
+  /// Whether the input is monitored, the route generation to allow it for, and
+  /// the output device that generation applies to.
   @mustBeOverridden
   ({PlayerErrors error, SoLoudCaptureMonitorState? result})
   getCaptureMonitorState();

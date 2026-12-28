@@ -52,6 +52,8 @@ void debugTriggerAudioInterruption(unsigned int began);
 void listPlaybackDevicesBounded(char **devicesName, int **deviceId, int **isDefault, int *n_devices, int capacity);
 void freeListPlaybackDevices(char **devicesName, int **deviceId, int **isDefault, int n_devices);
 unsigned int getPlaybackDeviceSampleRate(int deviceID);
+enum PlayerErrors getCaptureMonitorState(uint64_t *routeGeneration, unsigned int *enabled, float *volume,
+                                         uint32_t *outputDeviceId);
 }
 
 namespace enginetest {

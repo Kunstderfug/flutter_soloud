@@ -39,12 +39,32 @@ public:
         uint64_t generation;
         bool enabled;
         float volume;
+        /// Output::deviceId of the output [generation] applies to. 0 while the
+        /// output is changing or anything else holds the permission back, when
+        /// no output is open, and when it is not the one that was adopted. May
+        /// be a removed device: getCaptureMonitorState() checks for that.
+        uint32_t outputDeviceId;
     };
 
+    /// Takes no lock. Adopting and forgetting an output only happen under a
+    /// hold, and starting and ending one each start a new generation. So with
+    /// the same generation and no hold before and after, the device read in
+    /// between is that generation's.
     static State state() noexcept
     {
-        const uint64_t word = sState.load();
-        return {generationOf(word), isEnabled(word), sVolume.load()};
+        uint64_t word = sState.load();
+        for (;;)
+        {
+            const uint32_t deviceId =
+                (word & kHeldMask) == 0 ? adoptedDeviceId() : 0;
+            const float volume = sVolume.load();
+            SOLOUD_TEST_BARRIER(captureMonitorStateRead);
+            const uint64_t after = sState.load();
+            if (((word ^ after) >> kHoldShift) == 0)
+                return {generationOf(after), isEnabled(after), volume,
+                        deviceId};
+            word = after;
+        }
     }
 
     /// Mutes, makes all buffered audio unplayable and starts a new generation,
@@ -189,6 +209,9 @@ public:
         uint32_t sampleRate;
         /// The most frames it asks for at a time, in [sampleRate].
         uint32_t period;
+        /// CoreAudio's AudioObjectID on macOS, 0 everywhere else. Only for
+        /// state() to report: nothing is allowed or refused by it.
+        uint32_t deviceId = 0;
     };
 
     /// [output] is the one the next generation will be allowed for. Call only
@@ -202,7 +225,12 @@ public:
         sAdoptedSecond.store(output.second);
         sSeenFirst.store(output.first);
         sSeenSecond.store(output.second);
+        sAdoptedDeviceId.store(output.deviceId);
     }
+
+    /// The output is closed: state() reports no device until the next one is
+    /// adopted. Call only while an OutputReplacement or a hold is in force.
+    static void forgetOutputDevice() noexcept { sAdoptedDeviceId.store(0); }
 
     /// Revokes if the output is no longer the one seen before: some back ends
     /// move a running device to another output and only report it afterwards.
@@ -475,6 +503,16 @@ private:
         std::atomic<float> right;
     };
 
+    /// 0 when a back end moved to another output that is not adopted yet.
+    static uint32_t adoptedDeviceId() noexcept
+    {
+        const uint32_t deviceId = sAdoptedDeviceId.load();
+        return sOutputKnown.load() &&
+                       sSeenFirst.load() == sAdoptedFirst.load() &&
+                       sSeenSecond.load() == sAdoptedSecond.load()
+                   ? deviceId
+                   : 0;
+    }
     static bool isEnabled(uint64_t word) noexcept
     {
         return (word & kEnabled) != 0;
@@ -580,6 +618,7 @@ private:
     static inline std::atomic<uintptr_t> sSeenFirst{0};
     static inline std::atomic<uintptr_t> sSeenSecond{0};
     static inline std::atomic<bool> sOutputKnown{false};
+    static inline std::atomic<uint32_t> sAdoptedDeviceId{0};
     static inline std::atomic<uint32_t> sOutputRate{0};
     static inline std::atomic<uint32_t> sOutputPeriod{0};
     static inline std::atomic<uint32_t> sInputRate{0};

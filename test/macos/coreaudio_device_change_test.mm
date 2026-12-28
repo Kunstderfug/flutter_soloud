@@ -34,6 +34,25 @@ static PlayerErrors initOn(int deviceId) {
     return initEngine(deviceId, 44100, 2048, 2, 0, 0, 0);
 }
 
+// fork: the output captureMonitorState() reports with its generation.
+struct MonitorOutput {
+    uint64_t generation = 0;
+    AudioObjectID device = 0;
+};
+
+static MonitorOutput monitorOutput() {
+    MonitorOutput now;
+    unsigned int enabled = 0;
+    float volume = 0;
+    ET_CHECK(getCaptureMonitorState(&now.generation, &enabled, &volume, &now.device) == noError, "monitor state read");
+    return now;
+}
+
+static void checkMonitorOutput(AudioObjectID expected, const char *what) {
+    const AudioObjectID got = monitorOutput().device;
+    ET_CHECK(got == expected, "monitor state reports %s (AudioObjectID %u, expected %u)", what, got, expected);
+}
+
 static int waitEngineDevice(const char *part, int ms = 3000) {
     for (int waited = 0; waited < ms; waited += 50) {
         const int id = findEngineDevice(part);
@@ -55,7 +74,9 @@ static void removalCase(const std::string &subUID) {
         return;
     }
     gState.clear();
+    checkMonitorOutput(0, "no output before init");
     ET_CHECK(initOn(engineId) == noError, "init on the aggregate");
+    checkMonitorOutput(agg, "the aggregate");
     const unsigned int h = playSine();
     ET_CHECK(h != 0, "sound started");
     ET_CHECK(waitDeviceState(audioDeviceStarted, 5000), "device started (state %d)", static_cast<int>(getAudioDeviceState()));
@@ -91,7 +112,15 @@ static void removalCase(const std::string &subUID) {
              followed ? "(followed by itself)" : "after changeDevice");
     const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     ET_CHECK(secs < 10, "recovered in %.1f s", secs);
+    if (followed) {
+        // macOS moved the audio unit without a word to miniaudio, which still
+        // has the removed device's id.
+        checkMonitorOutput(0, "no output after the removal");
+        ET_CHECK(changeDevice(-1) == noError && mixing(h, 400), "changeDevice(default)");
+    }
+    checkMonitorOutput(catest::defaultOutput(), "the default output");
     dispose();
+    checkMonitorOutput(0, "no output after deinit");
     ET_CHECK(!isInited(), "deinit");
 }
 
@@ -105,8 +134,12 @@ static void changeDeviceCase(const std::string &subUID) {
     const unsigned int h = playSine();
     ET_CHECK(h != 0 && mixing(h), "playing");
     for (int i = 0; i < 3 && engineId != -2; ++i) {
+        const uint64_t before = monitorOutput().generation;
         ET_CHECK(changeDevice(engineId) == noError && mixing(h, 400), "to the aggregate (%d)", i);
+        checkMonitorOutput(agg, "the aggregate");
+        ET_CHECK(monitorOutput().generation > before, "in a new generation");
         ET_CHECK(changeDevice(-1) == noError && mixing(h, 400), "back to the default (%d)", i);
+        checkMonitorOutput(catest::defaultOutput(), "the default output");
     }
     dispose();
     if (agg) catest::destroyAggregate(agg);
@@ -126,12 +159,14 @@ static void defaultOutputCase(const std::string &subUID) {
     ET_CHECK(catest::setDefaultOutput(agg), "system default -> aggregate");
     ET_CHECK(gState.waitFor(event_rerouted, 1, 3000), "Dart received rerouted (%s)", gState.describe().c_str());
     ET_CHECK(mixing(h, 700), "plays on the new default");
+    checkMonitorOutput(agg, "the new default");
 
     ET_CHECK(catest::destroyAggregate(agg), "the default device (aggregate) is removed");
     sleepMs(1000);
     std::printf("  macOS picked %s as the default\n", catest::deviceName(catest::defaultOutput()).c_str());
     ET_CHECK(gState.waitFor(event_rerouted, 2, 3000), "rerouted again (%s)", gState.describe().c_str());
     ET_CHECK(mixing(h, 700), "plays on the fallback default");
+    checkMonitorOutput(catest::defaultOutput(), "the fallback default");
 
     catest::SystemAudioRestorer::instance().restore();
     ET_CHECK(catest::defaultOutput() == original, "original default output restored (%s)",

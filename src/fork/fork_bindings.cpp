@@ -21,6 +21,13 @@
 #include <string>
 #include <vector>
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
+#include <CoreAudio/CoreAudio.h>
+#endif
+#endif
+
 // fork: MSVC deprecates the POSIX strdup name (C4996, an error under /WX).
 // _strdup also allocates with malloc(), so callers still free() the result.
 #if defined(_MSC_VER)
@@ -33,6 +40,27 @@ namespace
 {
   /// Stateless: every use reads bindings.cpp's `player` afresh.
   const soloud_fork::EnginePlayer gPlayer{};
+
+  /// [deviceId], or 0 when that device is gone. When the output in use is
+  /// removed, macOS moves the audio unit to the default output by itself, and
+  /// miniaudio only reports "stopped" and keeps the old id. The device is no
+  /// longer alive by then.
+  uint32_t presentOutputDevice(uint32_t deviceId)
+  {
+#if defined(__APPLE__) && TARGET_OS_OSX
+    if (deviceId == 0)
+      return 0;
+    const AudioObjectPropertyAddress address = {
+        kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal, 0};
+    UInt32 alive = 0;
+    UInt32 size = sizeof(alive);
+    if (AudioObjectGetPropertyData(deviceId, &address, 0, nullptr, &size,
+                                   &alive) != noErr ||
+        alive == 0)
+      return 0;
+#endif
+    return deviceId;
+  }
 
   /// Capture devices without a name, or with control characters at its start,
   /// are left out of the lists.
@@ -596,14 +624,16 @@ extern "C"
 
   FFI_PLUGIN_EXPORT enum PlayerErrors
   getCaptureMonitorState(uint64_t *routeGeneration, unsigned int *enabled,
-                         float *volume)
+                         float *volume, uint32_t *outputDeviceId)
   {
-    if (routeGeneration == nullptr || enabled == nullptr || volume == nullptr)
+    if (routeGeneration == nullptr || enabled == nullptr ||
+        volume == nullptr || outputDeviceId == nullptr)
       return nullPointer;
     const CaptureMonitor::State state = CaptureMonitor::state();
     *routeGeneration = state.generation;
     *enabled = state.enabled ? 1 : 0;
     *volume = state.volume;
+    *outputDeviceId = presentOutputDevice(state.outputDeviceId);
     return noError;
   }
 

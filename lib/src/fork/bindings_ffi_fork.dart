@@ -705,18 +705,26 @@ mixin _FlutterSoLoudFfiFork on FlutterSoLoud {
     final generation = calloc<ffi.Uint64>();
     final enabled = calloc<ffi.UnsignedInt>();
     final volume = calloc<ffi.Float>();
-    final error = native.getCaptureMonitorState(generation, enabled, volume);
+    final outputDeviceId = calloc<ffi.Uint32>();
+    final error = native.getCaptureMonitorState(
+      generation,
+      enabled,
+      volume,
+      outputDeviceId,
+    );
     final result = error == native.PlayerErrors.noError
         ? SoLoudCaptureMonitorState(
             routeGeneration: generation.value,
             enabled: enabled.value != 0,
             volume: volume.value,
+            outputDeviceId: outputDeviceId.value,
           )
         : null;
     calloc
       ..free(generation)
       ..free(enabled)
-      ..free(volume);
+      ..free(volume)
+      ..free(outputDeviceId);
     return (error: PlayerErrors.values[error.value], result: result);
   }
 

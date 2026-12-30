@@ -83,9 +83,18 @@ namespace SoLoud
 		FOR_ALL_VOICES_POST
 	}
 
+	// ###### flutter_soloud local patch (atomic scheduled stops and fades) ######
 	void Soloud::scheduleStopAt(handle aVoiceHandle, time aEngineTime, time aFadeTime)
 	{
 		lockAudioMutex_internal();
+		scheduleStopAt_internal(aVoiceHandle, aEngineTime, aFadeTime);
+		unlockAudioMutex_internal();
+	}
+
+	// Keep the write head still from the clock read through the last voice.
+	void Soloud::scheduleStopAt_internal(handle aVoiceHandle, time aEngineTime, time aFadeTime)
+	{
+		SOLOUD_ASSERT(mInsideAudioThreadMutex);
 		const time halfSample = mSamplerate > 0 ? (0.5 / (time)mSamplerate) : 0;
 		time rel = aEngineTime - mStreamTime;
 		if (rel < 0 && rel >= -halfSample)
@@ -93,7 +102,6 @@ namespace SoLoud
 			aEngineTime = mStreamTime;
 			rel = 0;
 		}
-		unlockAudioMutex_internal();
 		// The countdown is in output samples and, like the delay countdown
 		// used by playScheduled, starts from the first sample of the next
 		// output buffer (whose position is exactly mStreamTime), so the
@@ -111,60 +119,66 @@ namespace SoLoud
 			const time fade = floor(aFadeTime * mSamplerate + 0.5);
 			fadeSamples = fade >= 4294967295.0 ? 4294967295LL : (long long)fade;
 		}
-		FOR_ALL_VOICES_PRE
-		// ###### flutter_soloud local patch (retroactive re-mix) ######
-		// An in-window scheduled stop re-mixes the window so the voice goes
-		// silent at exactly aEngineTime (clamped to the playhead when that is
-		// already in the past) rather than surviving until the write head
-		// catches up. Declines when the gate refuses, and for times beyond
-		// the write head (ordinary future scheduling).
-		// ###### flutter_soloud local patch (stop fade) ######
-		// The fade of the stop this one replaces has reached the write head:
-		// a re-mix would start the window again at full level, a step for
-		// what is being heard. A stop past the write head goes forward from
-		// there instead (see setStopCountdown_internal()).
-		const bool fadeRunning = rel > 0 && mVoice[ch]->mStopFadeSamples > 0 &&
-			mVoice[ch]->mStopSamplesLeft >= 0 &&
-			mVoice[ch]->mStopSamplesLeft < (long long)mVoice[ch]->mStopFadeSamples;
-		if (fadeRunning || !retroactiveStopVoiceAt_internal(ch, aEngineTime, aFadeTime))
+		handle single[] = { aVoiceHandle, 0 };
+		handle *voices = voiceGroupHandleToArray_internal(aVoiceHandle);
+		for (handle *h = voices ? voices : single; *h; ++h)
 		{
-			if (rel <= 0)
+			const int ch = getVoiceFromHandle_internal(*h);
+			if (ch == -1)
+				continue;
+			// ###### flutter_soloud local patch (retroactive re-mix) ######
+			// An in-window scheduled stop re-mixes the window so the voice goes
+			// silent at exactly aEngineTime (clamped to the playhead when that is
+			// already in the past) rather than surviving until the write head
+			// catches up. Declines when the gate refuses, and for times beyond
+			// the write head (ordinary future scheduling).
+			// ###### flutter_soloud local patch (stop fade) ######
+			// The fade of the stop this one replaces has reached the write head:
+			// a re-mix would start the window again at full level, a step for
+			// what is being heard. A stop past the write head goes forward from
+			// there instead (see setStopCountdown_internal()).
+			const bool fadeRunning = rel > 0 && mVoice[ch]->mStopFadeSamples > 0 &&
+				mVoice[ch]->mStopSamplesLeft >= 0 &&
+				mVoice[ch]->mStopSamplesLeft < (long long)mVoice[ch]->mStopFadeSamples;
+			if (fadeRunning || !retroactiveStopVoiceAt_internal(ch, aEngineTime, aFadeTime))
 			{
-				// ###### flutter_soloud local patch (stop fade) ######
-				// With the render-ahead ring a time behind the write head
-				// may be ahead of what is heard. When the window cannot be
-				// mixed again the stop comes late, at the write head, and
-				// its fade with it: as long as it would have been heard.
-				long long lateFade = 0;
-				if (fadeSamples > 0 && mSamplerate > 0 &&
-					!(mVoice[ch]->mFlags & AudioSourceInstance::PAUSED))
+				if (rel <= 0)
 				{
-					const time ahead = aEngineTime - playheadTimeLocked_internal();
-					if (ahead > 0)
-						lateFade = (long long)floor(ahead * mSamplerate + 0.5);
-					if (lateFade > fadeSamples)
-						lateFade = fadeSamples;
-				}
-				if (lateFade > 0)
-				{
-					setStopCountdown_internal(ch, lateFade, mStreamTime + (time)lateFade / (time)mSamplerate, lateFade);
+					// ###### flutter_soloud local patch (stop fade) ######
+					// With the render-ahead ring a time behind the write head
+					// may be ahead of what is heard. When the window cannot be
+					// mixed again the stop comes late, at the write head, and
+					// its fade with it: as long as it would have been heard.
+					long long lateFade = 0;
+					if (fadeSamples > 0 && mSamplerate > 0 &&
+						!(mVoice[ch]->mFlags & AudioSourceInstance::PAUSED))
+					{
+						const time ahead = aEngineTime - playheadTimeLocked_internal();
+						if (ahead > 0)
+							lateFade = (long long)floor(ahead * mSamplerate + 0.5);
+						if (lateFade > fadeSamples)
+							lateFade = fadeSamples;
+					}
+					if (lateFade > 0)
+					{
+						setStopCountdown_internal(ch, lateFade, mStreamTime + (time)lateFade / (time)mSamplerate, lateFade);
+					}
+					else
+					{
+						// The scheduled time is already in the past: stop immediately.
+						stopVoice_internal(ch);
+					}
 				}
 				else
 				{
-					// The scheduled time is already in the past: stop immediately.
-					stopVoice_internal(ch);
+					// ###### flutter_soloud local patch (stop fade) ######
+					// With the render-ahead ring this is a stop past the write
+					// head, or one whose re-mix was refused: the fade starts at
+					// the write head at the earliest.
+					setStopCountdown_internal(ch, samples, aEngineTime, fadeSamples);
 				}
 			}
-			else
-			{
-				// ###### flutter_soloud local patch (stop fade) ######
-				// With the render-ahead ring this is a stop past the write
-				// head, or one whose re-mix was refused: the fade starts at
-				// the write head at the earliest.
-				setStopCountdown_internal(ch, samples, aEngineTime, fadeSamples);
-			}
 		}
-		FOR_ALL_VOICES_POST
 	}
 
 	// ###### flutter_soloud local patch (stop fade) ######
@@ -230,11 +244,27 @@ namespace SoLoud
 		// retroactive re-mixing; fading from mStreamTime avoids costly ring rewrites
 		// and prevents audio thread starvation during polyphonic releases.
 		bool tryRetro = mRenderRing.isInited() && rel < 0 && (!aThenStop || aFadeTime < 0.008);
-		unlockAudioMutex_internal();
-		if (rel < 0 && !tryRetro)
+		// ###### flutter_soloud local patch (atomic scheduled stops and fades) ######
+		// A mix between computing rel and applying it would delay the fade
+		// by a buffer. Keep its stop in the same lock hold too.
+		time stopAt = aEngineTime + aFadeTime;
+		handle single[] = { aVoiceHandle, 0 };
+		handle *voices = voiceGroupHandleToArray_internal(aVoiceHandle);
+		for (handle *h = voices ? voices : single; *h; ++h)
 		{
-			// The scheduled time is already in the past: fade from write head.
-			FOR_ALL_VOICES_PRE
+			const int ch = getVoiceFromHandle_internal(*h);
+			if (ch == -1)
+				continue;
+			if (rel >= 0)
+			{
+				mVoice[ch]->mVolumeFader.setScheduled(mVoice[ch]->mSetVolume, aTo, aFadeTime, mVoice[ch]->mStreamTime + rel);
+				journalParam_internal(ch, mVoice[ch]->mPlayIndex, RetroJournalEntry::PARAM_VOLUME, aTo, mStreamTime + rel, aFadeTime);
+				continue;
+			}
+			if (tryRetro && retroactiveParam_internal(ch, RetroJournalEntry::PARAM_VOLUME, aTo, aFadeTime, aEngineTime))
+				continue;
+
+			// The time is past and no re-mix applied: fade from the write head.
 			const float from = mVoice[ch]->mSetVolume;
 			if (aFadeTime <= 0 || aTo == from)
 			{
@@ -247,62 +277,18 @@ namespace SoLoud
 				mVoice[ch]->mVolumeFader.set(from, aTo, aFadeTime, mVoice[ch]->mStreamTime);
 				journalParam_internal(ch, mVoice[ch]->mPlayIndex, RetroJournalEntry::PARAM_VOLUME, aTo, mStreamTime, aFadeTime);
 			}
-			FOR_ALL_VOICES_POST
-			if (aThenStop)
-			{
-				scheduleStopAt(aVoiceHandle, mStreamTime + aFadeTime);
-			}
-			return;
-		}
-		else if (tryRetro)
-		{
 			// ###### flutter_soloud local patch (fade then stop, refused re-mix) ######
-			// The write head when a voice took the fallback below, -1 if
-			// none did.
-			time refusedAt = -1;
-			FOR_ALL_VOICES_PRE
-			if (!retroactiveParam_internal(ch, RetroJournalEntry::PARAM_VOLUME, aTo, aFadeTime, aEngineTime))
-			{
-				// Gate declined: keep the legacy "fade from now" fallback.
-				refusedAt = mStreamTime;
-				const float from = mVoice[ch]->mSetVolume;
-				if (aFadeTime <= 0 || aTo == from)
-				{
-					mVoice[ch]->mVolumeFader.mActive = 0;
-					setVoiceVolume_internal(ch, aTo);
-					journalParam_internal(ch, mVoice[ch]->mPlayIndex, RetroJournalEntry::PARAM_VOLUME, aTo, mStreamTime, 0);
-				}
-				else
-				{
-					mVoice[ch]->mVolumeFader.set(from, aTo, aFadeTime, mVoice[ch]->mStreamTime);
-					journalParam_internal(ch, mVoice[ch]->mPlayIndex, RetroJournalEntry::PARAM_VOLUME, aTo, mStreamTime, aFadeTime);
-				}
-			}
-			FOR_ALL_VOICES_POST
-			// ###### flutter_soloud local patch (fade then stop, refused re-mix) ######
-			// That fade runs from the write head, so the stop comes at its
-			// end there. aEngineTime + aFadeTime, below, is behind the
+			// This fade runs from the write head, so the stop comes at its
+			// end there. aEngineTime + aFadeTime is behind the
 			// write head for a fade this short: the stop was applied at
 			// once and cut the voice at full level. With a voice group, the
 			// voices that were re-mixed are silent from their own, earlier,
 			// end of the fade until this stop.
-			if (aThenStop && refusedAt >= 0)
-			{
-				scheduleStopAt(aVoiceHandle, refusedAt + aFadeTime);
-				return;
-			}
-		}
-		else
-		{
-			FOR_ALL_VOICES_PRE
-			mVoice[ch]->mVolumeFader.setScheduled(mVoice[ch]->mSetVolume, aTo, aFadeTime, mVoice[ch]->mStreamTime + rel);
-			journalParam_internal(ch, mVoice[ch]->mPlayIndex, RetroJournalEntry::PARAM_VOLUME, aTo, mStreamTime + rel, aFadeTime);
-			FOR_ALL_VOICES_POST
+			stopAt = mStreamTime + aFadeTime;
 		}
 		if (aThenStop)
-		{
-			scheduleStopAt(aVoiceHandle, aEngineTime + aFadeTime);
-		}
+			scheduleStopAt_internal(aVoiceHandle, stopAt, 0);
+		unlockAudioMutex_internal();
 	}
 
 	// ###### flutter_soloud local patch (stop with fade out) ######

@@ -1084,6 +1084,9 @@ namespace SoLoud
 		// fade starts or from the playhead when that is later: the re-mix
 		// starts there.
 		bool retroactiveStopVoiceAt_internal(unsigned int aSlot, time aEngineTime, time aFadeTime = 0);
+		// ###### flutter_soloud local patch (atomic scheduled stops and fades) ######
+		// Caller holds the audio mutex, including when scheduling a fade and its stop.
+		void scheduleStopAt_internal(handle aVoiceHandle, time aEngineTime, time aFadeTime);
 		// ###### flutter_soloud local patch (stop fade) ######
 		// Set the countdown of a scheduled stop of the voice, aSamples
 		// output samples from the next one mixed, with a fade of aFadeSamples

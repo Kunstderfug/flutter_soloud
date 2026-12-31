@@ -19,6 +19,10 @@ mixin _FlutterSoLoudForkApi {
   @mustBeOverridden
   List<CaptureDevice> listCaptureDevicesV2();
 
+  /// Lists native input widths up to 64 and device UIDs before or after init.
+  @mustBeOverridden
+  List<CaptureDevice> listCaptureDevicesV3();
+
   /// Atomically schedule every prepared member of [voiceGroupHandle] at one
   /// absolute [engineDeadline].
   VoiceGroupStartResult scheduleVoiceGroupStartAt(
@@ -184,6 +188,63 @@ mixin _FlutterSoLoudForkApi {
     required SoLoudCaptureMirrorFormat mirrorFormat,
     required int mirrorBitsPerSample,
     required int mirrorBitrate,
+  });
+
+  /// [startCapture] with the WAV and mirror formats spelled out.
+  @mustBeOverridden
+  ({PlayerErrors error, SoLoudCaptureStartResult? result}) startCaptureV3(
+    String path, {
+    required int sampleRate,
+    required int channels,
+    required int bufferSizeFrames,
+    required double inputGainDb,
+    required CaptureDevice? device,
+    required int inputChannelOffset,
+    required String? expectedDeviceUid,
+    required int wavBitsPerSample,
+    required String? mirrorPath,
+    required SoLoudCaptureMirrorFormat mirrorFormat,
+    required int mirrorBitsPerSample,
+    required int mirrorBitrate,
+  });
+
+  /// [startCaptureAndPlay] with the file formats of [startCaptureV3].
+  @mustBeOverridden
+  ({PlayerErrors error, SoLoudCapturePlaybackStartResult? result})
+  startCaptureAndPlayV3(
+    String path,
+    SoundHash soundHash, {
+    required int busId,
+    required int sampleRate,
+    required int channels,
+    required int bufferSizeFrames,
+    required double volume,
+    required double pan,
+    required Duration startAt,
+    required bool looping,
+    required Duration loopingStartAt,
+    required double inputGainDb,
+    required CaptureDevice? device,
+    required int inputChannelOffset,
+    required String? expectedDeviceUid,
+    required int wavBitsPerSample,
+    required String? mirrorPath,
+    required SoLoudCaptureMirrorFormat mirrorFormat,
+    required int mirrorBitsPerSample,
+    required int mirrorBitrate,
+  });
+
+  /// Open input without writing any files.
+  @mustBeOverridden
+  ({PlayerErrors error, SoLoudCaptureStartResult? result})
+  startCaptureListenV3({
+    required int sampleRate,
+    required int channels,
+    required int bufferSizeFrames,
+    required double inputGainDb,
+    required CaptureDevice? device,
+    required int inputChannelOffset,
+    required String? expectedDeviceUid,
   });
 
   /// Stop the active native miniaudio capture session.

@@ -19,9 +19,8 @@ enum SoLoudCaptureMirrorFormat {
   /// Native WavPack sidecar encoder.
   wavPack,
 
-  /// Native Ogg Opus sidecar encoder. Only [SoLoud.startCaptureV2] and
-  /// [SoLoud.startCaptureAndPlayV2] record it; the older calls leave the
-  /// mirror out.
+  /// Native Ogg Opus sidecar encoder for V2 and V3 recording.
+  /// The original capture calls leave this mirror out.
   opus,
 }
 
@@ -49,7 +48,7 @@ final class SoLoudCaptureStartResult {
     this.mirrorActive = false,
   });
 
-  /// Destination WAV path.
+  /// Destination WAV path, empty for [SoLoud.startCaptureListenV3].
   final String path;
 
   /// Actual native capture sample rate.
@@ -191,7 +190,7 @@ final class SoLoudCaptureStopResult {
     this.writerFailed = false,
   });
 
-  /// Destination WAV path.
+  /// Destination WAV path, empty for [SoLoud.startCaptureListenV3].
   final String path;
 
   /// Actual native capture sample rate.

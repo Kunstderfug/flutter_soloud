@@ -48,6 +48,10 @@ mixin _SoLoudForkApi {
     return _soloud._controller.soLoudFFI.listCaptureDevicesV2();
   }
 
+  List<CaptureDevice> _forkListCaptureDevicesV3() {
+    return _soloud._controller.soLoudFFI.listCaptureDevicesV3();
+  }
+
   bool get _forkIsCaptureRecording =>
       _soloud._controller.soLoudFFI.isCaptureRecording();
 
@@ -239,6 +243,174 @@ mixin _SoLoudForkApi {
     _capturePath = path;
     _captureMirrorPath = result.mirrorActive ? mirrorPath : null;
     return result;
+  }
+
+  // Guard against truncation to the native ABI before it can select a
+  // different channel or turn a negative frame count into a huge allocation.
+  void _checkCaptureRoute(int rate, int frames, int offset, String? uid) {
+    if (rate <= 0 ||
+        rate > 0xffffffff ||
+        frames <= 0 ||
+        frames > 0xffffffff ||
+        offset < -1 ||
+        offset >= studioMaxInputChannels ||
+        (uid?.contains('\x00') ?? false)) {
+      throw SoLoudCppException.fromPlayerError(PlayerErrors.invalidParameter);
+    }
+  }
+
+  SoLoudCaptureStartResult _forkStartCaptureV3(
+    String path, {
+    required int sampleRate,
+    required Channels channels,
+    required int bufferSizeFrames,
+    required double inputGainDb,
+    required CaptureDevice? device,
+    required int inputChannelOffset,
+    required String? expectedDeviceUid,
+    required int wavBitsPerSample,
+    required String? mirrorPath,
+    required SoLoudCaptureMirrorFormat mirrorFormat,
+    required int mirrorBitsPerSample,
+    required int mirrorBitrate,
+  }) {
+    if (!_soloud.isInitialized) {
+      throw const SoLoudNotInitializedException();
+    }
+    _checkCaptureRoute(
+      sampleRate,
+      bufferSizeFrames,
+      inputChannelOffset,
+      expectedDeviceUid,
+    );
+    final ret = _soloud._controller.soLoudFFI.startCaptureV3(
+      path,
+      sampleRate: sampleRate,
+      channels: channels.count,
+      bufferSizeFrames: bufferSizeFrames,
+      inputGainDb: inputGainDb,
+      device: device,
+      inputChannelOffset: inputChannelOffset,
+      expectedDeviceUid: expectedDeviceUid,
+      wavBitsPerSample: wavBitsPerSample,
+      mirrorPath: mirrorPath,
+      mirrorFormat: mirrorFormat,
+      mirrorBitsPerSample: mirrorBitsPerSample,
+      mirrorBitrate: mirrorBitrate,
+    );
+    _soloud._logPlayerError(ret.error, from: 'startCaptureV3() result');
+    if (ret.error != PlayerErrors.noError || ret.result == null) {
+      throw SoLoudCppException.fromPlayerError(ret.error);
+    }
+    _capturePath = path;
+    final result = ret.result!;
+    _captureMirrorPath = result.mirrorActive ? mirrorPath : null;
+    return result;
+  }
+
+  SoLoudCapturePlaybackStartResult _forkStartCaptureAndPlayV3(
+    String path,
+    AudioSource sound, {
+    required int busId,
+    required int sampleRate,
+    required Channels channels,
+    required int bufferSizeFrames,
+    required double volume,
+    required double pan,
+    required Duration startAt,
+    required bool looping,
+    required Duration loopingStartAt,
+    required double inputGainDb,
+    required CaptureDevice? device,
+    required int inputChannelOffset,
+    required String? expectedDeviceUid,
+    required int wavBitsPerSample,
+    required String? mirrorPath,
+    required SoLoudCaptureMirrorFormat mirrorFormat,
+    required int mirrorBitsPerSample,
+    required int mirrorBitrate,
+  }) {
+    if (!_soloud.isInitialized) {
+      throw const SoLoudNotInitializedException();
+    }
+    _checkCaptureRoute(
+      sampleRate,
+      bufferSizeFrames,
+      inputChannelOffset,
+      expectedDeviceUid,
+    );
+    final ret = _soloud._controller.soLoudFFI.startCaptureAndPlayV3(
+      path,
+      sound.soundHash,
+      busId: busId,
+      sampleRate: sampleRate,
+      channels: channels.count,
+      bufferSizeFrames: bufferSizeFrames,
+      volume: volume,
+      pan: pan,
+      startAt: startAt,
+      looping: looping,
+      loopingStartAt: loopingStartAt,
+      inputGainDb: inputGainDb,
+      device: device,
+      inputChannelOffset: inputChannelOffset,
+      expectedDeviceUid: expectedDeviceUid,
+      wavBitsPerSample: wavBitsPerSample,
+      mirrorPath: mirrorPath,
+      mirrorFormat: mirrorFormat,
+      mirrorBitsPerSample: mirrorBitsPerSample,
+      mirrorBitrate: mirrorBitrate,
+    );
+    _soloud._logPlayerError(ret.error, from: 'startCaptureAndPlayV3() result');
+    if (ret.error != PlayerErrors.noError || ret.result == null) {
+      throw SoLoudCppException.fromPlayerError(ret.error);
+    }
+
+    final result = ret.result!;
+    _soloud._registerHandle(
+      sound,
+      SoundHandle(result.handle),
+      from: 'startCaptureAndPlayV3()',
+    );
+
+    _capturePath = path;
+    _captureMirrorPath = result.mirrorActive ? mirrorPath : null;
+    return result;
+  }
+
+  SoLoudCaptureStartResult _forkStartCaptureListenV3({
+    required int sampleRate,
+    required Channels channels,
+    required int bufferSizeFrames,
+    required double inputGainDb,
+    required CaptureDevice? device,
+    required int inputChannelOffset,
+    required String? expectedDeviceUid,
+  }) {
+    if (!_soloud.isInitialized) {
+      throw const SoLoudNotInitializedException();
+    }
+    _checkCaptureRoute(
+      sampleRate,
+      bufferSizeFrames,
+      inputChannelOffset,
+      expectedDeviceUid,
+    );
+    final ret = _soloud._controller.soLoudFFI.startCaptureListenV3(
+      sampleRate: sampleRate,
+      channels: channels.count,
+      bufferSizeFrames: bufferSizeFrames,
+      inputGainDb: inputGainDb,
+      device: device,
+      inputChannelOffset: inputChannelOffset,
+      expectedDeviceUid: expectedDeviceUid,
+    );
+    if (ret.error != PlayerErrors.noError || ret.result == null) {
+      throw SoLoudCppException.fromPlayerError(ret.error);
+    }
+    _capturePath = null;
+    _captureMirrorPath = null;
+    return ret.result!;
   }
 
   SoLoudCaptureStopResult _forkStopCapture() {

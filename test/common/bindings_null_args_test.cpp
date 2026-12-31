@@ -1485,6 +1485,35 @@ CASE("captureV2NotFinite") {
   }
 }
 
+CASE("captureV3") {
+  unsigned int rate = 0, channels = 0, mirror = 0, active = 0, handle = 0;
+  uint64_t session = 0, capture = 0, playback = 0;
+  char path[] = "invalid-route.wav";
+  const auto reject = [](PlayerErrors result) {
+    if (result != invalidParameter && (inited() || result != backendNotInited))
+      failNoError("unexpected capture route result");
+  };
+  if (step("listCaptureDevicesV3") &&
+      listCaptureDevicesV3(nullptr, nullptr, nullptr, nullptr, nullptr, 1,
+                           &rate, &channels) != nullPointer)
+    failNoError("missing list arrays");
+  if (step("freeListCaptureDevicesV3"))
+    freeListCaptureDevicesV3(nullptr, nullptr, 1);
+  for (const int offset : {-2, 1, 61, 63, 64}) {
+    if (step("startCaptureV3"))
+      reject(startCaptureV3(path, 48000, 2, 256, 0, -1, offset, nullptr, 24,
+          nullptr, 0, 24, 128000, &rate, &channels, &session, &capture,
+          &mirror, &active));
+    if (step("startCaptureAndPlayV3"))
+      reject(startCaptureAndPlayV3(path, 0, 0, 48000, 2, 256, 1, 0, 0, false,
+          0, 0, -1, offset, nullptr, 24, nullptr, 0, 24, 128000, &handle,
+          &rate, &channels, &session, &capture, &playback, &mirror, &active));
+    if (step("startCaptureListenV3"))
+      reject(startCaptureListenV3(48000, 2, 256, 0, -1, offset, nullptr, &rate,
+          &channels, &session, &capture));
+  }
+}
+
 CASE("buses") {
   unsigned int handle = 0;
   FOR_BUSES {

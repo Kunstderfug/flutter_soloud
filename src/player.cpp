@@ -817,6 +817,8 @@ const std::string Player::getErrorString(PlayerErrors errorCode) const
         return "error: the output audio device could not be started!";
     case failedToStartPlayback:
         return "error: failed to start the playback, no valid voice handle!";
+    case captureDeviceNotFound: // fork:
+        return "error: selected capture device not found!";
     case hashIsNotARealtimeStream:
         return "error: hash is not a realtime stream!";
     }

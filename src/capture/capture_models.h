@@ -3,6 +3,29 @@
 #include "soloud/src/backend/miniaudio/miniaudio.h"
 
 #include <cstdint>
+#include <string>
+
+constexpr unsigned int kStudioMaxInputChannels = 64;
+
+inline std::string captureDeviceUid(const ma_device_id &id)
+{
+#if defined(MA_HAS_COREAUDIO)
+  size_t length = 0;
+  while (length < sizeof(id.coreaudio) && id.coreaudio[length] != 0)
+    ++length;
+  return std::string(id.coreaudio, length);
+#else
+  constexpr char hex[] = "0123456789abcdef";
+  const auto *bytes = reinterpret_cast<const unsigned char *>(&id);
+  std::string uid(sizeof(id) * 2, '0');
+  for (size_t i = 0; i < sizeof(id); ++i)
+  {
+    uid[i * 2] = hex[bytes[i] >> 4];
+    uid[i * 2 + 1] = hex[bytes[i] & 15];
+  }
+  return uid;
+#endif
+}
 
 enum CaptureMirrorFormat
 {
@@ -24,6 +47,9 @@ struct CaptureFormat
   // samples as a 24-bit WAV (pcm24.h), and an unusable format is refused
   // instead of recording without a mirror.
   bool strict = false;
+  int inputChannelOffset = -1;
+  const char *expectedDeviceUid = nullptr; // Borrowed only during start.
+  bool listenOnly = false;
 };
 
 struct CaptureDevice
@@ -32,7 +58,7 @@ struct CaptureDevice
   unsigned int isDefault;
   unsigned int id;
   ma_device_id deviceId;
-  // Input channels the hardware offers, limited to 2; 0 when not known or
+  // Input channels the hardware offers, limited to 2 in V2 and 64 in V3; 0 when not known or
   // not asked for.
   unsigned int nativeChannels = 0;
 };
@@ -54,6 +80,22 @@ inline unsigned int captureNativeChannels(const ma_device_info &info)
       channels = info.nativeDataFormats[i].channels;
   }
   return channels > 2 ? 2 : channels;
+}
+
+inline unsigned int captureNativeChannelsUnclamped(const ma_device_info &info)
+{
+  unsigned int width = 0;
+  for (ma_uint32 i = 0; i < info.nativeDataFormatCount &&
+                        i < sizeof(info.nativeDataFormats) /
+                                sizeof(info.nativeDataFormats[0]); ++i)
+  {
+    const auto channels = info.nativeDataFormats[i].channels;
+    if (channels == 0)
+      return 0;
+    if (channels > width)
+      width = channels;
+  }
+  return width > kStudioMaxInputChannels ? kStudioMaxInputChannels : width;
 }
 
 struct CaptureStartInfo

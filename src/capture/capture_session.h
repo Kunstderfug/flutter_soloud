@@ -22,7 +22,7 @@ public:
     // [withNativeChannels] also asks each device how many channels it has,
     // which takes longer; otherwise nativeChannels stays 0.
     static std::vector<CaptureDevice>
-    listDevices(bool withNativeChannels = false);
+    listDevices(bool withNativeChannels = false, bool routed = false);
     PlayerErrors start(const std::string &filePath, unsigned int sampleRate,
                        unsigned int channels, unsigned int bufferSizeFrames,
                        float inputGainDb, int captureDeviceID,
@@ -92,7 +92,11 @@ private:
     uint64_t mSessionStartHostTimeNanos = 0;
     uint64_t mStartHostTimeNanos = 0;
     float mInputGain = 1.0f;
-    std::vector<float> mGainBuffer;
+    bool mListenOnly = false;
+    unsigned int mDeviceChannels = 0;
+    unsigned int mFirstChannel = 0;
+    size_t mChunkFrames = 0;
+    std::vector<float> mWorkBuffer;
     CaptureMirror mMirror;
     CaptureWriter mWriter;
     std::atomic<uint64_t> mFrameCount{0};

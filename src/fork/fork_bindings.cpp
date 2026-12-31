@@ -176,9 +176,10 @@ extern "C"
     }
   }
 
-  FFI_PLUGIN_EXPORT enum PlayerErrors listCaptureDevicesV2(
+  static PlayerErrors listCaptureDevicesDetailed(
       char **names, unsigned int *ids, unsigned int *isDefault,
-      unsigned int *nativeChannels, unsigned int capacity, unsigned int *count,
+      unsigned int *nativeChannels, char **deviceUids,
+      unsigned int capacity, unsigned int *count,
       unsigned int *available)
   {
     if (count == nullptr || available == nullptr ||
@@ -193,6 +194,8 @@ extern "C"
       uint64_t bytes;
     };
     const OutputRange ranges[] = {
+        {reinterpret_cast<uintptr_t>(deviceUids),
+         deviceUids ? uint64_t{capacity} * sizeof(*deviceUids) : 0},
         {reinterpret_cast<uintptr_t>(count), sizeof(*count)},
         {reinterpret_cast<uintptr_t>(available), sizeof(*available)},
         {reinterpret_cast<uintptr_t>(names), uint64_t{capacity} * sizeof(*names)},
@@ -217,7 +220,7 @@ extern "C"
     std::vector<CaptureDevice> devices;
     try
     {
-      devices = Player::listCaptureDevices(true);
+      devices = Player::listCaptureDevices(true, deviceUids != nullptr);
     }
     catch (...)
     {
@@ -238,6 +241,29 @@ extern "C"
         free(device.name);
         continue;
       }
+      if (deviceUids)
+      {
+        char *copy = nullptr;
+        try
+        {
+          const std::string uid = captureDeviceUid(device.deviceId);
+          copy = static_cast<char *>(malloc(uid.size() + 1));
+          if (copy)
+            memcpy(copy, uid.c_str(), uid.size() + 1);
+        }
+        catch (...)
+        {
+          // Cleanup below also covers a failed string allocation.
+        }
+        if (!copy)
+        {
+          freeListCaptureDevicesV3(names, deviceUids, written);
+          for (auto *rest = &device; rest != devices.data() + devices.size(); ++rest)
+            free(rest->name);
+          return outOfMemory;
+        }
+        deviceUids[written] = copy;
+      }
       // The caller owns the name from here on.
       names[written] = device.name;
       ids[written] = device.id;
@@ -248,6 +274,34 @@ extern "C"
     *count = written;
     *available = total;
     return noError;
+  }
+
+  FFI_PLUGIN_EXPORT enum PlayerErrors listCaptureDevicesV2(
+      char **names, unsigned int *ids, unsigned int *isDefault,
+      unsigned int *nativeChannels, unsigned int capacity, unsigned int *count,
+      unsigned int *available)
+  {
+    return listCaptureDevicesDetailed(names, ids, isDefault, nativeChannels,
+                                      nullptr, capacity, count, available);
+  }
+
+  FFI_PLUGIN_EXPORT enum PlayerErrors listCaptureDevicesV3(
+      char **names, unsigned int *ids, unsigned int *isDefault,
+      unsigned int *nativeChannels, char **deviceUids,
+      unsigned int capacity, unsigned int *count,
+      unsigned int *available)
+  {
+    if (capacity && !deviceUids)
+      return nullPointer;
+    return listCaptureDevicesDetailed(names, ids, isDefault, nativeChannels,
+                                      deviceUids, capacity, count, available);
+  }
+
+  FFI_PLUGIN_EXPORT void freeListCaptureDevicesV3(
+      char **names, char **deviceUids, unsigned int count)
+  {
+    freeListCaptureDevicesV2(names, count);
+    freeListCaptureDevicesV2(deviceUids, count);
   }
 
   FFI_PLUGIN_EXPORT void freeListCaptureDevicesV2(char **names,
@@ -358,6 +412,26 @@ extern "C"
                  uint64_t *captureStartHostTimeNanos,
                  unsigned int *actualMirrorFormat, unsigned int *mirrorActive)
   {
+    return startCaptureV3(
+        path, sampleRate, channels, bufferSizeFrames, inputGainDb,
+        captureDeviceID, -1, nullptr, wavBitsPerSample, mirrorPath,
+        mirrorFormat, mirrorBitsPerSample, mirrorBitrate, actualSampleRate,
+        actualChannels, sessionStartHostTimeNanos, captureStartHostTimeNanos,
+        actualMirrorFormat, mirrorActive);
+  }
+
+  FFI_PLUGIN_EXPORT enum PlayerErrors
+  startCaptureV3(char *path, unsigned int sampleRate, unsigned int channels,
+                 unsigned int bufferSizeFrames, float inputGainDb,
+                 int captureDeviceID, int inputChannelOffset,
+                 const char *expectedDeviceUid, unsigned int wavBitsPerSample,
+                 char *mirrorPath, unsigned int mirrorFormat,
+                 unsigned int mirrorBitsPerSample, unsigned int mirrorBitrate,
+                 unsigned int *actualSampleRate, unsigned int *actualChannels,
+                 uint64_t *sessionStartHostTimeNanos,
+                 uint64_t *captureStartHostTimeNanos,
+                 unsigned int *actualMirrorFormat, unsigned int *mirrorActive)
+  {
     if (!gPlayer)
       return backendNotInited;
     if (path == nullptr || actualSampleRate == nullptr ||
@@ -370,6 +444,8 @@ extern "C"
 
     CaptureFormat format;
     format.strict = true;
+    format.inputChannelOffset = inputChannelOffset;
+    format.expectedDeviceUid = expectedDeviceUid;
     format.wavBitsPerSample = wavBitsPerSample;
     format.mirrorBitrate = mirrorBitrate;
     format.mirrorFormat = mirrorFormat;
@@ -414,6 +490,31 @@ extern "C"
       uint64_t *playbackStartHostTimeNanos, unsigned int *actualMirrorFormat,
       unsigned int *mirrorActive)
   {
+    return startCaptureAndPlayV3(
+        path, soundHash, busId, sampleRate, channels, bufferSizeFrames,
+        volume, pan, startAtSeconds, looping, loopingStartAt, inputGainDb,
+        captureDeviceID, -1, nullptr, wavBitsPerSample, mirrorPath,
+        mirrorFormat, mirrorBitsPerSample, mirrorBitrate, handle,
+        actualSampleRate, actualChannels, sessionStartHostTimeNanos,
+        captureStartHostTimeNanos, playbackStartHostTimeNanos,
+        actualMirrorFormat, mirrorActive);
+  }
+
+  FFI_PLUGIN_EXPORT enum PlayerErrors startCaptureAndPlayV3(
+      char *path, unsigned int soundHash, unsigned int busId,
+      unsigned int sampleRate, unsigned int channels,
+      unsigned int bufferSizeFrames, float volume, float pan,
+      double startAtSeconds, bool looping, double loopingStartAt,
+      float inputGainDb, int captureDeviceID, int inputChannelOffset,
+      const char *expectedDeviceUid, unsigned int wavBitsPerSample,
+      char *mirrorPath, unsigned int mirrorFormat,
+      unsigned int mirrorBitsPerSample, unsigned int mirrorBitrate,
+      unsigned int *handle, unsigned int *actualSampleRate,
+      unsigned int *actualChannels, uint64_t *sessionStartHostTimeNanos,
+      uint64_t *captureStartHostTimeNanos,
+      uint64_t *playbackStartHostTimeNanos, unsigned int *actualMirrorFormat,
+      unsigned int *mirrorActive)
+  {
     if (!gPlayer)
       return backendNotInited;
     if (path == nullptr || handle == nullptr || actualSampleRate == nullptr ||
@@ -429,6 +530,8 @@ extern "C"
 
     CaptureFormat format;
     format.strict = true;
+    format.inputChannelOffset = inputChannelOffset;
+    format.expectedDeviceUid = expectedDeviceUid;
     format.wavBitsPerSample = wavBitsPerSample;
     format.mirrorBitrate = mirrorBitrate;
     format.mirrorFormat = mirrorFormat;
@@ -460,6 +563,43 @@ extern "C"
       *mirrorActive = info.mirrorActive ? 1 : 0;
     }
     return result;
+  }
+
+  FFI_PLUGIN_EXPORT enum PlayerErrors startCaptureListenV3(
+      unsigned int sampleRate, unsigned int channels, unsigned int bufferSizeFrames,
+      float inputGainDb, int captureDeviceID, int inputChannelOffset,
+      const char *expectedDeviceUid, unsigned int *actualSampleRate,
+      unsigned int *actualChannels, uint64_t *sessionStartHostTimeNanos,
+      uint64_t *captureStartHostTimeNanos)
+  {
+    if (!gPlayer)
+      return backendNotInited;
+    if (!actualSampleRate || !actualChannels || !sessionStartHostTimeNanos ||
+        !captureStartHostTimeNanos)
+      return nullPointer;
+    CaptureFormat format;
+    format.strict = true;
+    format.listenOnly = true;
+    format.inputChannelOffset = inputChannelOffset;
+    format.expectedDeviceUid = expectedDeviceUid;
+    CaptureStartInfo info;
+    try
+    {
+      const auto result = gPlayer->startCapture(
+          {}, sampleRate, channels, bufferSizeFrames, inputGainDb,
+          captureDeviceID, {}, format, &info);
+      if (result != noError)
+        return result;
+      *actualSampleRate = info.sampleRate;
+      *actualChannels = info.channels;
+      *sessionStartHostTimeNanos = info.sessionStartHostTimeNanos;
+      *captureStartHostTimeNanos = info.captureStartHostTimeNanos;
+      return noError;
+    }
+    catch (...)
+    {
+      return outOfMemory;
+    }
   }
 
   FFI_PLUGIN_EXPORT enum PlayerErrors

@@ -133,6 +133,15 @@ extern "C"
       unsigned int *nativeChannels, unsigned int capacity, unsigned int *count,
       unsigned int *available);
 
+  /// V2 array contract, with up to 64 channels and owned UID strings.
+  FFI_PLUGIN_EXPORT enum PlayerErrors listCaptureDevicesV3(
+      char **names, unsigned int *ids, unsigned int *isDefault,
+      unsigned int *nativeChannels, char **deviceUids,
+      unsigned int capacity, unsigned int *count,
+      unsigned int *available);
+  FFI_PLUGIN_EXPORT void freeListCaptureDevicesV3(
+      char **names, char **deviceUids, unsigned int count);
+
   /// Frees the [count] names listCaptureDevicesV2() returned and clears them.
   FFI_PLUGIN_EXPORT void freeListCaptureDevicesV2(char **names,
                                                   unsigned int count);
@@ -210,6 +219,43 @@ extern "C"
       uint64_t *captureStartHostTimeNanos,
       uint64_t *playbackStartHostTimeNanos, unsigned int *actualMirrorFormat,
       unsigned int *mirrorActive);
+
+  /// Strict V2 files with a zero-based mono or even stereo offset.
+  /// -1 keeps legacy mixing. A nonempty UID must match the selected input.
+  FFI_PLUGIN_EXPORT enum PlayerErrors
+  startCaptureV3(char *path, unsigned int sampleRate, unsigned int channels,
+                 unsigned int bufferSizeFrames, float inputGainDb,
+                 int captureDeviceID, int inputChannelOffset,
+                 const char *expectedDeviceUid, unsigned int wavBitsPerSample,
+                 char *mirrorPath, unsigned int mirrorFormat,
+                 unsigned int mirrorBitsPerSample, unsigned int mirrorBitrate,
+                 unsigned int *actualSampleRate, unsigned int *actualChannels,
+                 uint64_t *sessionStartHostTimeNanos,
+                 uint64_t *captureStartHostTimeNanos,
+                 unsigned int *actualMirrorFormat, unsigned int *mirrorActive);
+
+  FFI_PLUGIN_EXPORT enum PlayerErrors startCaptureAndPlayV3(
+      char *path, unsigned int soundHash, unsigned int busId,
+      unsigned int sampleRate, unsigned int channels,
+      unsigned int bufferSizeFrames, float volume, float pan,
+      double startAtSeconds, bool looping, double loopingStartAt,
+      float inputGainDb, int captureDeviceID, int inputChannelOffset,
+      const char *expectedDeviceUid, unsigned int wavBitsPerSample,
+      char *mirrorPath, unsigned int mirrorFormat,
+      unsigned int mirrorBitsPerSample, unsigned int mirrorBitrate,
+      unsigned int *handle, unsigned int *actualSampleRate,
+      unsigned int *actualChannels, uint64_t *sessionStartHostTimeNanos,
+      uint64_t *captureStartHostTimeNanos,
+      uint64_t *playbackStartHostTimeNanos, unsigned int *actualMirrorFormat,
+      unsigned int *mirrorActive);
+
+  /// Fileless capture for levels and optional live monitoring.
+  FFI_PLUGIN_EXPORT enum PlayerErrors startCaptureListenV3(
+      unsigned int sampleRate, unsigned int channels, unsigned int bufferSizeFrames,
+      float inputGainDb, int captureDeviceID, int inputChannelOffset,
+      const char *expectedDeviceUid, unsigned int *actualSampleRate,
+      unsigned int *actualChannels, uint64_t *sessionStartHostTimeNanos,
+      uint64_t *captureStartHostTimeNanos);
 
   FFI_PLUGIN_EXPORT enum PlayerErrors
   stopCapture(unsigned int *sampleRate, unsigned int *channels,

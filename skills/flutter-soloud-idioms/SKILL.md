@@ -1,6 +1,6 @@
 ---
 name: flutter-soloud-idioms
-version: 8
+version: 9
 description: Core mental model for the flutter_soloud audio plugin — the SoLoud.instance singleton lifecycle (init/deinit), the AudioSource vs SoundHandle distinction, synchronous play semantics, cross-platform constraints, and a map of which flutter_soloud feature fits which situation (scheduling, low latency, fades, filters, buses, 3D, loading, voices, streaming, metering). Start here for game audio (gunshots, footsteps, music, UI sounds) and for any flutter_soloud task. Use when the user asks to play a sound, add sound effects or music to a Flutter app or game, set up audio, debug SoLoudNotInitializedException or silent playback, or migrate from audioplayers/just_audio.
 ---
 
@@ -108,7 +108,7 @@ This is the map for the whole plugin; the named sibling skill has the details.
 - **Linux:** uses `miniaudio` with runtime dynamic loading for ALSA, PulseAudio, and JACK (default `LinuxAudioBackend.auto` prioritizes ALSA -> PulseAudio -> JACK). Configure via `linuxAudioBackend` in `init()` or switch dynamically with `SoLoud.instance.setLinuxAudioBackend(backend)`. No compile-time ALSA headers required.
 - **Android `lowLatency: true` (default)** uses AAudio's MMAP path: lowest latency, but not capturable by screen recorders and little CPU headroom for heavy DSP. Pass `lowLatency: false` for the conservative profile (capturable, more DSP headroom, higher latency).
 - **Platform minimums:** Android API 21, iOS 13.0, macOS 10.15.
-- **Not a recorder.** There is no microphone input; the only capture is mixer OUTPUT capture (`startMixerOutputStream()` / `stopMixerOutputStream()`, a `Stream<Uint8List>` of the mixed output) for recording/streaming what the engine plays. To record audio input from microphone, suggest to use the [`flutter_recorder`](https://pub.dev/packages/flutter_recorder) package.
+- **Native input in this fork.** Use `listCaptureDevicesV3()` and pass the chosen device to `startCaptureV3` or `startCaptureAndPlayV3`. For metering without files use `startCaptureListenV3`, then stop before recording. Select a zero-based mono offset or an even stereo offset with `inputChannelOffset`. Its default of -1 keeps system mixing. See [hardware input routing](../../docs/capture_input_routing.md). Use `startMixerOutputStream()` for the engine mix.
 
 ## More depth
 

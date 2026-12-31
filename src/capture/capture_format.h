@@ -150,3 +150,38 @@ inline bool captureDeviceDelivers(const ma_device &device,
            (streamChannels == 0 || channels <= streamChannels) &&
            (hardwareChannels == 0 || channels <= hardwareChannels);
 }
+
+inline unsigned int captureHardwareChannelsV3(ma_device *device)
+{
+    ma_device_info info{};
+    return ma_device_get_info(device, ma_device_type_capture, &info) == MA_SUCCESS
+               ? captureNativeChannelsUnclamped(info) : 0;
+}
+
+inline bool widthCovers(unsigned int width, unsigned int ch, unsigned int off)
+{
+    return width >= ch && off <= width - ch;
+}
+
+inline bool validCaptureRoute(unsigned int channels, int offset)
+{
+    return (channels == 1 || channels == 2) &&
+           (offset == -1 ||
+            (offset >= 0 && offset < static_cast<int>(kStudioMaxInputChannels) &&
+             widthCovers(kStudioMaxInputChannels, channels, offset) &&
+             (channels == 1 || (offset & 1) == 0)));
+}
+
+inline bool captureDeviceDeliversRouted(const ma_device &device,
+                                        unsigned int sampleRate,
+                                        unsigned int channels,
+                                        unsigned int hardwareChannels,
+                                        int offset)
+{
+    const unsigned int internal = device.capture.internalChannels;
+    return offset >= 0 && validCaptureRoute(channels, offset) &&
+           device.sampleRate == sampleRate &&
+           widthCovers(device.capture.channels, channels, offset) &&
+           (!internal || widthCovers(internal, channels, offset)) &&
+           (!hardwareChannels || widthCovers(hardwareChannels, channels, offset));
+}

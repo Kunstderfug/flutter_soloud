@@ -20,6 +20,9 @@ mixin _FlutterSoLoudWebFork on FlutterSoLoud {
   List<CaptureDevice> listCaptureDevicesV2() => listCaptureDevices();
 
   @override
+  List<CaptureDevice> listCaptureDevicesV3() => listCaptureDevices();
+
+  @override
   VoiceGroupStartResult scheduleVoiceGroupStartAt(
     SoundHandle voiceGroupHandle,
     SoundHandle requiredMain,
@@ -187,8 +190,7 @@ mixin _FlutterSoLoudWebFork on FlutterSoLoud {
     required Float64List powers,
   }) {
     // The native step reads and writes exactly this many doubles of state.
-    if (filterState.length != loadedSourceLoudnessStateSize ||
-        powers.isEmpty) {
+    if (filterState.length != loadedSourceLoudnessStateSize || powers.isEmpty) {
       return (
         status: LoadedSourceLoudnessStatus.invalidArgument,
         powersWritten: 0,
@@ -316,6 +318,64 @@ mixin _FlutterSoLoudWebFork on FlutterSoLoud {
   }) {
     return (error: PlayerErrors.notImplemented, result: null);
   }
+
+  @override
+  ({PlayerErrors error, SoLoudCaptureStartResult? result}) startCaptureV3(
+    String path, {
+    required int sampleRate,
+    required int channels,
+    required int bufferSizeFrames,
+    required double inputGainDb,
+    required CaptureDevice? device,
+    required int inputChannelOffset,
+    required String? expectedDeviceUid,
+    required int wavBitsPerSample,
+    required String? mirrorPath,
+    required SoLoudCaptureMirrorFormat mirrorFormat,
+    required int mirrorBitsPerSample,
+    required int mirrorBitrate,
+  }) {
+    return (error: PlayerErrors.notImplemented, result: null);
+  }
+
+  @override
+  ({PlayerErrors error, SoLoudCapturePlaybackStartResult? result})
+  startCaptureAndPlayV3(
+    String path,
+    SoundHash soundHash, {
+    required int busId,
+    required int sampleRate,
+    required int channels,
+    required int bufferSizeFrames,
+    required double volume,
+    required double pan,
+    required Duration startAt,
+    required bool looping,
+    required Duration loopingStartAt,
+    required double inputGainDb,
+    required CaptureDevice? device,
+    required int inputChannelOffset,
+    required String? expectedDeviceUid,
+    required int wavBitsPerSample,
+    required String? mirrorPath,
+    required SoLoudCaptureMirrorFormat mirrorFormat,
+    required int mirrorBitsPerSample,
+    required int mirrorBitrate,
+  }) {
+    return (error: PlayerErrors.notImplemented, result: null);
+  }
+
+  @override
+  ({PlayerErrors error, SoLoudCaptureStartResult? result})
+  startCaptureListenV3({
+    required int sampleRate,
+    required int channels,
+    required int bufferSizeFrames,
+    required double inputGainDb,
+    required CaptureDevice? device,
+    required int inputChannelOffset,
+    required String? expectedDeviceUid,
+  }) => (error: PlayerErrors.notImplemented, result: null);
 
   @override
   ({PlayerErrors error, SoLoudCaptureStopResult? result}) stopCapture() {

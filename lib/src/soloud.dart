@@ -7157,7 +7157,10 @@ interface class SoLoud with _SoLoudForkApi {
   /// [listCaptureDevices]. Works before [init] too.
   List<CaptureDevice> listCaptureDevicesV2() => _forkListCaptureDevicesV2();
 
-  /// Whether the native miniaudio capture device is currently recording.
+  /// Lists native input widths up to 64 and device UIDs before or after init.
+  List<CaptureDevice> listCaptureDevicesV3() => _forkListCaptureDevicesV3();
+
+  /// Whether a native recording or fileless listening session is active.
   bool get isCaptureRecording => _forkIsCaptureRecording;
 
   /// Start recording from the native miniaudio capture device into [path].
@@ -7320,6 +7323,108 @@ interface class SoLoud with _SoLoudForkApi {
     mirrorBitrate: mirrorBitrate,
   );
 
+  /// Strict [startCaptureV2] files with hardware input selection.
+  /// [inputChannelOffset] is zero-based. Use -1 for legacy mixing, 0 to 63
+  /// for mono, or an even offset through 62 for adjacent stereo inputs.
+  /// [expectedDeviceUid] defaults to the V3 [device] identity. If it is
+  /// missing, throws [SoLoudCaptureDeviceNotFoundException].
+  SoLoudCaptureStartResult startCaptureV3(
+    String path, {
+    int sampleRate = 48000,
+    Channels channels = Channels.stereo,
+    int bufferSizeFrames = 256,
+    double inputGainDb = 0,
+    CaptureDevice? device,
+    int inputChannelOffset = -1,
+    String? expectedDeviceUid,
+    int wavBitsPerSample = 24,
+    String? mirrorPath,
+    SoLoudCaptureMirrorFormat mirrorFormat = SoLoudCaptureMirrorFormat.none,
+    int mirrorBitsPerSample = 24,
+    int mirrorBitrate = 128000,
+  }) => _forkStartCaptureV3(
+    path,
+    sampleRate: sampleRate,
+    channels: channels,
+    bufferSizeFrames: bufferSizeFrames,
+    inputGainDb: inputGainDb,
+    device: device,
+    inputChannelOffset: inputChannelOffset,
+    expectedDeviceUid: expectedDeviceUid,
+    wavBitsPerSample: wavBitsPerSample,
+    mirrorPath: mirrorPath,
+    mirrorFormat: mirrorFormat,
+    mirrorBitsPerSample: mirrorBitsPerSample,
+    mirrorBitrate: mirrorBitrate,
+  );
+
+  /// [startCaptureAndPlay] with the input routing and file rules of
+  /// [startCaptureV3]. [volume], [pan] and [inputGainDb] must be finite.
+  SoLoudCapturePlaybackStartResult startCaptureAndPlayV3(
+    String path,
+    AudioSource sound, {
+    int busId = 0,
+    int sampleRate = 48000,
+    Channels channels = Channels.stereo,
+    int bufferSizeFrames = 256,
+    double volume = 1,
+    double pan = 0,
+    Duration startAt = Duration.zero,
+    bool looping = false,
+    Duration loopingStartAt = Duration.zero,
+    double inputGainDb = 0,
+    CaptureDevice? device,
+    int inputChannelOffset = -1,
+    String? expectedDeviceUid,
+    int wavBitsPerSample = 24,
+    String? mirrorPath,
+    SoLoudCaptureMirrorFormat mirrorFormat = SoLoudCaptureMirrorFormat.none,
+    int mirrorBitsPerSample = 24,
+    int mirrorBitrate = 128000,
+  }) => _forkStartCaptureAndPlayV3(
+    path,
+    sound,
+    busId: busId,
+    sampleRate: sampleRate,
+    channels: channels,
+    bufferSizeFrames: bufferSizeFrames,
+    volume: volume,
+    pan: pan,
+    startAt: startAt,
+    looping: looping,
+    loopingStartAt: loopingStartAt,
+    inputGainDb: inputGainDb,
+    device: device,
+    inputChannelOffset: inputChannelOffset,
+    expectedDeviceUid: expectedDeviceUid,
+    wavBitsPerSample: wavBitsPerSample,
+    mirrorPath: mirrorPath,
+    mirrorFormat: mirrorFormat,
+    mirrorBitsPerSample: mirrorBitsPerSample,
+    mirrorBitrate: mirrorBitrate,
+  );
+
+  /// Opens the same input as [startCaptureV3] for metering and optional
+  /// monitoring without creating a file. The result path is empty.
+  /// Use [stopCapture] or [cancelCapture] before recording. No pause/resume.
+  SoLoudCaptureStartResult startCaptureListenV3({
+    int sampleRate = 48000,
+    Channels channels = Channels.stereo,
+    int bufferSizeFrames = 256,
+    double inputGainDb = 0,
+    CaptureDevice? device,
+    int inputChannelOffset = -1,
+    String? expectedDeviceUid,
+  }) => _forkStartCaptureListenV3(
+    sampleRate: sampleRate,
+    channels: channels,
+    bufferSizeFrames: bufferSizeFrames,
+    inputGainDb: inputGainDb,
+    device: device,
+    inputChannelOffset: inputChannelOffset,
+    expectedDeviceUid: expectedDeviceUid,
+  );
+
   /// Stop the active native miniaudio capture device.
   SoLoudCaptureStopResult stopCapture() => _forkStopCapture();
 
@@ -7336,6 +7441,7 @@ interface class SoLoud with _SoLoudForkApi {
 
   /// Return how the files of the active capture session are doing: whether a
   /// write failed, and how much was written or lost so far.
+  /// Listening without a file reports zero counts and no failures.
   ///
   /// Reading it never waits for the disk, so it can be polled while recording
   /// or paused. A failure shows here when it happens, not only in the result

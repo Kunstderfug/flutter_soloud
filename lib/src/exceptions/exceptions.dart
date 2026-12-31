@@ -146,6 +146,8 @@ abstract class SoLoudCppException extends SoLoudException {
         return const SoLoudAudioDeviceFailedToStartCppException();
       case PlayerErrors.failedToStartPlayback:
         return const SoLoudFailedToStartPlaybackCppException();
+      case PlayerErrors.captureDeviceNotFound: // fork:
+        return const SoLoudCaptureDeviceNotFoundException();
       case PlayerErrors.hashIsNotARealtimeStream:
         return const SoLoudHashIsNotARealtimeStreamCppException();
     }

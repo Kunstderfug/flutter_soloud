@@ -85,6 +85,8 @@ typedef enum PlayerErrors {
   failedToStartPlayback = 35,
   /// Given hash doesn't belong to a real-time PCM stream.
   hashIsNotARealtimeStream = 36,
+  // fork: The selected hardware input is no longer present.
+  captureDeviceNotFound = 37,
 } PlayerErrors_t;
 
 // fork: the voice-group start result (src/fork/player_voice_group.cpp).

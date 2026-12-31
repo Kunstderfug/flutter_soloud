@@ -122,7 +122,10 @@ enum PlayerErrors {
   failedToStartPlayback(35),
 
   /// Given hash doesn't belong to a realtime stream.
-  hashIsNotARealtimeStream(36);
+  hashIsNotARealtimeStream(36),
+
+  /// The selected capture device is no longer present.
+  captureDeviceNotFound(37); // fork:
 
   const PlayerErrors(this.value);
 
@@ -229,6 +232,8 @@ enum PlayerErrors {
       case PlayerErrors.failedToStartPlayback:
         return 'Failed to start the playback. The audio engine could not '
             'create a valid voice for this sound.';
+      case PlayerErrors.captureDeviceNotFound: // fork:
+        return 'The selected capture device is no longer present.';
       case PlayerErrors.hashIsNotARealtimeStream:
         return "Given hash doesn't belong to a realtime stream.";
     }

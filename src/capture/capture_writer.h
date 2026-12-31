@@ -42,6 +42,8 @@ public:
     void stop();
     bool enqueue(const float *samples, ma_uint32 frameCount);
     CaptureWriterStats stats() const;
+    // Only with the writer stopped and health withdrawn.
+    void resetStats() noexcept;
     // Pause only: asks the writer thread to write every queued frame and any
     // overflow silence, flush the WAV and the mirror, and report the counts
     // at that moment. Call only once nothing is enqueueing any more. When the

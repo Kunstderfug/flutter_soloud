@@ -61,6 +61,7 @@ const _expectedPlayerErrors = <String, Type>{
   'invalidPullBufferState': SoLoudInvalidPullBufferStateCppException,
   'audioDeviceFailedToStart': SoLoudAudioDeviceFailedToStartCppException,
   'failedToStartPlayback': SoLoudFailedToStartPlaybackCppException,
+  'captureDeviceNotFound': SoLoudCaptureDeviceNotFoundException, // fork:
   'hashIsNotARealtimeStream': SoLoudHashIsNotARealtimeStreamCppException,
 };
 

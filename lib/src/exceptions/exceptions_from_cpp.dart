@@ -463,3 +463,13 @@ class SoLoudHashIsNotARealtimeStreamCppException extends SoLoudCppException {
       "The given hash doesn't belong to a realtime stream. "
       '(on the C++ side).';
 }
+
+// fork:
+/// The input selected by UID disappeared before capture could start.
+class SoLoudCaptureDeviceNotFoundException extends SoLoudCppException {
+  /// Creates a new [SoLoudCaptureDeviceNotFoundException].
+  const SoLoudCaptureDeviceNotFoundException([super.message]);
+
+  @override
+  String get description => 'The selected capture device is no longer present.';
+}

@@ -707,6 +707,19 @@ external void freeListCaptureDevicesV2(
   int count,
 );
 
+@ffi.Native<
+  ffi.Void Function(
+    ffi.Pointer<ffi.Pointer<ffi.Char>>,
+    ffi.Pointer<ffi.Pointer<ffi.Char>>,
+    ffi.UnsignedInt,
+  )
+>()
+external void freeListCaptureDevicesV3(
+  ffi.Pointer<ffi.Pointer<ffi.Char>> names,
+  ffi.Pointer<ffi.Pointer<ffi.Char>> deviceUids,
+  int count,
+);
+
 /// Free the list of playback devices.
 @ffi.Native<
   ffi.Void Function(
@@ -1799,6 +1812,54 @@ PlayerErrors listCaptureDevicesV2(
       ids,
       isDefault,
       nativeChannels,
+      capacity,
+      count,
+      available,
+    ),
+  );
+}
+
+/// V2 array contract, with up to 64 channels and owned UID strings.
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.Pointer<ffi.Pointer<ffi.Char>>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.Pointer<ffi.Char>>,
+    ffi.UnsignedInt,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+  )
+>(symbol: 'listCaptureDevicesV3')
+external int _listCaptureDevicesV3(
+  ffi.Pointer<ffi.Pointer<ffi.Char>> names,
+  ffi.Pointer<ffi.UnsignedInt> ids,
+  ffi.Pointer<ffi.UnsignedInt> isDefault,
+  ffi.Pointer<ffi.UnsignedInt> nativeChannels,
+  ffi.Pointer<ffi.Pointer<ffi.Char>> deviceUids,
+  int capacity,
+  ffi.Pointer<ffi.UnsignedInt> count,
+  ffi.Pointer<ffi.UnsignedInt> available,
+);
+
+PlayerErrors listCaptureDevicesV3(
+  ffi.Pointer<ffi.Pointer<ffi.Char>> names,
+  ffi.Pointer<ffi.UnsignedInt> ids,
+  ffi.Pointer<ffi.UnsignedInt> isDefault,
+  ffi.Pointer<ffi.UnsignedInt> nativeChannels,
+  ffi.Pointer<ffi.Pointer<ffi.Char>> deviceUids,
+  int capacity,
+  ffi.Pointer<ffi.UnsignedInt> count,
+  ffi.Pointer<ffi.UnsignedInt> available,
+) {
+  return PlayerErrors.fromValue(
+    _listCaptureDevicesV3(
+      names,
+      ids,
+      isDefault,
+      nativeChannels,
+      deviceUids,
       capacity,
       count,
       available,
@@ -6216,6 +6277,193 @@ PlayerErrors startCaptureAndPlayV2(
   );
 }
 
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.Pointer<ffi.Char>,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.Float,
+    ffi.Float,
+    ffi.Double,
+    ffi.Bool,
+    ffi.Double,
+    ffi.Float,
+    ffi.Int,
+    ffi.Int,
+    ffi.Pointer<ffi.Char>,
+    ffi.UnsignedInt,
+    ffi.Pointer<ffi.Char>,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+  )
+>(symbol: 'startCaptureAndPlayV3')
+external int _startCaptureAndPlayV3(
+  ffi.Pointer<ffi.Char> path,
+  int soundHash,
+  int busId,
+  int sampleRate,
+  int channels,
+  int bufferSizeFrames,
+  double volume,
+  double pan,
+  double startAtSeconds,
+  bool looping,
+  double loopingStartAt,
+  double inputGainDb,
+  int captureDeviceID,
+  int inputChannelOffset,
+  ffi.Pointer<ffi.Char> expectedDeviceUid,
+  int wavBitsPerSample,
+  ffi.Pointer<ffi.Char> mirrorPath,
+  int mirrorFormat,
+  int mirrorBitsPerSample,
+  int mirrorBitrate,
+  ffi.Pointer<ffi.UnsignedInt> handle,
+  ffi.Pointer<ffi.UnsignedInt> actualSampleRate,
+  ffi.Pointer<ffi.UnsignedInt> actualChannels,
+  ffi.Pointer<ffi.Uint64> sessionStartHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> captureStartHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> playbackStartHostTimeNanos,
+  ffi.Pointer<ffi.UnsignedInt> actualMirrorFormat,
+  ffi.Pointer<ffi.UnsignedInt> mirrorActive,
+);
+
+PlayerErrors startCaptureAndPlayV3(
+  ffi.Pointer<ffi.Char> path,
+  int soundHash,
+  int busId,
+  int sampleRate,
+  int channels,
+  int bufferSizeFrames,
+  double volume,
+  double pan,
+  double startAtSeconds,
+  bool looping,
+  double loopingStartAt,
+  double inputGainDb,
+  int captureDeviceID,
+  int inputChannelOffset,
+  ffi.Pointer<ffi.Char> expectedDeviceUid,
+  int wavBitsPerSample,
+  ffi.Pointer<ffi.Char> mirrorPath,
+  int mirrorFormat,
+  int mirrorBitsPerSample,
+  int mirrorBitrate,
+  ffi.Pointer<ffi.UnsignedInt> handle,
+  ffi.Pointer<ffi.UnsignedInt> actualSampleRate,
+  ffi.Pointer<ffi.UnsignedInt> actualChannels,
+  ffi.Pointer<ffi.Uint64> sessionStartHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> captureStartHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> playbackStartHostTimeNanos,
+  ffi.Pointer<ffi.UnsignedInt> actualMirrorFormat,
+  ffi.Pointer<ffi.UnsignedInt> mirrorActive,
+) {
+  return PlayerErrors.fromValue(
+    _startCaptureAndPlayV3(
+      path,
+      soundHash,
+      busId,
+      sampleRate,
+      channels,
+      bufferSizeFrames,
+      volume,
+      pan,
+      startAtSeconds,
+      looping,
+      loopingStartAt,
+      inputGainDb,
+      captureDeviceID,
+      inputChannelOffset,
+      expectedDeviceUid,
+      wavBitsPerSample,
+      mirrorPath,
+      mirrorFormat,
+      mirrorBitsPerSample,
+      mirrorBitrate,
+      handle,
+      actualSampleRate,
+      actualChannels,
+      sessionStartHostTimeNanos,
+      captureStartHostTimeNanos,
+      playbackStartHostTimeNanos,
+      actualMirrorFormat,
+      mirrorActive,
+    ),
+  );
+}
+
+/// Fileless capture for levels and optional live monitoring.
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.Float,
+    ffi.Int,
+    ffi.Int,
+    ffi.Pointer<ffi.Char>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+  )
+>(symbol: 'startCaptureListenV3')
+external int _startCaptureListenV3(
+  int sampleRate,
+  int channels,
+  int bufferSizeFrames,
+  double inputGainDb,
+  int captureDeviceID,
+  int inputChannelOffset,
+  ffi.Pointer<ffi.Char> expectedDeviceUid,
+  ffi.Pointer<ffi.UnsignedInt> actualSampleRate,
+  ffi.Pointer<ffi.UnsignedInt> actualChannels,
+  ffi.Pointer<ffi.Uint64> sessionStartHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> captureStartHostTimeNanos,
+);
+
+PlayerErrors startCaptureListenV3(
+  int sampleRate,
+  int channels,
+  int bufferSizeFrames,
+  double inputGainDb,
+  int captureDeviceID,
+  int inputChannelOffset,
+  ffi.Pointer<ffi.Char> expectedDeviceUid,
+  ffi.Pointer<ffi.UnsignedInt> actualSampleRate,
+  ffi.Pointer<ffi.UnsignedInt> actualChannels,
+  ffi.Pointer<ffi.Uint64> sessionStartHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> captureStartHostTimeNanos,
+) {
+  return PlayerErrors.fromValue(
+    _startCaptureListenV3(
+      sampleRate,
+      channels,
+      bufferSizeFrames,
+      inputGainDb,
+      captureDeviceID,
+      inputChannelOffset,
+      expectedDeviceUid,
+      actualSampleRate,
+      actualChannels,
+      sessionStartHostTimeNanos,
+      captureStartHostTimeNanos,
+    ),
+  );
+}
+
 /// startCapture() with the file format spelled out. [wavBitsPerSample] is
 /// 24 (PCM) or 32 (float). [mirrorFormat] is 0 none, 1 FLAC, 2 WavPack or
 /// 3 Ogg Opus. A FLAC mirror needs [mirrorBitsPerSample] 24 and a rate of
@@ -6307,6 +6555,99 @@ PlayerErrors startCaptureV2(
       bufferSizeFrames,
       inputGainDb,
       captureDeviceID,
+      wavBitsPerSample,
+      mirrorPath,
+      mirrorFormat,
+      mirrorBitsPerSample,
+      mirrorBitrate,
+      actualSampleRate,
+      actualChannels,
+      sessionStartHostTimeNanos,
+      captureStartHostTimeNanos,
+      actualMirrorFormat,
+      mirrorActive,
+    ),
+  );
+}
+
+/// Strict V2 files with a zero-based mono or even stereo offset.
+/// -1 keeps legacy mixing. A nonempty UID must match the selected input.
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.Pointer<ffi.Char>,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.Float,
+    ffi.Int,
+    ffi.Int,
+    ffi.Pointer<ffi.Char>,
+    ffi.UnsignedInt,
+    ffi.Pointer<ffi.Char>,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+  )
+>(symbol: 'startCaptureV3')
+external int _startCaptureV3(
+  ffi.Pointer<ffi.Char> path,
+  int sampleRate,
+  int channels,
+  int bufferSizeFrames,
+  double inputGainDb,
+  int captureDeviceID,
+  int inputChannelOffset,
+  ffi.Pointer<ffi.Char> expectedDeviceUid,
+  int wavBitsPerSample,
+  ffi.Pointer<ffi.Char> mirrorPath,
+  int mirrorFormat,
+  int mirrorBitsPerSample,
+  int mirrorBitrate,
+  ffi.Pointer<ffi.UnsignedInt> actualSampleRate,
+  ffi.Pointer<ffi.UnsignedInt> actualChannels,
+  ffi.Pointer<ffi.Uint64> sessionStartHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> captureStartHostTimeNanos,
+  ffi.Pointer<ffi.UnsignedInt> actualMirrorFormat,
+  ffi.Pointer<ffi.UnsignedInt> mirrorActive,
+);
+
+PlayerErrors startCaptureV3(
+  ffi.Pointer<ffi.Char> path,
+  int sampleRate,
+  int channels,
+  int bufferSizeFrames,
+  double inputGainDb,
+  int captureDeviceID,
+  int inputChannelOffset,
+  ffi.Pointer<ffi.Char> expectedDeviceUid,
+  int wavBitsPerSample,
+  ffi.Pointer<ffi.Char> mirrorPath,
+  int mirrorFormat,
+  int mirrorBitsPerSample,
+  int mirrorBitrate,
+  ffi.Pointer<ffi.UnsignedInt> actualSampleRate,
+  ffi.Pointer<ffi.UnsignedInt> actualChannels,
+  ffi.Pointer<ffi.Uint64> sessionStartHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> captureStartHostTimeNanos,
+  ffi.Pointer<ffi.UnsignedInt> actualMirrorFormat,
+  ffi.Pointer<ffi.UnsignedInt> mirrorActive,
+) {
+  return PlayerErrors.fromValue(
+    _startCaptureV3(
+      path,
+      sampleRate,
+      channels,
+      bufferSizeFrames,
+      inputGainDb,
+      captureDeviceID,
+      inputChannelOffset,
+      expectedDeviceUid,
       wavBitsPerSample,
       mirrorPath,
       mirrorFormat,
@@ -7524,7 +7865,10 @@ enum PlayerErrors {
   failedToStartPlayback(35),
 
   /// Given hash doesn't belong to a real-time PCM stream.
-  hashIsNotARealtimeStream(36);
+  hashIsNotARealtimeStream(36),
+
+  /// fork: The selected hardware input is no longer present.
+  captureDeviceNotFound(37);
 
   final int value;
   const PlayerErrors(this.value);
@@ -7567,6 +7911,7 @@ enum PlayerErrors {
     34 => audioDeviceFailedToStart,
     35 => failedToStartPlayback,
     36 => hashIsNotARealtimeStream,
+    37 => captureDeviceNotFound,
     _ => throw ArgumentError('Unknown value for PlayerErrors: $value'),
   };
 }

@@ -57,12 +57,7 @@ bool CaptureWriter::initialize(FILE *file, unsigned int channels,
         mReadSample.store(0);
         mWriteSample.store(0);
         mStopRequested.store(false);
-        mFailed.store(false);
-        mWrittenFrames.store(0);
-        mOverflowFrames.store(0);
-        mSilenceFrames.store(0);
-        mMirrorFrames.store(0);
-        mTimedFlushes.store(0);
+        resetStats();
         mLastFlush = std::chrono::steady_clock::now();
         mUnflushedFrames = false;
         mPauseHandled = mPauseRequested.load();
@@ -375,3 +370,13 @@ void CaptureWriter::drainForTesting()
     }
 }
 #endif
+
+void CaptureWriter::resetStats() noexcept
+{
+    mFailed.store(false);
+    mWrittenFrames.store(0);
+    mOverflowFrames.store(0);
+    mSilenceFrames.store(0);
+    mMirrorFrames.store(0);
+    mTimedFlushes.store(0);
+}

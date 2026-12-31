@@ -17,7 +17,7 @@
   /// [withNativeChannels] also asks each device for its input channels;
   /// otherwise nativeChannels is 0.
   static std::vector<CaptureDevice>
-  listCaptureDevices(bool withNativeChannels = false);
+  listCaptureDevices(bool withNativeChannels = false, bool routed = false);
 
   /// @brief Start recording the native miniaudio capture device to a WAV file.
   PlayerErrors startCapture(const std::string &filePath,

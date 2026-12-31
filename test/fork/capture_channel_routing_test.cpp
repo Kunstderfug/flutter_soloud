@@ -18,6 +18,15 @@ ma_device_info inputs[2]{};
 ma_device *opened = nullptr;
 unsigned opens = 0;
 ma_result initFailure = MA_SUCCESS;
+ma_backend enumeratedBackend = ma_backend_wasapi;
+unsigned pinnedOpens = 0;
+
+ma_result initContext(const ma_backend *, ma_uint32, const ma_context_config *,
+                      ma_context *context)
+{
+    context->backend = enumeratedBackend;
+    return MA_SUCCESS;
+}
 unsigned width = 4;
 unsigned hardware = 4;
 ma_device_id selected{};
@@ -52,8 +61,21 @@ ma_result openInput(ma_context *, const ma_device_config *config, ma_device *dev
     opened = device;
     return MA_SUCCESS;
 }
+
+ma_result openPinned(const ma_backend *backends, ma_uint32 count,
+                     const ma_context_config *, const ma_device_config *config,
+                     ma_device *device)
+{
+    assert(backends && count == 1 && *backends == enumeratedBackend);
+    assert(*backends != ma_backend_null && config->capture.pDeviceID);
+    ++pinnedOpens;
+    return openInput(nullptr, config, device);
+}
 }
 
+#define ma_context_init initContext
+#define ma_context_uninit(context) MA_SUCCESS
+#define ma_device_init_ex openPinned
 #define ma_context_get_devices enumerate
 #define ma_context_get_device_info(ctx, type, id, info) describe(info)
 #define ma_device_init openInput
@@ -64,6 +86,9 @@ ma_result openInput(ma_context *, const ma_device_config *config, ma_device *dev
 #define ma_device_uninit(device) (opened = nullptr)
 #define ma_data_converter_reset(converter) MA_SUCCESS
 #include "../../src/capture/capture_session.cpp"
+#undef ma_device_init_ex
+#undef ma_context_uninit
+#undef ma_context_init
 #undef ma_context_get_devices
 #undef ma_context_get_device_info
 #undef ma_device_init
@@ -284,12 +309,20 @@ static void startFailures(std::string path, const std::string &uid)
                invalidParameter);
         assert(opens == before && !studioFileExists(path));
     }
+    // Even a coincidentally identical ID on a null backend cannot supply
+    // a selected microphone. Neither a WAV nor a listener may start.
+    enumeratedBackend = ma_backend_null;
+    assert(record(256) == captureDeviceNotFound);
+    assert(listen(256, uid.c_str()) == captureDeviceNotFound);
+    assert(opens == before && !studioFileExists(path));
+    enumeratedBackend = ma_backend_pulseaudio;
     for (const auto error : {MA_NO_DEVICE, MA_DOES_NOT_EXIST, MA_BUSY, MA_ACCESS_DENIED})
     {
         initFailure = error;
         const auto expected = error == MA_NO_DEVICE || error == MA_DOES_NOT_EXIST
                                   ? captureDeviceNotFound : unknownError;
         const auto attempts = opens;
+        const auto pinnedBefore = pinnedOpens;
         clearCounts();
         assert(record(256) == expected);
         // Positive control for each cleanup probe.
@@ -298,7 +331,9 @@ static void startFailures(std::string path, const std::string &uid)
         clearCounts();
         assert(listen(256, uid.c_str()) == expected);
         assert(captureDeviceUid(selected) == uid);
+        assert(pinnedOpens == pinnedBefore + 2);
         assert(listen(256, nullptr) == unknownError);
+        assert(pinnedOpens == pinnedBefore + 2);
         assert(opens == attempts + 3 && !opened && !studioFileExists(path));
         noCleanup();
     }

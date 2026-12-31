@@ -77,8 +77,8 @@ std::vector<CaptureDevice> CaptureSession::listDevices(bool withNativeChannels, 
     if (SoLoud::miniaudio_listCaptureDevices(infos, withNativeChannels) != MA_SUCCESS)
         return result;
 #else
-    // Capture opens without a context here, so list on the same default one
-    // (on Linux the engine's context may use another backend).
+    // Capture uses the default backend list, which can differ from the
+    // playback engine's on Linux. Keep the chosen backend with its IDs.
     ma_context context;
     ma_device_info *playbackInfos;
     ma_uint32 playbackCount;
@@ -119,6 +119,9 @@ std::vector<CaptureDevice> CaptureSession::listDevices(bool withNativeChannels, 
         device.isDefault = infos[i].isDefault;
         device.id = static_cast<unsigned int>(i);
         device.deviceId = infos[i].id;
+#if !defined(MA_HAS_COREAUDIO) && !defined(__ANDROID__)
+        device.backend = context.backend;
+#endif
         device.nativeChannels =
             !withNativeChannels ? 0 : routed ? captureNativeChannelsUnclamped(infos[i])
                                              : captureNativeChannels(infos[i]);
@@ -332,7 +335,7 @@ PlayerErrors CaptureSession::open(
     config.periodSizeInFrames = bufferSizeFrames;
     config.dataCallback = dataCallback;
     config.pUserData = this;
-    ma_device_id selectedId;
+    CaptureDevice selected{};
     const char *uid = format.expectedDeviceUid;
     const bool matchUid = uid && *uid;
     if (captureDeviceID >= 0 || matchUid)
@@ -357,15 +360,23 @@ PlayerErrors CaptureSession::open(
         }
         else if (index >= devices.size())
             return invalidParameter;
-        selectedId = devices[index].deviceId;
-        config.capture.pDeviceID = &selectedId;
+        selected.deviceId = devices[index].deviceId;
+        selected.backend = devices[index].backend;
+        config.capture.pDeviceID = &selected.deviceId;
     }
 
 #if defined(MA_HAS_COREAUDIO) || defined(__ANDROID__)
     const ma_result initResult =
         ma_device_init(&SoLoud::context, &config, &mDevice);
 #else
-    const ma_result initResult = ma_device_init(nullptr, &config, &mDevice);
+    // A null context retries every backend, even the silent null device,
+    // after a failed open. For a UID, allow exactly the enumerated backend.
+    // init_ex owns the context and frees it on failure or device uninit.
+    if (matchUid && selected.backend == ma_backend_null)
+        return captureDeviceNotFound;
+    const ma_result initResult = matchUid
+        ? ma_device_init_ex(&selected.backend, 1, nullptr, &config, &mDevice)
+        : ma_device_init(nullptr, &config, &mDevice);
 #endif
     if (matchUid && (initResult == MA_NO_DEVICE || initResult == MA_DOES_NOT_EXIST))
         return captureDeviceNotFound;

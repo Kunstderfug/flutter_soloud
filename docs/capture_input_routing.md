@@ -15,7 +15,10 @@ opening, the start throws `SoLoudCaptureDeviceNotFoundException`.
 Refresh the list and let the user select again. Identical names
 or channel counts do not identify a device. CoreAudio supplies the UID
 string. Elsewhere the UID encodes the backend device ID as lowercase hex.
-Do not assume it persists across backend changes.
+Do not assume it persists across backend changes. On Windows and Linux,
+a UID-bound start opens only the backend used for the fresh enumeration.
+If that open fails, capture cannot switch to another backend or silently
+record from miniaudio's null device.
 
 Capture periods must be between 1 and 65,536 frames. Native capture checks
 this before opening the device so that even the widest input fits the

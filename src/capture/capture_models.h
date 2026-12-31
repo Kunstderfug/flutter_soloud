@@ -64,6 +64,8 @@ struct CaptureDevice
   unsigned int isDefault;
   unsigned int id;
   ma_device_id deviceId;
+  // Device IDs are meaningful only on the backend that supplied them.
+  ma_backend backend = ma_backend_null;
   // Input channels the hardware offers, limited to 2 in V2 and 64 in V3; 0 when not known or
   // not asked for.
   unsigned int nativeChannels = 0;

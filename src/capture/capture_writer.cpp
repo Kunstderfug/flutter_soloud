@@ -39,7 +39,9 @@ bool CaptureWriter::initialize(FILE *file, unsigned int channels,
                                unsigned int bitsPerSample, bool startThread)
 {
     stop();
-    if (file == nullptr || channels == 0 || capacityFrames == 0 ||
+    if (file == nullptr || channels == 0 || channels > 2 || capacityFrames == 0 ||
+        capacityFrames > mRing.max_size() / channels ||
+        silenceChunkFrames > mSilence.max_size() / channels ||
         (bitsPerSample != 24 && bitsPerSample != 32))
         return false;
     mFile = file;
@@ -81,6 +83,9 @@ bool CaptureWriter::initialize(FILE *file, unsigned int channels,
 
 void CaptureWriter::stop()
 {
+#if defined(FLUTTER_SOLOUD_CAPTURE_TESTING)
+    ++stopsForTesting;
+#endif
     mStopRequested.store(true);
     mCondition.notify_one();
     if (mThread.joinable())

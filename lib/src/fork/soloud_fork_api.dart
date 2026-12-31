@@ -7,6 +7,9 @@
 // See FORK_MAINTENANCE.md.
 part of '../soloud.dart';
 
+// Keep in sync with kStudioMaxCaptureBufferFrames in capture_models.h.
+const int _studioMaxCaptureBufferFrames = 65536;
+
 /// The most handles one [SoLoud.getPlaybackAnchors] call takes; the same
 /// limit as SoLoud's `PLAYBACK_ANCHOR_MAX_HANDLES`.
 const int _maxPlaybackAnchorHandles = 64;
@@ -251,7 +254,7 @@ mixin _SoLoudForkApi {
     if (rate <= 0 ||
         rate > 0xffffffff ||
         frames <= 0 ||
-        frames > 0xffffffff ||
+        frames > _studioMaxCaptureBufferFrames ||
         offset < -1 ||
         offset >= studioMaxInputChannels ||
         (uid?.contains('\x00') ?? false)) {

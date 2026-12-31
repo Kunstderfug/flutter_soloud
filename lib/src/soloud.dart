@@ -7324,6 +7324,7 @@ interface class SoLoud with _SoLoudForkApi {
   );
 
   /// Strict [startCaptureV2] files with hardware input selection.
+  /// [bufferSizeFrames] must be between 1 and 65,536 inclusive.
   /// [inputChannelOffset] is zero-based. Use -1 for legacy mixing, 0 to 63
   /// for mono, or an even offset through 62 for adjacent stereo inputs.
   /// [expectedDeviceUid] defaults to the V3 [device] identity. If it is

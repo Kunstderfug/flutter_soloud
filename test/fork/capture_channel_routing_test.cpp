@@ -1,5 +1,6 @@
 // Deterministic V3 hardware and callbacks with a real session, monitor ring,
 // writer and WavPack mirror. Built alongside capture_session_start_test.
+#include "../../src/bindings.h"
 #include "../../src/player.h"
 #include "../../src/capture/capture_session.h"
 #include "../../src/capture/capture_monitor.h"
@@ -16,6 +17,7 @@ namespace
 ma_device_info inputs[2]{};
 ma_device *opened = nullptr;
 unsigned opens = 0;
+ma_result initFailure = MA_SUCCESS;
 unsigned width = 4;
 unsigned hardware = 4;
 ma_device_id selected{};
@@ -41,6 +43,8 @@ ma_result openInput(ma_context *, const ma_device_config *config, ma_device *dev
     assert(config->capture.channels == 0 || config->capture.channels == width);
     if (config->capture.pDeviceID)
         selected = *config->capture.pDeviceID;
+    if (initFailure != MA_SUCCESS)
+        return initFailure;
     device->capture.channels = device->capture.internalChannels = width;
     device->sampleRate = config->sampleRate;
     device->pUserData = config->pUserData;
@@ -244,6 +248,71 @@ static void exercise(CaptureSession &session, const std::string &path,
     assert(!remove(path.c_str()) && !remove(mirror.c_str()));
 }
 
+static void startFailures(std::string path, const std::string &uid)
+{
+    assert(initEngine(-1, 44100, 1024, 2, 0, 0, 0) == noError);
+    unsigned rate, channels, mirror, active, handle;
+    uint64_t session, capture, playback;
+    const auto record = [&](unsigned frames) {
+        return startCaptureV3(path.data(), 48000, 2, frames, 0, 0, 2, uid.c_str(),
+                              24, nullptr, 0, 24, 128000, &rate, &channels,
+                              &session, &capture, &mirror, &active);
+    };
+    const auto listen = [&](unsigned frames, const char *expected) {
+        return startCaptureListenV3(48000, 2, frames, 0, 0, 2, expected,
+                                    &rate, &channels, &session, &capture);
+    };
+    const auto noCleanup = [] {
+        assert(!CaptureWriter::stopsForTesting);
+        assert(!CaptureMirror::finishesForTesting);
+        assert(!StudioFilePin::removalsForTesting);
+    };
+    const auto clearCounts = [] {
+        CaptureWriter::stopsForTesting = 0;
+        CaptureMirror::finishesForTesting = 0;
+        StudioFilePin::removalsForTesting = 0;
+    };
+    const auto before = opens;
+    for (unsigned frames : {kStudioMaxCaptureBufferFrames + 1, UINT32_MAX})
+    {
+        assert(record(frames) == invalidParameter);
+        assert(listen(frames, uid.c_str()) == invalidParameter);
+        assert(startCaptureAndPlayV3(
+            path.data(), 0, 0, 48000, 2, frames, 1, 0, 0, false, 0, 0, 0,
+            2, uid.c_str(), 24, nullptr, 0, 24, 128000, &handle, &rate,
+            &channels, &session, &capture, &playback, &mirror, &active) ==
+               invalidParameter);
+        assert(opens == before && !studioFileExists(path));
+    }
+    for (const auto error : {MA_NO_DEVICE, MA_DOES_NOT_EXIST, MA_BUSY, MA_ACCESS_DENIED})
+    {
+        initFailure = error;
+        const auto expected = error == MA_NO_DEVICE || error == MA_DOES_NOT_EXIST
+                                  ? captureDeviceNotFound : unknownError;
+        const auto attempts = opens;
+        clearCounts();
+        assert(record(256) == expected);
+        // Positive control for each cleanup probe.
+        assert(CaptureWriter::stopsForTesting && CaptureMirror::finishesForTesting &&
+               StudioFilePin::removalsForTesting);
+        clearCounts();
+        assert(listen(256, uid.c_str()) == expected);
+        assert(captureDeviceUid(selected) == uid);
+        assert(listen(256, nullptr) == unknownError);
+        assert(opens == attempts + 3 && !opened && !studioFileExists(path));
+        noCleanup();
+    }
+    initFailure = MA_SUCCESS;
+    hardware = 3;
+    assert(listen(256, uid.c_str()) == audioFormatNotSupported && !opened);
+    noCleanup();
+    hardware = 4;
+    assert(listen(kStudioMaxCaptureBufferFrames, uid.c_str()) == noError);
+    assert(cancelCapture() == noError && !opened);
+    noCleanup();
+    dispose();
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
@@ -303,5 +372,7 @@ int main(int argc, char **argv)
     exercise(session, path, false, -1, 2, -6);
     exercise(session, path, false, -1, 2, 0);
     player.mInited = false;
+    width = hardware = 4;
+    startFailures(path, uid);
     std::cout << "capture_channel_routing_test: PASS\n";
 }

@@ -32,6 +32,9 @@ enum CaptureMirrorStatus
 class CaptureMirror
 {
 public:
+#if defined(FLUTTER_SOLOUD_CAPTURE_TESTING)
+    static inline thread_local unsigned finishesForTesting = 0;
+#endif
     // Anything but captureMirrorOk leaves a mirror that is failed(), which a
     // session may still record without, and no file of its own. With a strict
     // format the file must not exist yet.
@@ -49,6 +52,8 @@ public:
     // one is deleted, but never another file that has taken its place since.
     bool finish(bool deleteOutput);
     void reset();
+    // With health withdrawn and no active encoder, including fileless starts.
+    void resetHealth() noexcept { mHealth.store(0, std::memory_order_release); }
 
     unsigned int format() const { return mFormat; }
     // Whether it is still encoding, and whether it broke, at one moment. Safe

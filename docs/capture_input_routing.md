@@ -10,11 +10,17 @@ the UID empty. Both listings work before engine initialization.
 Pass the chosen device to a V3 start. The engine checks its UID against a
 fresh list and follows the device if its index changed. An explicit
 `expectedDeviceUid` takes precedence and also works without an index.
-A missing UID throws `SoLoudCaptureDeviceNotFoundException` before opening
-the input. Refresh the list and let the user select again. Identical names
+If the UID is absent during enumeration or the device disappears while
+opening, the start throws `SoLoudCaptureDeviceNotFoundException`.
+Refresh the list and let the user select again. Identical names
 or channel counts do not identify a device. CoreAudio supplies the UID
 string. Elsewhere the UID encodes the backend device ID as lowercase hex.
 Do not assume it persists across backend changes.
+
+Capture periods must be between 1 and 65,536 frames. Native capture checks
+this before opening the device so that even the widest input fits the
+backend’s 32-bit buffer size. V3 checks the same range before Dart passes
+the frame count to native code.
 
 ## Select inputs
 

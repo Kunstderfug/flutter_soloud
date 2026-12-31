@@ -293,6 +293,9 @@ FILE *createStudioFile(const std::string &path, StudioFileCreation creation,
 
 bool StudioFilePin::remove() noexcept
 {
+#if defined(FLUTTER_SOLOUD_CAPTURE_TESTING)
+    ++removalsForTesting;
+#endif
     FILE_DISPOSITION_INFO disposition;
     disposition.DeleteFile = TRUE;
     bool removed = false;
@@ -493,6 +496,9 @@ bool StudioFilePin::holdsFileNamed(const std::string &name) const noexcept
 
 bool StudioFilePin::remove() noexcept
 {
+#if defined(FLUTTER_SOLOUD_CAPTURE_TESTING)
+    ++removalsForTesting;
+#endif
     const bool removed =
         holdsFileNamed(mName) && unlinkat(mFolder, mName.c_str(), 0) == 0;
     release();

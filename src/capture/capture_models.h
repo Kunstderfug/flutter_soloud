@@ -7,6 +7,12 @@
 
 constexpr unsigned int kStudioMaxInputChannels = 64;
 
+// Miniaudio sizes its capture intermediary buffer in 32 bits. Routed
+// callbacks can have more channels than the 64 we allow users to select.
+constexpr unsigned int kStudioMaxCaptureBufferFrames = 65536;
+static_assert(kStudioMaxCaptureBufferFrames <=
+              UINT32_MAX / MA_MAX_CHANNELS / sizeof(float));
+
 inline std::string captureDeviceUid(const ma_device_id &id)
 {
 #if defined(MA_HAS_COREAUDIO)

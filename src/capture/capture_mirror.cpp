@@ -196,6 +196,9 @@ bool CaptureMirror::flush()
 
 bool CaptureMirror::finish(bool deleteOutput)
 {
+#if defined(FLUTTER_SOLOUD_CAPTURE_TESTING)
+    ++finishesForTesting;
+#endif
     bool kept = !deleteOutput && !failed();
     if (active())
     {
@@ -234,7 +237,7 @@ void CaptureMirror::reset()
     mFormat = captureMirrorNone;
     mBitsPerSample = 0;
     mChannels = 0;
-    mHealth.store(0, std::memory_order_release);
+    resetHealth();
     mTakesPcm24 = false;
     mIntBuffer.clear();
     mFrameCount = 0;

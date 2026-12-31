@@ -24,6 +24,16 @@ void main() {
     addTearDown(() => dir.deleteSync(recursive: true));
     final path = '${dir.path}/invalid.wav';
     final sound = await loadTestSound();
+    for (final frames in [65537, 0xffffffff, 0x100000001]) {
+      for (final start in [
+        () => engine.startCaptureListenV3(bufferSizeFrames: frames),
+        () => engine.startCaptureV3(path, bufferSizeFrames: frames),
+        () =>
+            engine.startCaptureAndPlayV3(path, sound, bufferSizeFrames: frames),
+      ]) {
+        expect(start, throwsA(isA<SoLoudInvalidParameterException>()));
+      }
+    }
     for (final offset in [-2, 1, 61, 63, 64, 0x100000000]) {
       for (final start in [
         () => engine.startCaptureListenV3(inputChannelOffset: offset),

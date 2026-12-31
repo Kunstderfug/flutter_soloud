@@ -286,7 +286,8 @@ PlayerErrors CaptureSession::start(
     if ((!format.listenOnly && filePath.empty()) || sampleRate == 0 ||
         !validCaptureRoute(channels, format.inputChannelOffset) ||
         (format.strict && !std::isfinite(inputGainDb)) ||
-        bufferSizeFrames == 0 || info == nullptr)
+        bufferSizeFrames == 0 || bufferSizeFrames > kStudioMaxCaptureBufferFrames ||
+        info == nullptr)
         return invalidParameter;
     if (format.strict && !format.listenOnly)
     {
@@ -319,7 +320,7 @@ PlayerErrors CaptureSession::open(
     // Reset while the generation is even. Listening starts neither worker,
     // so it must not rely on writer or mirror initialization for fresh stats.
     mWriter.resetStats();
-    mMirror.reset();
+    mMirror.resetHealth();
     if (!mListenOnly && format.strict && !captureFilesAreNew(filePath, mirrorFilePath, format))
         return invalidParameter;
 
@@ -366,6 +367,8 @@ PlayerErrors CaptureSession::open(
 #else
     const ma_result initResult = ma_device_init(nullptr, &config, &mDevice);
 #endif
+    if (matchUid && (initResult == MA_NO_DEVICE || initResult == MA_DOES_NOT_EXIST))
+        return captureDeviceNotFound;
     if (initResult != MA_SUCCESS)
         return unknownError;
     mDeviceInitialized = true;
@@ -600,11 +603,14 @@ void CaptureSession::abandon() noexcept
         ma_device_stop(&mDevice);
         ma_device_uninit(&mDevice);
     }
-    mWriter.stop();
-    if (mFile != nullptr)
-        fclose(mFile);
-    mMirror.finish(true);
-    mWavPin.remove();
+    if (!mListenOnly)
+    {
+        mWriter.stop();
+        if (mFile != nullptr)
+            fclose(mFile);
+        mMirror.finish(true);
+        mWavPin.remove();
+    }
     reset();
 }
 
@@ -797,6 +803,10 @@ void CaptureSession::reset()
 {
     withdrawHealth();
     mWriter.resetStats();
+    if (mListenOnly)
+        mMirror.resetHealth();
+    else
+        mMirror.reset();
     mListenOnly = false;
     mDeviceInitialized = false;
     mRecording = false;
@@ -827,7 +837,6 @@ void CaptureSession::reset()
     mResumeHostTimeNanos = 0;
     mFinishedPausesNanos = 0;
     mPauseCount = 0;
-    mMirror.reset();
 }
 
 std::vector<CaptureDevice> Player::listCaptureDevices(bool withNativeChannels, bool routed)

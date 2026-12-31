@@ -33,6 +33,9 @@ struct CaptureFlushResult
 class CaptureWriter
 {
 public:
+#if defined(FLUTTER_SOLOUD_CAPTURE_TESTING)
+    static inline thread_local unsigned stopsForTesting = 0;
+#endif
     ~CaptureWriter();
 
     // [bitsPerSample] is the WAV's: 24 (PCM) or 32 (float).

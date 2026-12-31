@@ -29,6 +29,9 @@ int main()
     FILE *file = tmpfile();
     assert(file != nullptr);
     CaptureWriter writer;
+    // Multiplying by two must not wrap into a tiny ring.
+    assert(!writer.startForTesting(file, 2, UINT64_MAX / 2 + 2, nullptr));
+    assert(!writer.startForTesting(file, 2, SIZE_MAX / sizeof(float), nullptr));
     assert(writer.startForTesting(file, 1, 2, nullptr));
 
     const float first[] = {1.0f, 2.0f};

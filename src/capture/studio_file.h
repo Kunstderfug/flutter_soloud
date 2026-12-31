@@ -46,6 +46,9 @@ enum StudioFileCreation
 class StudioFilePin
 {
 public:
+#if defined(FLUTTER_SOLOUD_CAPTURE_TESTING)
+    static inline thread_local unsigned removalsForTesting = 0;
+#endif
     StudioFilePin() = default;
     ~StudioFilePin() { release(); }
     StudioFilePin(const StudioFilePin &) = delete;

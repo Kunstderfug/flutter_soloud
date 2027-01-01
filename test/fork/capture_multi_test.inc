@@ -39,8 +39,20 @@ static void multiExports(const std::string &path, const std::string &uid)
     auto health = [&](unsigned capacity, uint64_t *counts) {
         return getCaptureHealthMultiV4(capacity, &n, counts, overflow, silence, failed, active, formats);
     };
+    assert(!inputs[0].isDefault && !inputs[1].isDefault);
+    const auto beforeDefault = opens;
+    assert(startCaptureMultiV4(48000, 512, -1, "", 32, 0, 0, 0, 2, paths, nullptr,
+        channels, offsets, gains, &rate, &origin, &start, ch, formats, active) == noError);
+    assert(usedDefaultInput && cancelCapture() == noError);
+    assert(startCaptureListenMultiV4(48000, 512, -1, nullptr, 2, channels,
+        offsets, gains, &rate, &origin, &start, ch) == noError);
+    assert(usedDefaultInput && cancelCapture() == noError);
+    assert(startCaptureListenMultiV4(48000, 512, -1, "missing", 2, channels,
+        offsets, gains, &rate, &origin, &start, ch) == captureDeviceNotFound);
+    assert(opens == beforeDefault + 2);
     immediate = true;
     assert(record() == noError);
+    assert(!usedDefaultInput);
     immediate = false;
     assert(isCaptureRecording());
     {
@@ -285,6 +297,29 @@ static void multiTests(CaptureSession &session, Player &player,
     assert(begin(2) == invalidParameter);
     assert(!unlink(lanes[1].mirrorPath.c_str()));
     clean();
+    // Neither spelling exists at preflight. Lane 0 creates the collision.
+    const auto sentinel = path + ".keep";
+    std::ofstream(sentinel) << "untouched";
+    auto collide = [&](std::string &destination, const std::string &source) {
+        const auto original = destination;
+        destination = source;
+        destination.insert(source.rfind('/') + 1, "./");
+        assert(!studioFileExists(source) && !studioFileExists(destination));
+        const auto beforeOpen = opens;
+        assert(begin(2) == invalidParameter && opens == beforeOpen + 1);
+        clean();
+        assert(!studioFileExists(lanes[0].mirrorPath));
+        assert(!studioFileExists(lanes[1].mirrorPath));
+        std::string contents;
+        std::ifstream(sentinel) >> contents;
+        assert(contents == "untouched");
+        destination = original;
+    };
+    collide(lanes[1].path, lanes[0].path);
+    collide(lanes[1].mirrorPath, lanes[0].path);
+    collide(lanes[1].path, lanes[0].mirrorPath);
+    collide(lanes[1].mirrorPath, lanes[0].mirrorPath);
+    assert(!remove(sentinel.c_str()));
     format.mirrorFormat = captureMirrorNone;
     for (int n = 0; n < 512; ++n)
     {

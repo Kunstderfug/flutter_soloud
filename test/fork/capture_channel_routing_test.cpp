@@ -19,6 +19,7 @@ namespace
 ma_device_info inputs[2]{};
 ma_device *opened = nullptr;
 unsigned opens = 0;
+bool usedDefaultInput = false;
 ma_result initFailure = MA_SUCCESS;
 ma_backend enumeratedBackend = ma_backend_wasapi;
 unsigned pinnedOpens = 0;
@@ -51,6 +52,7 @@ ma_result describe(ma_device_info *info)
 ma_result openInput(ma_context *, const ma_device_config *config, ma_device *device)
 {
     ++opens;
+    usedDefaultInput = !config->capture.pDeviceID;
     assert(config->capture.channels == 0 || config->capture.channels == width);
     if (config->capture.pDeviceID)
         selected = *config->capture.pDeviceID;
@@ -69,7 +71,7 @@ ma_result openPinned(const ma_backend *backends, ma_uint32 count,
                      ma_device *device)
 {
     assert(backends && count == 1 && *backends == enumeratedBackend);
-    assert(*backends != ma_backend_null && config->capture.pDeviceID);
+    assert(*backends != ma_backend_null);
     ++pinnedOpens;
     return openInput(nullptr, config, device);
 }

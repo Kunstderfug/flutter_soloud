@@ -471,7 +471,7 @@ PlayerErrors CaptureSession::openInputDevice(const CaptureLaneConfig *lanes, uns
     CaptureDevice selected{};
     const char *uid = format.expectedDeviceUid;
     const bool matchUid = uid && *uid;
-    if (captureDeviceID >= 0 || matchUid || multi)
+    if (captureDeviceID >= 0 || matchUid)
     {
         auto devices = listDevices(false);
         const auto cleanup = [&devices] {
@@ -480,15 +480,7 @@ PlayerErrors CaptureSession::openInputDevice(const CaptureLaneConfig *lanes, uns
         };
         const Rollback<decltype(cleanup)> guard(cleanup);
         size_t index = static_cast<size_t>(captureDeviceID);
-        if (multi && !matchUid && captureDeviceID < 0)
-        {
-            index = 0;
-            while (index < devices.size() && !devices[index].isDefault)
-                ++index;
-            if (index == devices.size())
-                return captureDeviceNotFound;
-        }
-        else if (matchUid)
+        if (matchUid)
         {
             if (index >= devices.size() || captureDeviceUid(devices[index].deviceId) != uid)
             {
@@ -512,6 +504,16 @@ PlayerErrors CaptureSession::openInputDevice(const CaptureLaneConfig *lanes, uns
     const ma_result initResult =
         ma_device_init(&SoLoud::context, &config, &mDevice);
 #else
+    // Choose the capture backend as listDevices does, but leave pDeviceID
+    // null for a default request. Some backends never mark a default input.
+    if (multi && !config.capture.pDeviceID)
+    {
+        ma_context context;
+        if (ma_context_init(nullptr, 0, nullptr, &context) != MA_SUCCESS)
+            return captureDeviceNotFound;
+        selected.backend = context.backend;
+        (void)ma_context_uninit(&context);
+    }
     // A null context retries every backend, even the silent null device,
     // after a failed open. For a UID, allow exactly the enumerated backend.
     // init_ex owns the context and frees it on failure or device uninit.

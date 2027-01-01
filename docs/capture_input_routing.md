@@ -83,7 +83,11 @@ and resume. Input capture is unavailable on the web.
 
 Pass 1–16 `SoLoudCaptureLane` entries to `startCaptureMultiV4` or
 `startCaptureListenMultiV4`. All lanes share one device, sample rate and
-period. Dart accepts rates and periods from 1 to 65,536. Use explicit
+period. Omit both the device ID and UID to let the backend choose its
+default input, even when no device is marked as default. An explicit UID
+must match an available input.
+
+Dart accepts rates and periods from 1 to 65,536. Use explicit
 zero-based mono offsets or even stereo offsets. Overlapping inputs are
 allowed. Each lane applies its own gain before metering, writing and
 monitoring. Listening ignores paths and creates no files.

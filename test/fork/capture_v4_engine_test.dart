@@ -35,8 +35,10 @@ void main() {
     ]) {
       expect(() => engine.startCaptureListenMultiV4(input), invalid);
     }
-    for (final n in [-1, 0, 65537, 0x100000001]) {
+    for (final n in [-1, 0, 0x100000000]) {
       expect(() => engine.startCaptureMultiV4([lane], sampleRate: n), invalid);
+    }
+    for (final n in [-1, 0, 65537, 0x100000001]) {
       expect(
         () => engine.startCaptureMultiV4([lane], bufferSizeFrames: n),
         invalid,
@@ -151,5 +153,47 @@ void main() {
     }
     engine.startCaptureMultiV4([lanes('single').first], device: device);
     expect(engine.stopCapture().path, lanes('single').first.path);
+  });
+
+  test('V4 records two lanes at 96 kHz with WAV and FLAC mirrors', () {
+    final devices = engine.listCaptureDevicesV3();
+    if (devices.isEmpty) {
+      markTestSkipped('No input device');
+      return;
+    }
+    final device =
+        devices.where((d) => d.isDefault).firstOrNull ?? devices.first;
+    final dir = Directory.systemTemp.createTempSync('capture_v4_96k');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final lanes = [
+      for (var i = 0; i < 2; ++i)
+        SoLoudCaptureLane(
+          inputChannelOffset: 0,
+          path: '${dir.path}/take_$i.wav',
+          mirrorPath: '${dir.path}/take_$i.flac',
+        ),
+    ];
+    final started = engine.startCaptureMultiV4(
+      lanes,
+      device: device,
+      sampleRate: 96000,
+      wavBitsPerSample: 24,
+      mirrorFormat: SoLoudCaptureMirrorFormat.flac,
+    );
+    expect(started, hasLength(2));
+    for (final lane in started) {
+      expect(lane.sampleRate, 96000);
+      expect(lane.channels, 1);
+      expect(lane.mirrorActive, isTrue);
+    }
+    final stopped = engine.stopCaptureMultiV4();
+    expect(stopped.lanes, hasLength(2));
+    for (var i = 0; i < 2; ++i) {
+      expect(stopped.lanes[i].sampleRate, 96000);
+      expect(stopped.lanes[i].path, lanes[i].path);
+      expect(stopped.lanes[i].mirrorPath, lanes[i].mirrorPath);
+      expect(stopped.lanes[i].writerFailed, isFalse);
+      expect(stopped.lanes[i].mirrorSucceeded, isTrue);
+    }
   });
 }

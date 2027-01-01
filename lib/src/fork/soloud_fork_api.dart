@@ -67,7 +67,7 @@ mixin _SoLoudForkApi {
     if (lanes.isEmpty ||
         lanes.length > studioMaxCaptureLanes ||
         rate < 1 ||
-        rate > 65536 ||
+        rate > 0xffffffff ||
         frames < 1 ||
         frames > _studioMaxCaptureBufferFrames ||
         id < -0x80000000 ||

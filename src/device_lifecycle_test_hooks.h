@@ -179,6 +179,7 @@ namespace soloud_test
     /// before the generation it belongs to is confirmed. An output replaced
     /// meanwhile must not leave the two mixed up.
     captureMonitorStateRead,
+    captureMonitorMix, // fork: before checking permission mid-block
     /// In CaptureSession::handleFrames(), after the block's permission to be
     /// monitored has been read and before anything is done with the block.
     captureInputArrived,

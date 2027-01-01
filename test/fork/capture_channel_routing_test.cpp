@@ -6,6 +6,8 @@
 #include "../../src/capture/capture_monitor.h"
 #include "../../src/fork/fork_bindings.h"
 
+#include "../support/out_of_memory_allocator.h"
+#include <unistd.h>
 #include <cassert>
 #include <cmath>
 #include <cstring>
@@ -73,6 +75,22 @@ ma_result openPinned(const ma_backend *backends, ma_uint32 count,
 }
 }
 
+namespace
+{
+bool immediate = false, failStart = false;
+const float firstBlock[] = {.25f, -.5f, .125f, -.75f};
+ma_result startInput(ma_device *device)
+{
+    if (immediate)
+    {
+        auto *session = static_cast<CaptureSession *>(device->pUserData);
+        assert(!session->isHealthRunning());
+        device->onData(device, nullptr, firstBlock, 1);
+    }
+    return failStart ? MA_ERROR : MA_SUCCESS;
+}
+}
+
 #define ma_context_init initContext
 #define ma_context_uninit(context) MA_SUCCESS
 #define ma_device_init_ex openPinned
@@ -80,7 +98,7 @@ ma_result openPinned(const ma_backend *backends, ma_uint32 count,
 #define ma_context_get_device_info(ctx, type, id, info) describe(info)
 #define ma_device_init openInput
 #define ma_device_get_info(device, type, info) describe(info)
-#define ma_device_start(device) MA_SUCCESS
+#define ma_device_start(device) startInput(device)
 #define ma_device_stop(device) MA_SUCCESS
 #define ma_device_is_started(device) false
 #define ma_device_uninit(device) (opened = nullptr)
@@ -273,6 +291,8 @@ static void exercise(CaptureSession &session, const std::string &path,
     assert(!remove(path.c_str()) && !remove(mirror.c_str()));
 }
 
+#include "capture_multi_test.inc"
+
 static void startFailures(std::string path, const std::string &uid)
 {
     assert(initEngine(-1, 44100, 1024, 2, 0, 0, 0) == noError);
@@ -409,5 +429,6 @@ int main(int argc, char **argv)
     player.mInited = false;
     width = hardware = 4;
     startFailures(path, uid);
+    multiTests(session, player, path, uid);
     std::cout << "capture_channel_routing_test: PASS\n";
 }

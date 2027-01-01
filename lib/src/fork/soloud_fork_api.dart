@@ -35,6 +35,113 @@ mixin _SoLoudForkApi {
   /// Path of the active native miniaudio capture, if any.
   String? _capturePath;
   String? _captureMirrorPath;
+  List<String> _capturePaths = const [];
+  List<String?> _captureMirrorPaths = const [];
+
+  void _clearCapturePaths() {
+    _capturePath = null;
+    _captureMirrorPath = null;
+    _capturePaths = const [];
+    _captureMirrorPaths = const [];
+  }
+
+  List<SoLoudCaptureStartResult> _forkStartMulti(
+    List<SoLoudCaptureLane> lanes,
+    int rate,
+    int frames,
+    CaptureDevice? device,
+    String? uid,
+    int bits,
+    SoLoudCaptureMirrorFormat mirror,
+    int mirrorBits,
+    int bitrate, {
+    required bool listenOnly,
+  }) {
+    if (!_soloud.isInitialized) {
+      throw const SoLoudNotInitializedException();
+    }
+    final id = device?.id ?? -1;
+    final expected = uid ?? device?.deviceUid ?? '';
+    Never invalid() =>
+        throw SoLoudCppException.fromPlayerError(PlayerErrors.invalidParameter);
+    if (lanes.isEmpty ||
+        lanes.length > studioMaxCaptureLanes ||
+        rate < 1 ||
+        rate > 65536 ||
+        frames < 1 ||
+        frames > _studioMaxCaptureBufferFrames ||
+        id < -0x80000000 ||
+        id > 0x7fffffff ||
+        expected.contains('\x00') ||
+        (bits != 24 && bits != 32) ||
+        mirrorBits < 0 ||
+        mirrorBits > 0xffffffff ||
+        bitrate < 0 ||
+        bitrate > 0xffffffff ||
+        (mirror == SoLoudCaptureMirrorFormat.opus &&
+            (bitrate < 6000 || bitrate > 510000))) {
+      invalid();
+    }
+    final inputs = List<SoLoudCaptureLane>.of(lanes, growable: false);
+    for (final lane in inputs) {
+      final offset = lane.inputChannelOffset;
+      final linear = math.pow(10.0, lane.inputGainDb / 20.0);
+      if (offset < 0 ||
+          offset >= studioMaxInputChannels ||
+          (lane.channels != 1 && lane.channels != 2) ||
+          (lane.channels == 2 && offset.isOdd) ||
+          !lane.inputGainDb.isFinite ||
+          !linear.isFinite ||
+          linear > 3.4028234663852886e38 ||
+          lane.path.contains('\x00') ||
+          (lane.mirrorPath?.contains('\x00') ?? false) ||
+          (!listenOnly &&
+              (lane.path.isEmpty ||
+                  (mirror != SoLoudCaptureMirrorFormat.none &&
+                      (lane.mirrorPath ?? '').isEmpty)))) {
+        invalid();
+      }
+    }
+    final result = _soloud._controller.soLoudFFI.startCaptureMultiV4(
+      inputs,
+      rate,
+      frames,
+      id,
+      expected,
+      bits,
+      mirror,
+      mirrorBits,
+      bitrate,
+      listenOnly: listenOnly,
+    );
+    _clearCapturePaths();
+    if (!listenOnly) {
+      _capturePaths = [for (final r in result) r.path];
+      _captureMirrorPaths = [
+        for (final r in result)
+          if (r.mirrorActive) r.mirrorPath else null,
+      ];
+      if (result.length == 1) {
+        _capturePath = _capturePaths.single;
+        _captureMirrorPath = _captureMirrorPaths.single;
+      }
+    }
+    return result;
+  }
+
+  List<SoLoudCapturePauseResult> _forkPauseMulti() {
+    final ret = _soloud._controller.soLoudFFI.pauseCaptureMultiV4();
+    return _captureControlInfo(ret.result, ret.info, 'pauseCaptureMultiV4()');
+  }
+
+  SoLoudCaptureMultiStopResult _forkStopMulti() {
+    final result = _soloud._controller.soLoudFFI.stopCaptureMultiV4(
+      _capturePath == null ? _capturePaths : [_capturePath!],
+      _capturePath == null ? _captureMirrorPaths : [_captureMirrorPath],
+    );
+    _clearCapturePaths();
+    return result;
+  }
 
   bool _forkRequestAudioDeviceIdleStop() {
     if (!_soloud.isInitialized) {
@@ -87,6 +194,7 @@ mixin _SoLoudForkApi {
     if (ret.error != PlayerErrors.noError || ret.result == null) {
       throw SoLoudCppException.fromPlayerError(ret.error);
     }
+    _clearCapturePaths();
     _capturePath = path;
     final result = ret.result!;
     _captureMirrorPath = result.mirrorActive ? mirrorPath : null;
@@ -144,6 +252,7 @@ mixin _SoLoudForkApi {
       from: 'startCaptureAndPlay()',
     );
 
+    _clearCapturePaths();
     _capturePath = path;
     _captureMirrorPath = result.mirrorActive ? mirrorPath : null;
     return result;
@@ -182,6 +291,7 @@ mixin _SoLoudForkApi {
     if (ret.error != PlayerErrors.noError || ret.result == null) {
       throw SoLoudCppException.fromPlayerError(ret.error);
     }
+    _clearCapturePaths();
     _capturePath = path;
     final result = ret.result!;
     _captureMirrorPath = result.mirrorActive ? mirrorPath : null;
@@ -243,6 +353,7 @@ mixin _SoLoudForkApi {
       from: 'startCaptureAndPlayV2()',
     );
 
+    _clearCapturePaths();
     _capturePath = path;
     _captureMirrorPath = result.mirrorActive ? mirrorPath : null;
     return result;
@@ -305,6 +416,7 @@ mixin _SoLoudForkApi {
     if (ret.error != PlayerErrors.noError || ret.result == null) {
       throw SoLoudCppException.fromPlayerError(ret.error);
     }
+    _clearCapturePaths();
     _capturePath = path;
     final result = ret.result!;
     _captureMirrorPath = result.mirrorActive ? mirrorPath : null;
@@ -376,6 +488,7 @@ mixin _SoLoudForkApi {
       from: 'startCaptureAndPlayV3()',
     );
 
+    _clearCapturePaths();
     _capturePath = path;
     _captureMirrorPath = result.mirrorActive ? mirrorPath : null;
     return result;
@@ -411,8 +524,7 @@ mixin _SoLoudForkApi {
     if (ret.error != PlayerErrors.noError || ret.result == null) {
       throw SoLoudCppException.fromPlayerError(ret.error);
     }
-    _capturePath = null;
-    _captureMirrorPath = null;
+    _clearCapturePaths();
     return ret.result!;
   }
 
@@ -425,8 +537,7 @@ mixin _SoLoudForkApi {
     final result = ret.result!;
     final path = _capturePath ?? result.path;
     final mirrorPath = _captureMirrorPath ?? result.mirrorPath;
-    _capturePath = null;
-    _captureMirrorPath = null;
+    _clearCapturePaths();
     return SoLoudCaptureStopResult(
       path: path,
       sampleRate: result.sampleRate,
@@ -454,8 +565,7 @@ mixin _SoLoudForkApi {
     if (ret != PlayerErrors.noError) {
       throw SoLoudCppException.fromPlayerError(ret);
     }
-    _capturePath = null;
-    _captureMirrorPath = null;
+    _clearCapturePaths();
   }
 
   SoLoudCaptureClockSnapshot _forkCaptureClockSnapshot() {
@@ -799,7 +909,6 @@ mixin _SoLoudForkApi {
     if (_soloud._controller.soLoudFFI.isCaptureRecording()) {
       _soloud._controller.soLoudFFI.cancelCapture();
     }
-    _capturePath = null;
-    _captureMirrorPath = null;
+    _clearCapturePaths();
   }
 }

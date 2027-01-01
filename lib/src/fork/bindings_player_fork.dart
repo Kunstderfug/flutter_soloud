@@ -7,6 +7,36 @@ part of '../bindings/bindings_player.dart';
 
 /// The fork's members of [FlutterSoLoud].
 mixin _FlutterSoLoudForkApi {
+  /// Native simultaneous capture in lane order.
+  List<SoLoudCaptureStartResult> startCaptureMultiV4(
+    List<SoLoudCaptureLane> lanes,
+    int sampleRate,
+    int bufferSizeFrames,
+    int captureDeviceID,
+    String expectedDeviceUid,
+    int wavBitsPerSample,
+    SoLoudCaptureMirrorFormat mirrorFormat,
+    int mirrorBitsPerSample,
+    int mirrorBitrate, {
+    required bool listenOnly,
+  });
+
+  /// Native simultaneous capture in lane order.
+  ({CaptureControlResult result, List<SoLoudCapturePauseResult>? info})
+  pauseCaptureMultiV4();
+
+  /// Native simultaneous capture in lane order.
+  SoLoudCaptureMultiStopResult stopCaptureMultiV4(
+    List<String> paths,
+    List<String?> mirrorPaths,
+  );
+
+  /// Native simultaneous capture in lane order.
+  List<SoLoudCaptureLevelSnapshot> getCaptureLevelSnapshotsMultiV4();
+
+  /// Native simultaneous capture in lane order.
+  List<SoLoudCaptureHealth> getCaptureHealthMultiV4();
+
   /// Queue a domain-idle stop without waiting for native device operations.
   /// Returns false if busy, uninitialized, or the idle policy is indefinite.
   @mustBeOverridden

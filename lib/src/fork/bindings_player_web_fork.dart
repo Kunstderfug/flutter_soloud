@@ -9,6 +9,39 @@ part of '../bindings/bindings_player_web.dart';
 /// The fork's overrides of [FlutterSoLoud] for the web.
 mixin _FlutterSoLoudWebFork on FlutterSoLoud {
   @override
+  List<SoLoudCaptureStartResult> startCaptureMultiV4(
+    List<SoLoudCaptureLane> lanes,
+    int sampleRate,
+    int bufferSizeFrames,
+    int captureDeviceID,
+    String expectedDeviceUid,
+    int wavBitsPerSample,
+    SoLoudCaptureMirrorFormat mirrorFormat,
+    int mirrorBitsPerSample,
+    int mirrorBitrate, {
+    required bool listenOnly,
+  }) => throw SoLoudCppException.fromPlayerError(PlayerErrors.notImplemented);
+
+  @override
+  ({CaptureControlResult result, List<SoLoudCapturePauseResult>? info})
+  pauseCaptureMultiV4() =>
+      throw SoLoudCppException.fromPlayerError(PlayerErrors.notImplemented);
+
+  @override
+  SoLoudCaptureMultiStopResult stopCaptureMultiV4(
+    List<String> paths,
+    List<String?> mirrorPaths,
+  ) => throw SoLoudCppException.fromPlayerError(PlayerErrors.notImplemented);
+
+  @override
+  List<SoLoudCaptureLevelSnapshot> getCaptureLevelSnapshotsMultiV4() =>
+      throw SoLoudCppException.fromPlayerError(PlayerErrors.notImplemented);
+
+  @override
+  List<SoLoudCaptureHealth> getCaptureHealthMultiV4() =>
+      throw SoLoudCppException.fromPlayerError(PlayerErrors.notImplemented);
+
+  @override
   bool requestAudioDeviceIdleStop() => false;
 
   @override

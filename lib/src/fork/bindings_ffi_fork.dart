@@ -15,6 +15,49 @@ mixin _FlutterSoLoudFfiFork on FlutterSoLoud {
   ffi.Pointer<ffi.Uint64>? _captureLevelFrameCount;
 
   @override
+  List<SoLoudCaptureStartResult> startCaptureMultiV4(
+    List<SoLoudCaptureLane> lanes,
+    int sampleRate,
+    int bufferSizeFrames,
+    int captureDeviceID,
+    String expectedDeviceUid,
+    int wavBitsPerSample,
+    SoLoudCaptureMirrorFormat mirrorFormat,
+    int mirrorBitsPerSample,
+    int mirrorBitrate, {
+    required bool listenOnly,
+  }) => _startCaptureMultiV4(
+    lanes,
+    sampleRate,
+    bufferSizeFrames,
+    captureDeviceID,
+    expectedDeviceUid,
+    wavBitsPerSample,
+    mirrorFormat,
+    mirrorBitsPerSample,
+    mirrorBitrate,
+    listenOnly: listenOnly,
+  );
+
+  @override
+  ({CaptureControlResult result, List<SoLoudCapturePauseResult>? info})
+  pauseCaptureMultiV4() => _pauseCaptureMultiV4();
+
+  @override
+  SoLoudCaptureMultiStopResult stopCaptureMultiV4(
+    List<String> paths,
+    List<String?> mirrorPaths,
+  ) => _stopCaptureMultiV4(paths, mirrorPaths);
+
+  @override
+  List<SoLoudCaptureLevelSnapshot> getCaptureLevelSnapshotsMultiV4() =>
+      _getCaptureLevelSnapshotsMultiV4();
+
+  @override
+  List<SoLoudCaptureHealth> getCaptureHealthMultiV4() =>
+      _getCaptureHealthMultiV4();
+
+  @override
   List<CaptureDevice> listCaptureDevices() {
     final ret = <CaptureDevice>[];
     final ffi.Pointer<ffi.Pointer<ffi.Char>> deviceNames = calloc(

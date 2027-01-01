@@ -4,7 +4,12 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "$0")/../.." && pwd)"
 binary="${TMPDIR:-/tmp}/flutter_soloud_capture_writer_test"
 
-c++ -std=c++17 -O2 -Wall -Wextra -Werror \
+flags=(-O2)
+case "${1:-}" in
+  --asan) flags=(-g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer) ;;
+  --tsan) flags=(-g -O1 -fsanitize=thread) ;;
+esac
+c++ -std=c++17 "${flags[@]}" -Wall -Wextra -Werror \
   -DFLUTTER_SOLOUD_CAPTURE_TESTING \
   -DNO_XIPH_LIBS \
   -DNO_WAVPACK_LIBS \

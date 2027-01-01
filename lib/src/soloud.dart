@@ -1,6 +1,7 @@
 // ignore_for_file: require_trailing_commas, avoid_positional_boolean_parameters
 
 import 'dart:async';
+import 'dart:math' as math; // fork: capture gain validation
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -7425,6 +7426,65 @@ interface class SoLoud with _SoLoudForkApi {
     inputChannelOffset: inputChannelOffset,
     expectedDeviceUid: expectedDeviceUid,
   );
+
+  /// Record 1–16 routed lanes on a shared clock. Results follow lane order.
+  /// Each lane needs its own new WAV and, if requested, mirror path.
+  List<SoLoudCaptureStartResult> startCaptureMultiV4(
+    List<SoLoudCaptureLane> lanes, {
+    int sampleRate = 48000,
+    int bufferSizeFrames = 256,
+    CaptureDevice? device,
+    String? expectedDeviceUid,
+    int wavBitsPerSample = 32,
+    SoLoudCaptureMirrorFormat mirrorFormat = SoLoudCaptureMirrorFormat.none,
+    int mirrorBitsPerSample = 24,
+    int mirrorBitrate = 128000,
+  }) => _forkStartMulti(
+    lanes,
+    sampleRate,
+    bufferSizeFrames,
+    device,
+    expectedDeviceUid,
+    wavBitsPerSample,
+    mirrorFormat,
+    mirrorBitsPerSample,
+    mirrorBitrate,
+    listenOnly: false,
+  );
+
+  /// Meter and optionally monitor routed inputs without creating files.
+  List<SoLoudCaptureStartResult> startCaptureListenMultiV4(
+    List<SoLoudCaptureLane> lanes, {
+    int sampleRate = 48000,
+    int bufferSizeFrames = 256,
+    CaptureDevice? device,
+    String? expectedDeviceUid,
+  }) => _forkStartMulti(
+    lanes,
+    sampleRate,
+    bufferSizeFrames,
+    device,
+    expectedDeviceUid,
+    32,
+    SoLoudCaptureMirrorFormat.none,
+    0,
+    0,
+    listenOnly: true,
+  );
+
+  /// Pause all writers together. Use [resumeCapture] to continue.
+  List<SoLoudCapturePauseResult> pauseCaptureMultiV4() => _forkPauseMulti();
+
+  /// Stop all lanes. Compare accepted frames with each WAV's frame count.
+  SoLoudCaptureMultiStopResult stopCaptureMultiV4() => _forkStopMulti();
+
+  /// Consume the interval peaks for all active lanes in request order.
+  List<SoLoudCaptureLevelSnapshot> getCaptureLevelSnapshotsMultiV4() =>
+      _controller.soLoudFFI.getCaptureLevelSnapshotsMultiV4();
+
+  /// Read per-lane writer and mirror health, including while paused.
+  List<SoLoudCaptureHealth> getCaptureHealthMultiV4() =>
+      _controller.soLoudFFI.getCaptureHealthMultiV4();
 
   /// Stop the active native miniaudio capture device.
   SoLoudCaptureStopResult stopCapture() => _forkStopCapture();

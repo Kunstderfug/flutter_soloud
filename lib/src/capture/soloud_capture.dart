@@ -3,6 +3,42 @@ import 'package:flutter_soloud/src/fork/fork_enums.dart';
 import 'package:flutter_soloud/src/soloud.dart';
 import 'package:meta/meta.dart';
 
+/// Maximum number of input lanes in one native capture session.
+const studioMaxCaptureLanes = 16;
+
+/// One independent WAV and meter routed from a shared input device.
+final class SoLoudCaptureLane {
+  /// Paths are ignored during fileless listening.
+  const SoLoudCaptureLane({
+    required this.inputChannelOffset,
+    this.channels = 1,
+    this.inputGainDb = 0,
+    this.path = '',
+    this.mirrorPath,
+  });
+
+  /// First hardware input, zero based. Stereo starts on an even index.
+  final int inputChannelOffset;
+
+  /// One for mono or two for stereo.
+  final int channels;
+
+  /// Gain applied before metering, monitoring and writing.
+  final double inputGainDb;
+
+  /// New WAV destination for recording.
+  final String path;
+
+  /// New sidecar destination when mirroring.
+  final String? mirrorPath;
+}
+
+/// Accepted device frames and the files actually written, in request order.
+typedef SoLoudCaptureMultiStopResult = ({
+  int frameCount,
+  List<SoLoudCaptureStopResult> lanes,
+});
+
 /// Native capture mirror formats supported by SoLoud capture.
 ///
 /// Encoder availability is build-dependent. Check
@@ -480,6 +516,8 @@ class SoLoudCaptureControlException extends SoLoudCppException {
 
   @override
   String get description => switch (result) {
+    CaptureControlResult.invalidParameter =>
+      'Invalid lane outputs. Use pauseCaptureMultiV4 for multiple lanes.',
     CaptureControlResult.notRecording => 'No capture session is recording.',
     CaptureControlResult.alreadyPaused =>
       'The capture session is already paused.',

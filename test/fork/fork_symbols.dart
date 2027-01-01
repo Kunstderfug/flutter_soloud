@@ -43,6 +43,13 @@ const forkNotBoundOnWeb = {
   '_startCaptureV2': 'native capture only (web: notImplemented)',
   '_startCaptureV3': 'native capture only (web: notImplemented)',
   '_startCaptureListenV3': 'native capture only (web: notImplemented)',
+  '_startCaptureMultiV4': 'native capture only (web: notImplemented)',
+  '_startCaptureListenMultiV4': 'native capture only (web: notImplemented)',
+  '_pauseCaptureMultiV4': 'native capture only (web: notImplemented)',
+  '_stopCaptureMultiV4': 'native capture only (web: notImplemented)',
+  '_getCaptureLevelSnapshotsMultiV4':
+      'native capture only (web: notImplemented)',
+  '_getCaptureHealthMultiV4': 'native capture only (web: notImplemented)',
   '_stopCapture': 'native capture only (web: notImplemented)',
   '_requestAudioDeviceIdleStop': 'the device always runs on the web',
   // Playback anchors: the web reports every anchor as unsupported, and
@@ -80,6 +87,12 @@ const forkFfiSymbols = {
   'startCaptureV2',
   'startCaptureV3',
   'startCaptureListenV3',
+  'startCaptureMultiV4',
+  'startCaptureListenMultiV4',
+  'pauseCaptureMultiV4',
+  'stopCaptureMultiV4',
+  'getCaptureLevelSnapshotsMultiV4',
+  'getCaptureHealthMultiV4',
   'stopCapture',
   // Device idle stop.
   'requestAudioDeviceIdleStop',

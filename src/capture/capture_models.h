@@ -2,8 +2,28 @@
 
 #include "soloud/src/backend/miniaudio/miniaudio.h"
 
+#include <array>
 #include <cstdint>
 #include <string>
+
+constexpr unsigned int kStudioMaxCaptureLanes = 16;
+constexpr uint64_t kStudioMaxTotalCaptureRingBytes = 64ULL * 1024 * 1024;
+
+template<class Info>
+struct CaptureBatch
+{
+    std::array<Info, kStudioMaxCaptureLanes> lanes{};
+    unsigned count = 0;
+    uint64_t frames = 0;
+};
+
+struct CaptureLaneConfig
+{
+    std::string path, mirrorPath;
+    unsigned int channels;
+    int offset;
+    float gainDb;
+};
 
 constexpr unsigned int kStudioMaxInputChannels = 64;
 

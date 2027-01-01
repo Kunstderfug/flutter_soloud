@@ -126,6 +126,7 @@ typedef enum CaptureControlResult {
   captureControlDeviceFailed = 6,
   /// This platform has no native capture (web).
   captureControlNotImplemented = 7,
+  captureControlInvalidParameter = 8,
 } CaptureControlResult_t;
 
 // fork: the per-voice state of getPlaybackAnchors

@@ -10,6 +10,15 @@ async function main() {
   const required = [...new Set([...bindings.matchAll(
     /@JS\('Module_soloud\.(_[^']+)'\)/g,
   )].map(match => match[1]))];
+  // Native-only capture still ships the same ABI in both web builds.
+  required.push(
+    '_startCaptureMultiV4',
+    '_startCaptureListenMultiV4',
+    '_pauseCaptureMultiV4',
+    '_stopCaptureMultiV4',
+    '_getCaptureLevelSnapshotsMultiV4',
+    '_getCaptureHealthMultiV4',
+  );
   const flavors = process.argv.slice(2);
   if (flavors.length === 0) {
     flavors.push('libflutter_soloud_plugin', 'libflutter_soloud_plugin_mt');

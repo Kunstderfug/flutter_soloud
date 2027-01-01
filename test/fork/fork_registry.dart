@@ -15,6 +15,9 @@ import 'package:flutter_soloud/flutter_soloud.dart';
 final Map<String, Object? Function(SoLoud s, AudioSource sound, SoundHandle h)>
 forkBeforeInitCalls = {
   // Native input capture.
+  'startCaptureMultiV4': (s, _, _) => s.startCaptureMultiV4(const []),
+  'startCaptureListenMultiV4': (s, _, _) =>
+      s.startCaptureListenMultiV4(const []),
   'startCapture': (s, _, _) => s.startCapture('capture.wav'),
   'startCaptureAndPlay': (s, a, _) => s.startCaptureAndPlay('capture.wav', a),
   'startCaptureV2': (s, _, _) => s.startCaptureV2('capture.wav'),
@@ -52,6 +55,11 @@ const forkBeforeInitExempt = {
   'listCaptureDevicesV3': 'the capture device is separate from the engine',
   'get isCaptureRecording': 'false without a capture session',
   'cancelCapture': 'throws its own error without a capture session',
+  'pauseCaptureMultiV4': 'throws its own error without a capture session',
+  'stopCaptureMultiV4': 'throws its own error without a capture session',
+  'getCaptureLevelSnapshotsMultiV4':
+      'throws its own error without a capture session',
+  'getCaptureHealthMultiV4': 'throws its own error without a capture session',
   'stopCapture': 'throws its own error without a capture session',
   'captureClockSnapshot': 'throws its own error without a capture session',
   'captureLevelSnapshot': 'throws its own error without a capture session',

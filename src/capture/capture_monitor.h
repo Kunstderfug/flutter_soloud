@@ -4,6 +4,7 @@
 #include "../device_lifecycle_test_hooks.h"
 
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -251,8 +252,9 @@ public:
     /// The input the next take reads: its callbacks get [block] frames at a
     /// time, put together from hardware periods of [period] frames.
     static void setInput(uint32_t sampleRate, uint32_t block,
-                         uint32_t period) noexcept
+                         uint32_t period, bool multitrack = false) noexcept
     {
+        sMultitrack.store(multitrack);
         const uint32_t more = block > period ? block : period;
         const uint32_t less = block > period ? period : block;
         sInputRate.store(sampleRate);
@@ -263,6 +265,11 @@ public:
 
     /// What push() needs. Read it before anything else is done with the input,
     /// so that audio which waited somewhere never counts as allowed later.
+    static bool isPermitActive(uint64_t permit) noexcept
+    {
+        return isEnabled(permit) && sState.load(std::memory_order_relaxed) == permit;
+    }
+
     static uint64_t permission() noexcept { return sState.load(); }
 
     /// Input callback only. Never waits. Drops what does not fit. [permit] is
@@ -384,8 +391,13 @@ public:
         }
 
         const float volume = sVolume.load();
+        const auto mix = sMultitrack.load(std::memory_order_relaxed) ? addSoftLimited : add;
         for (uint32_t i = 0; i < frames; ++i)
         {
+#if defined(SOLOUD_LIFECYCLE_TEST_HOOKS)
+            if (i == kCheckFrames)
+                SOLOUD_TEST_BARRIER(captureMonitorMix);
+#endif
             if (i % kCheckFrames == 0 && sState.load() != word)
             {
                 silence();
@@ -449,12 +461,12 @@ public:
             float *frame = output + static_cast<size_t>(i) * channels;
             if (channels == 1)
             {
-                add(frame[0], (left + right) * 0.5f);
+                mix(frame[0], (left + right) * 0.5f);
             }
             else
             {
-                add(frame[0], left);
-                add(frame[1], right);
+                mix(frame[0], left);
+                mix(frame[1], right);
             }
         }
         sRead.store(read, std::memory_order_release);
@@ -563,6 +575,16 @@ private:
                                   : (value < -kMaxSample ? -kMaxSample : value);
     }
     // The device does not clip, and the sum can pass full scale.
+    static inline std::atomic<bool> sMultitrack{false};
+    static void addSoftLimited(float &sample, float value) noexcept
+    {
+        const float sum = playable(sample) + playable(value);
+        constexpr float kKnee = 0.85f;
+        constexpr float kRange = 0.999f - kKnee;
+        sample = std::fabs(sum) <= kKnee ? sum :
+            std::copysign(kKnee + kRange * std::tanh((std::fabs(sum) - kKnee) / kRange), sum);
+    }
+
     static void add(float &sample, float monitored) noexcept
     {
         const float sum = (isFinite(sample) ? sample : 0.0f) + monitored;

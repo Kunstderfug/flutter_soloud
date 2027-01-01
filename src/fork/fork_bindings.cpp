@@ -804,8 +804,7 @@ extern "C"
         {
           // The take first. One that ends after this look revokes, and then
           // the generation no longer matches.
-          CaptureHealthInfo health;
-          const PlayerErrors running = pinned.getCaptureHealth(&health);
+          const PlayerErrors running = pinned.isCaptureRunningForMonitor();
           if (running != noError)
             return running;
           const Request &wanted = *static_cast<const Request *>(context);

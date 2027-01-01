@@ -1094,6 +1094,44 @@ namespace
 
     // The device had up to a period and part of a block in hand when the
     // permission came, so the first blocks after it hold input from before.
+    void testMultiLimiter()
+    {
+        setDevices(48000, 480, 48000, 480);
+        CaptureMonitor::setInput(48000, 480, 480, true);
+        const auto last = [](float input, float engine) {
+            enableRing(2.0f);
+            pushSome(std::vector<float>(480, input));
+            return mixBlock(480, 2, 48000, engine).back();
+        };
+        for (float sign : {-1.f, 1.f})
+        {
+            const float hot = last(sign, sign * 0.9f);
+            CHECK(std::fabs(hot) <= 0.999f && std::fabs(hot) < 1.f);
+            CHECK(hot * sign > 0.998f);
+            CHECK(last(sign * 0.25f, 0.25f * sign) == 0.75f * sign);
+        }
+        CHECK(std::fabs(last(0.4255f, 0) - 0.851f) < 0.00001f);
+        CHECK(last(0.45f, 0) < 0.9f && last(0.45f, 0) > 0.89f);
+        for (const float bad : {NAN, INFINITY, -INFINITY})
+        {
+            CHECK(last(bad, 0.25f) == 0.25f);
+            CHECK(last(0.25f, bad) == 0.5f);
+        }
+        enableRing(1);
+        pushSome(std::vector<float>(480, 0.5f));
+        const auto barrier = soloud_test::DeviceBarrier::captureMonitorMix;
+        soloud_test::armBarrier(barrier);
+        auto output = std::async(std::launch::async, [] { return mixBlock(480, 2, 48000); });
+        soloud_test::waitBarrierReached(barrier);
+        CaptureMonitor::revoke();
+        soloud_test::releaseBarrier(barrier);
+        const auto samples = output.get();
+        CHECK(samples[62] > 0 && samples[64] == 0 && samples.back() == 0);
+        CaptureMonitor::setInput(48000, 480, 480, false);
+        CHECK(last(1, 0.9f) == 1);
+        CaptureMonitor::revoke();
+    }
+
     void testPartialInput()
     {
         setDevices(48000, 480, 48000, 480);
@@ -1542,6 +1580,7 @@ int main(int argc, char **argv)
     run("output device stress", testOutputDeviceStress);
     run("ring", testRing);
     run("extremes", testExtremes);
+    run("multi limiter", testMultiLimiter);
     run("partial input", testPartialInput);
     run("drift", testDrifts);
     run("underrun", testUnderrun);

@@ -22,11 +22,12 @@ bool CaptureWriter::start(FILE *file, unsigned int sampleRate,
                           unsigned int channels,
                           unsigned int bufferSizeFrames,
                           CaptureMirror *mirror,
-                          unsigned int bitsPerSample)
+                          unsigned int bitsPerSample, uint64_t capacityFramesOverride)
 {
-    const uint64_t capacityFrames = std::max<uint64_t>(
-        static_cast<uint64_t>(bufferSizeFrames) * 64,
-        static_cast<uint64_t>(sampleRate) * 2);
+    const uint64_t capacityFrames = capacityFramesOverride
+        ? capacityFramesOverride
+        : std::max<uint64_t>(static_cast<uint64_t>(bufferSizeFrames) * 64,
+                             static_cast<uint64_t>(sampleRate) * 2);
     return initialize(file, channels, capacityFrames,
                       std::max(bufferSizeFrames, 4096u), mirror,
                       bitsPerSample, true);
@@ -63,11 +64,8 @@ bool CaptureWriter::initialize(FILE *file, unsigned int channels,
         mLastFlush = std::chrono::steady_clock::now();
         mUnflushedFrames = false;
         mPauseHandled = mPauseRequested.load();
-        {
-            std::lock_guard<std::mutex> lock(mOverflowMutex);
-            mDropUntilSilenceDrained = false;
-            mPendingSilenceFrames = 0;
-        }
+        mOverflowEnqueuedFrames.store(0);
+        mOverflowDrainedFrames.store(0);
         if (startThread)
             mThread = std::thread(&CaptureWriter::writerLoop, this);
     }
@@ -100,14 +98,15 @@ bool CaptureWriter::enqueue(const float *samples, ma_uint32 frameCount)
 
     const uint64_t sampleCount =
         static_cast<uint64_t>(frameCount) * mChannels;
-    std::lock_guard<std::mutex> overflowLock(mOverflowMutex);
-    if (mDropUntilSilenceDrained)
-    {
-        mOverflowFrames.fetch_add(frameCount);
-        mPendingSilenceFrames += frameCount;
+    const auto enq = mOverflowEnqueuedFrames.load(std::memory_order_relaxed);
+    const auto drop = [&] {
+        mOverflowEnqueuedFrames.store(enq + frameCount, std::memory_order_release);
+        mOverflowFrames.fetch_add(frameCount, std::memory_order_relaxed);
         mCondition.notify_one();
         return false;
-    }
+    };
+    if (enq != mOverflowDrainedFrames.load(std::memory_order_acquire))
+        return drop();
 
     const uint64_t read = mReadSample.load(std::memory_order_acquire);
     const uint64_t write = mWriteSample.load(std::memory_order_relaxed);
@@ -115,13 +114,7 @@ bool CaptureWriter::enqueue(const float *samples, ma_uint32 frameCount)
     const uint64_t freeSamples =
         used >= mCapacitySamples ? 0 : mCapacitySamples - used;
     if (sampleCount > freeSamples)
-    {
-        mDropUntilSilenceDrained = true;
-        mOverflowFrames.fetch_add(frameCount);
-        mPendingSilenceFrames += frameCount;
-        mCondition.notify_one();
-        return false;
-    }
+        return drop();
 
     const uint64_t index = write % mCapacitySamples;
     const uint64_t first =
@@ -159,15 +152,19 @@ bool CaptureWriter::drainAvailable()
 
 bool CaptureWriter::drainSilence()
 {
-    uint64_t pending = 0;
-    {
-        std::lock_guard<std::mutex> lock(mOverflowMutex);
-        if (!mDropUntilSilenceDrained || mPendingSilenceFrames == 0)
-            return false;
-        pending = mPendingSilenceFrames;
-        mPendingSilenceFrames = 0;
-    }
-
+#if defined(FLUTTER_SOLOUD_CAPTURE_TESTING)
+    if (beforeSilenceForTesting)
+        beforeSilenceForTesting();
+#endif
+    const auto target = mOverflowEnqueuedFrames.load(std::memory_order_acquire);
+    const auto drained = mOverflowDrainedFrames.load(std::memory_order_relaxed);
+    if (drained == target)
+        return false;
+    // Acquiring the overflow also publishes earlier ring appends. The first
+    // empty observation may have preceded both of those producer writes.
+    if (drainAvailable())
+        return true;
+    const uint64_t pending = target - drained;
     const ma_uint32 chunkCapacity = static_cast<ma_uint32>(
         std::max<uint64_t>(1, mSilence.size() / mChannels));
     uint64_t written = 0;
@@ -181,15 +178,8 @@ bool CaptureWriter::drainSilence()
         written += chunk;
     }
 
-    {
-        std::lock_guard<std::mutex> lock(mOverflowMutex);
-        if (written < pending && !mFailed.load())
-            mPendingSilenceFrames += pending - written;
-        if (mFailed.load())
-            mPendingSilenceFrames = 0;
-        if (mPendingSilenceFrames == 0)
-            mDropUntilSilenceDrained = false;
-    }
+    mOverflowDrainedFrames.store(mFailed.load() ? target : drained + written,
+                                 std::memory_order_release);
     return true;
 }
 
@@ -329,16 +319,37 @@ void CaptureWriter::answerPause(uint64_t generation)
 
 CaptureFlushResult CaptureWriter::flushForPause(unsigned int timeoutMs)
 {
+    return collectPauseFlush(requestPauseFlush(), std::chrono::steady_clock::now() +
+                             std::chrono::milliseconds(timeoutMs));
+}
+
+void CaptureWriter::releaseBuffers()
+{
+    std::vector<float>().swap(mRing);
+    std::vector<float>().swap(mSilence);
+    std::vector<int32_t>().swap(mPcm24);
+    std::vector<uint8_t>().swap(mPcm24Bytes);
+    mCapacitySamples = 0;
+}
+
+uint64_t CaptureWriter::requestPauseFlush()
+{
+    if (!mThread.joinable())
+        return 0;
+    const auto generation = mPauseRequested.fetch_add(1, std::memory_order_acq_rel) + 1;
+    mCondition.notify_one();
+    return generation;
+}
+
+CaptureFlushResult CaptureWriter::collectPauseFlush(
+    uint64_t generation, std::chrono::steady_clock::time_point deadline)
+{
     CaptureFlushResult result;
-    // Without a writer thread (tests, or after stop) nobody answers.
-    if (mThread.joinable())
+    if (generation)
     {
-        const uint64_t generation =
-            mPauseRequested.fetch_add(1, std::memory_order_acq_rel) + 1;
-        mCondition.notify_one();
         std::unique_lock<std::mutex> lock(mPauseMutex);
-        if (mPauseCondition.wait_for(
-                lock, std::chrono::milliseconds(timeoutMs),
+        if (mPauseCondition.wait_until(
+                lock, deadline,
                 [&] { return mPauseAnswered == generation; }))
             return mPauseAnswer;
     }

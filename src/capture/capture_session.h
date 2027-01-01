@@ -54,6 +54,18 @@ public:
     CaptureControlResult pause(CapturePauseInfo *info);
     CaptureControlResult resume(CaptureResumeInfo *info);
 
+    PlayerErrors startMulti(const CaptureLaneConfig *lanes, unsigned count,
+        unsigned sampleRate, unsigned bufferSizeFrames, int captureDeviceID,
+        const CaptureFormat &format, CaptureStartInfo *info);
+    PlayerErrors stopMulti(unsigned capacity, CaptureBatch<CaptureStopInfo> *out);
+    PlayerErrors levelsMulti(unsigned capacity, CaptureBatch<CaptureLevelInfo> *out);
+    PlayerErrors healthSnapshotMulti(unsigned capacity, CaptureBatch<CaptureHealthInfo> *out) const;
+    CaptureControlResult pauseMulti(unsigned capacity, CaptureBatch<CapturePauseInfo> *out);
+    bool isHealthRunning() const noexcept
+    {
+        return (mHealthGeneration.load(std::memory_order_acquire) & 1) != 0;
+    }
+
 private:
     static void dataCallback(ma_device *device, void *output,
                              const void *input, ma_uint32 frameCount);
@@ -63,11 +75,15 @@ private:
     void publishLastInputBuffer(uint64_t endFrame, uint64_t hostTimeNanos);
     void readLastInputBuffer(uint64_t *endFrame,
                              uint64_t *hostTimeNanos) const;
-    PlayerErrors open(const std::string &filePath, unsigned int sampleRate,
-                      unsigned int channels, unsigned int bufferSizeFrames,
-                      float inputGainDb, int captureDeviceID,
-                      const std::string &mirrorFilePath,
-                      const CaptureFormat &format, CaptureStartInfo *info);
+    PlayerErrors open(const CaptureLaneConfig *lanes, unsigned count,
+        unsigned sampleRate, unsigned bufferSizeFrames, int captureDeviceID,
+        const CaptureFormat &format, CaptureStartInfo *info, bool multi);
+    PlayerErrors openInputDevice(const CaptureLaneConfig *lanes, unsigned count,
+        unsigned sampleRate, unsigned bufferSizeFrames, int captureDeviceID,
+        const CaptureFormat &format, bool multi);
+    PlayerErrors prepareLanes(const CaptureLaneConfig *lanes, unsigned count,
+        unsigned bufferSizeFrames, const CaptureFormat &format, uint64_t capacity,
+        CaptureStartInfo *info);
     // From here on healthSnapshot() no longer answers for this take.
     void withdrawHealth() noexcept;
     // Ends the capture at whatever point it reached: releases the device,
@@ -83,29 +99,37 @@ private:
     // otherwise. Only grows, so no two takes share a number. Changed by the
     // thread that starts and stops takes, read by any.
     std::atomic<uint64_t> mHealthGeneration{0};
-    FILE *mFile = nullptr;
-    // Holds the take's file, to never delete another one in its place.
-    StudioFilePin mWavPin;
+    struct CaptureLane
+    {
+        FILE *file = nullptr;
+        StudioFilePin wavPin;
+        unsigned int channels = 0;
+        float inputGain = 1.0f;
+        unsigned int firstChannel = 0;
+        std::vector<float> workBuffer;
+        CaptureMirror mirror;
+        CaptureWriter writer;
+        std::atomic<float> currentPeak{0.0f};
+        std::atomic<float> currentRms{0.0f};
+        std::atomic<float> peakSinceLastRead{0.0f};
+        std::atomic<float> heldPeak{0.0f};
+    };
+    std::array<CaptureLane, kStudioMaxCaptureLanes> mLaneSlots;
+    std::atomic<unsigned> mActiveLaneCount{0};
+    unsigned mPreparedLaneCount = 0;
+    unsigned mMonitorChannels = 0;
+    float mMonitorScale = 1;
+    std::vector<float> mMonitorBuffer;
     unsigned int mSampleRate = 0;
-    unsigned int mChannels = 0;
     unsigned int mWavBitsPerSample = 32;
     uint64_t mSessionStartHostTimeNanos = 0;
     uint64_t mStartHostTimeNanos = 0;
-    float mInputGain = 1.0f;
     bool mListenOnly = false;
     unsigned int mDeviceChannels = 0;
-    unsigned int mFirstChannel = 0;
     size_t mChunkFrames = 0;
-    std::vector<float> mWorkBuffer;
-    CaptureMirror mMirror;
-    CaptureWriter mWriter;
     std::atomic<uint64_t> mFrameCount{0};
     std::atomic<uint64_t> mFirstInputHostTimeNanos{0};
     std::atomic<uint64_t> mFirstInputFrameIndex{0};
-    std::atomic<float> mCurrentPeak{0.0f};
-    std::atomic<float> mCurrentRms{0.0f};
-    std::atomic<float> mPeakSinceLastRead{0.0f};
-    std::atomic<float> mHeldPeak{0.0f};
 
     // The latest kept input buffer: the take frame count right after it and
     // the host time it reached the callback. The callback is the only writer

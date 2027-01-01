@@ -16,6 +16,47 @@ namespace
 
 int main()
 {
+    // Park the consumer after its empty read, then publish audio and overflow.
+    {
+        static std::atomic<int> phase{0};
+        FILE *a = tmpfile(), *b = tmpfile();
+        CaptureWriter slow, fast;
+        assert(slow.startForTesting(a, 1, 2, nullptr));
+        assert(fast.startForTesting(b, 1, 8, nullptr));
+        slow.beforeSilenceForTesting = [] {
+            if (phase.load() == 0)
+            {
+                phase.store(1);
+                while (phase.load() == 1)
+                    std::this_thread::yield();
+            }
+        };
+        std::thread reader([&] { slow.drainForTesting(); });
+        while (!phase.load())
+            std::this_thread::yield();
+        const float input[] = {1, 2, 3, 4, 5};
+        assert(slow.enqueue(input, 2));
+        assert(!slow.enqueue(input + 2, 1));
+        assert(!slow.enqueue(input + 3, 1));
+        assert(fast.enqueue(input, 4));
+        phase.store(2);
+        reader.join();
+        assert(slow.enqueue(input + 4, 1) && fast.enqueue(input + 4, 1));
+        slow.drainForTesting();
+        fast.drainForTesting();
+        rewind(a);
+        rewind(b);
+        for (int i = 0; i < 5; ++i)
+        {
+            float x, y;
+            assert(fread(&x, sizeof(float), 1, a) && fread(&y, sizeof(float), 1, b));
+            assert(y == input[i] && x == (i == 2 || i == 3 ? 0 : y));
+        }
+        assert(slow.stats().silenceFrames == 2 && slow.stats().overflowFrames == 2);
+        fclose(a);
+        fclose(b);
+    }
+
     // Exercise the exact gain transform used by the capture callback. +6 dB
     // should be approximately a 2x linear multiplier.
     const float input[] = {0.1f, -0.2f, 0.25f};

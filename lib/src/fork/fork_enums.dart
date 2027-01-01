@@ -81,7 +81,10 @@ enum CaptureControlResult {
   deviceFailed(6),
 
   /// This platform has no native capture (web).
-  notImplemented(7);
+  notImplemented(7),
+
+  /// Invalid lane capacity, overlapping outputs or the wrong lane count.
+  invalidParameter(8);
 
   const CaptureControlResult(this.value);
 
@@ -98,6 +101,7 @@ enum CaptureControlResult {
     5 => notPaused,
     6 => deviceFailed,
     7 => notImplemented,
+    8 => invalidParameter,
     _ => throw ArgumentError('Unknown value for CaptureControlResult: $value'),
   };
 }

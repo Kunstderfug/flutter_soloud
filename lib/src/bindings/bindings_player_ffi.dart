@@ -29,6 +29,7 @@ import 'package:flutter_soloud/src/sound_hash.dart';
 import 'package:logging/logging.dart';
 import 'package:meta/meta.dart';
 
+part '../fork/bindings_capture_multi.dart'; // fork:
 part '../fork/bindings_ffi_fork.dart'; // fork:
 
 typedef OnMetadataCallbackTFunction = void Function(NativeAudioMetadata);

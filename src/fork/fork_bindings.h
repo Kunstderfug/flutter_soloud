@@ -5,7 +5,7 @@
 /// and both headers are ffigen entry points (see ffigen.yaml).
 ///
 /// Definitions: `src/fork/fork_bindings.cpp` (engine power, capture and voice
-/// groups), `src/clap_bindings.cpp` (CLAP plugin hosting) and
+/// groups), `src/fork/capture_multi_bindings.cpp` (V4 capture), `src/clap_bindings.cpp` (CLAP plugin hosting) and
 /// `src/fork/vst3_reset.cpp` (the fork's part of VST3 hosting).
 
 #pragma once
@@ -248,6 +248,95 @@ extern "C"
       uint64_t *captureStartHostTimeNanos,
       uint64_t *playbackStartHostTimeNanos, unsigned int *actualMirrorFormat,
       unsigned int *mirrorActive);
+
+  /// V4 arrays follow lane order. Outputs must be disjoint. A short
+  /// capacity leaves the running take and all interval peaks unchanged.
+  FFI_PLUGIN_EXPORT enum PlayerErrors startCaptureMultiV4(
+      unsigned int sampleRate,
+      unsigned int bufferSizeFrames,
+      int captureDeviceID,
+      const char *expectedDeviceUid,
+      unsigned int wavBitsPerSample,
+      unsigned int mirrorFormat,
+      unsigned int mirrorBitsPerSample,
+      unsigned int mirrorBitrate,
+      unsigned int laneCount,
+      const char *const *paths,
+      const char *const *mirrorPaths,
+      const unsigned int *channels,
+      const int *inputChannelOffsets,
+      const float *inputGainDbs,
+      unsigned int *actualSampleRate,
+      uint64_t *sessionStartHostTimeNanos,
+      uint64_t *captureStartHostTimeNanos,
+      unsigned int *actualChannels,
+      unsigned int *actualMirrorFormats,
+      unsigned int *mirrorActives);
+
+  FFI_PLUGIN_EXPORT enum PlayerErrors startCaptureListenMultiV4(
+      unsigned int sampleRate,
+      unsigned int bufferSizeFrames,
+      int captureDeviceID,
+      const char *expectedDeviceUid,
+      unsigned int laneCount,
+      const unsigned int *channels,
+      const int *inputChannelOffsets,
+      const float *inputGainDbs,
+      unsigned int *actualSampleRate,
+      uint64_t *sessionStartHostTimeNanos,
+      uint64_t *captureStartHostTimeNanos,
+      unsigned int *actualChannels);
+
+  FFI_PLUGIN_EXPORT enum CaptureControlResult pauseCaptureMultiV4(
+      unsigned int laneCapacity,
+      uint64_t *pauseHostTimeNanos,
+      uint64_t *takeFrameCount,
+      unsigned int *inputDeviceStopped,
+      unsigned int *laneCount,
+      uint64_t *fileFrameCounts,
+      uint64_t *mirrorFrameCounts,
+      uint64_t *writerOverflowFrames,
+      uint64_t *writerSilenceFrames,
+      unsigned int *writerFailed,
+      unsigned int *flushed);
+
+  FFI_PLUGIN_EXPORT enum PlayerErrors stopCaptureMultiV4(
+      unsigned int laneCapacity,
+      unsigned int *sampleRate,
+      uint64_t *frameCount,
+      uint64_t *sessionStartHostTimeNanos,
+      uint64_t *captureStartHostTimeNanos,
+      uint64_t *firstInputBufferHostTimeNanos,
+      uint64_t *firstInputBufferFrameIndex,
+      uint64_t *captureStopHostTimeNanos,
+      unsigned int *laneCount,
+      unsigned int *channels,
+      uint64_t *laneFrameCounts,
+      unsigned int *mirrorFormats,
+      unsigned int *mirrorSucceeded,
+      uint64_t *mirrorFrameCounts,
+      uint64_t *writerOverflowFrames,
+      uint64_t *writerSilenceFrames,
+      unsigned int *writerFailed);
+
+  FFI_PLUGIN_EXPORT enum PlayerErrors getCaptureLevelSnapshotsMultiV4(
+      unsigned int laneCapacity,
+      uint64_t *frameCount,
+      unsigned int *laneCount,
+      float *currentPeaks,
+      float *currentRmss,
+      float *peaksSinceLastRead,
+      float *heldPeaks);
+
+  FFI_PLUGIN_EXPORT enum PlayerErrors getCaptureHealthMultiV4(
+      unsigned int laneCapacity,
+      unsigned int *laneCount,
+      uint64_t *writtenFrames,
+      uint64_t *overflowFrames,
+      uint64_t *silenceFrames,
+      unsigned int *writerFailed,
+      unsigned int *mirrorActive,
+      unsigned int *mirrorFailed);
 
   /// Fileless capture for levels and optional live monitoring.
   FFI_PLUGIN_EXPORT enum PlayerErrors startCaptureListenV3(

@@ -41,7 +41,11 @@ public:
     // [bitsPerSample] is the WAV's: 24 (PCM) or 32 (float).
     bool start(FILE *file, unsigned int sampleRate, unsigned int channels,
                unsigned int bufferSizeFrames, CaptureMirror *mirror,
-               unsigned int bitsPerSample = 32);
+               unsigned int bitsPerSample = 32, uint64_t capacityFramesOverride = 0);
+    void releaseBuffers();
+    uint64_t requestPauseFlush();
+    CaptureFlushResult collectPauseFlush(uint64_t generation,
+        std::chrono::steady_clock::time_point deadline);
     void stop();
     bool enqueue(const float *samples, ma_uint32 frameCount);
     CaptureWriterStats stats() const;
@@ -60,6 +64,8 @@ public:
                          unsigned int bitsPerSample = 32,
                          bool startThread = false);
     void drainForTesting();
+    size_t ringSamplesForTesting() const { return mRing.capacity(); }
+    void (*beforeSilenceForTesting)() = nullptr;
     void setFlushIntervalForTesting(std::chrono::milliseconds interval)
     {
         mFlushInterval = interval;
@@ -130,7 +136,6 @@ private:
     // Protects the overflow epoch. Once an overflow happens, later buffers are
     // dropped until the writer has emitted equivalent silence. This preserves
     // capture chronology without blocking the realtime callback on disk I/O.
-    std::mutex mOverflowMutex;
-    bool mDropUntilSilenceDrained = false;
-    uint64_t mPendingSilenceFrames = 0;
+    std::atomic<uint64_t> mOverflowEnqueuedFrames{0};
+    std::atomic<uint64_t> mOverflowDrainedFrames{0};
 };

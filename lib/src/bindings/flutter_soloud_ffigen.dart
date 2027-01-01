@@ -928,6 +928,53 @@ PlayerErrors getCaptureHealth(
   );
 }
 
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.UnsignedInt,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+  )
+>(symbol: 'getCaptureHealthMultiV4')
+external int _getCaptureHealthMultiV4(
+  int laneCapacity,
+  ffi.Pointer<ffi.UnsignedInt> laneCount,
+  ffi.Pointer<ffi.Uint64> writtenFrames,
+  ffi.Pointer<ffi.Uint64> overflowFrames,
+  ffi.Pointer<ffi.Uint64> silenceFrames,
+  ffi.Pointer<ffi.UnsignedInt> writerFailed,
+  ffi.Pointer<ffi.UnsignedInt> mirrorActive,
+  ffi.Pointer<ffi.UnsignedInt> mirrorFailed,
+);
+
+PlayerErrors getCaptureHealthMultiV4(
+  int laneCapacity,
+  ffi.Pointer<ffi.UnsignedInt> laneCount,
+  ffi.Pointer<ffi.Uint64> writtenFrames,
+  ffi.Pointer<ffi.Uint64> overflowFrames,
+  ffi.Pointer<ffi.Uint64> silenceFrames,
+  ffi.Pointer<ffi.UnsignedInt> writerFailed,
+  ffi.Pointer<ffi.UnsignedInt> mirrorActive,
+  ffi.Pointer<ffi.UnsignedInt> mirrorFailed,
+) {
+  return PlayerErrors.fromValue(
+    _getCaptureHealthMultiV4(
+      laneCapacity,
+      laneCount,
+      writtenFrames,
+      overflowFrames,
+      silenceFrames,
+      writerFailed,
+      mirrorActive,
+      mirrorFailed,
+    ),
+  );
+}
+
 /// Input latency of the active capture session in seconds: how long sound
 /// at the microphone takes to reach the end of the buffer handed to the
 /// capture callback. 0 when nothing is recording or the back end does not
@@ -972,6 +1019,49 @@ PlayerErrors getCaptureLevelSnapshot(
       peakSinceLastRead,
       heldPeak,
       frameCount,
+    ),
+  );
+}
+
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.UnsignedInt,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.Float>,
+    ffi.Pointer<ffi.Float>,
+    ffi.Pointer<ffi.Float>,
+    ffi.Pointer<ffi.Float>,
+  )
+>(symbol: 'getCaptureLevelSnapshotsMultiV4')
+external int _getCaptureLevelSnapshotsMultiV4(
+  int laneCapacity,
+  ffi.Pointer<ffi.Uint64> frameCount,
+  ffi.Pointer<ffi.UnsignedInt> laneCount,
+  ffi.Pointer<ffi.Float> currentPeaks,
+  ffi.Pointer<ffi.Float> currentRmss,
+  ffi.Pointer<ffi.Float> peaksSinceLastRead,
+  ffi.Pointer<ffi.Float> heldPeaks,
+);
+
+PlayerErrors getCaptureLevelSnapshotsMultiV4(
+  int laneCapacity,
+  ffi.Pointer<ffi.Uint64> frameCount,
+  ffi.Pointer<ffi.UnsignedInt> laneCount,
+  ffi.Pointer<ffi.Float> currentPeaks,
+  ffi.Pointer<ffi.Float> currentRmss,
+  ffi.Pointer<ffi.Float> peaksSinceLastRead,
+  ffi.Pointer<ffi.Float> heldPeaks,
+) {
+  return PlayerErrors.fromValue(
+    _getCaptureLevelSnapshotsMultiV4(
+      laneCapacity,
+      frameCount,
+      laneCount,
+      currentPeaks,
+      currentRmss,
+      peaksSinceLastRead,
+      heldPeaks,
     ),
   );
 }
@@ -2328,6 +2418,65 @@ CaptureControlResult pauseCapture(
       writerFailed,
       flushed,
       inputDeviceStopped,
+    ),
+  );
+}
+
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.UnsignedInt,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+  )
+>(symbol: 'pauseCaptureMultiV4')
+external int _pauseCaptureMultiV4(
+  int laneCapacity,
+  ffi.Pointer<ffi.Uint64> pauseHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> takeFrameCount,
+  ffi.Pointer<ffi.UnsignedInt> inputDeviceStopped,
+  ffi.Pointer<ffi.UnsignedInt> laneCount,
+  ffi.Pointer<ffi.Uint64> fileFrameCounts,
+  ffi.Pointer<ffi.Uint64> mirrorFrameCounts,
+  ffi.Pointer<ffi.Uint64> writerOverflowFrames,
+  ffi.Pointer<ffi.Uint64> writerSilenceFrames,
+  ffi.Pointer<ffi.UnsignedInt> writerFailed,
+  ffi.Pointer<ffi.UnsignedInt> flushed,
+);
+
+CaptureControlResult pauseCaptureMultiV4(
+  int laneCapacity,
+  ffi.Pointer<ffi.Uint64> pauseHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> takeFrameCount,
+  ffi.Pointer<ffi.UnsignedInt> inputDeviceStopped,
+  ffi.Pointer<ffi.UnsignedInt> laneCount,
+  ffi.Pointer<ffi.Uint64> fileFrameCounts,
+  ffi.Pointer<ffi.Uint64> mirrorFrameCounts,
+  ffi.Pointer<ffi.Uint64> writerOverflowFrames,
+  ffi.Pointer<ffi.Uint64> writerSilenceFrames,
+  ffi.Pointer<ffi.UnsignedInt> writerFailed,
+  ffi.Pointer<ffi.UnsignedInt> flushed,
+) {
+  return CaptureControlResult.fromValue(
+    _pauseCaptureMultiV4(
+      laneCapacity,
+      pauseHostTimeNanos,
+      takeFrameCount,
+      inputDeviceStopped,
+      laneCount,
+      fileFrameCounts,
+      mirrorFrameCounts,
+      writerOverflowFrames,
+      writerSilenceFrames,
+      writerFailed,
+      flushed,
     ),
   );
 }
@@ -6404,6 +6553,69 @@ PlayerErrors startCaptureAndPlayV3(
   );
 }
 
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.Int,
+    ffi.Pointer<ffi.Char>,
+    ffi.UnsignedInt,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.Int>,
+    ffi.Pointer<ffi.Float>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.UnsignedInt>,
+  )
+>(symbol: 'startCaptureListenMultiV4')
+external int _startCaptureListenMultiV4(
+  int sampleRate,
+  int bufferSizeFrames,
+  int captureDeviceID,
+  ffi.Pointer<ffi.Char> expectedDeviceUid,
+  int laneCount,
+  ffi.Pointer<ffi.UnsignedInt> channels,
+  ffi.Pointer<ffi.Int> inputChannelOffsets,
+  ffi.Pointer<ffi.Float> inputGainDbs,
+  ffi.Pointer<ffi.UnsignedInt> actualSampleRate,
+  ffi.Pointer<ffi.Uint64> sessionStartHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> captureStartHostTimeNanos,
+  ffi.Pointer<ffi.UnsignedInt> actualChannels,
+);
+
+PlayerErrors startCaptureListenMultiV4(
+  int sampleRate,
+  int bufferSizeFrames,
+  int captureDeviceID,
+  ffi.Pointer<ffi.Char> expectedDeviceUid,
+  int laneCount,
+  ffi.Pointer<ffi.UnsignedInt> channels,
+  ffi.Pointer<ffi.Int> inputChannelOffsets,
+  ffi.Pointer<ffi.Float> inputGainDbs,
+  ffi.Pointer<ffi.UnsignedInt> actualSampleRate,
+  ffi.Pointer<ffi.Uint64> sessionStartHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> captureStartHostTimeNanos,
+  ffi.Pointer<ffi.UnsignedInt> actualChannels,
+) {
+  return PlayerErrors.fromValue(
+    _startCaptureListenMultiV4(
+      sampleRate,
+      bufferSizeFrames,
+      captureDeviceID,
+      expectedDeviceUid,
+      laneCount,
+      channels,
+      inputChannelOffsets,
+      inputGainDbs,
+      actualSampleRate,
+      sessionStartHostTimeNanos,
+      captureStartHostTimeNanos,
+      actualChannels,
+    ),
+  );
+}
+
 /// Fileless capture for levels and optional live monitoring.
 @ffi.Native<
   ffi.UnsignedInt Function(
@@ -6460,6 +6672,103 @@ PlayerErrors startCaptureListenV3(
       actualChannels,
       sessionStartHostTimeNanos,
       captureStartHostTimeNanos,
+    ),
+  );
+}
+
+/// V4 arrays follow lane order. Outputs must be disjoint. A short
+/// capacity leaves the running take and all interval peaks unchanged.
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.Int,
+    ffi.Pointer<ffi.Char>,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.UnsignedInt,
+    ffi.Pointer<ffi.Pointer<ffi.Char>>,
+    ffi.Pointer<ffi.Pointer<ffi.Char>>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.Int>,
+    ffi.Pointer<ffi.Float>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+  )
+>(symbol: 'startCaptureMultiV4')
+external int _startCaptureMultiV4(
+  int sampleRate,
+  int bufferSizeFrames,
+  int captureDeviceID,
+  ffi.Pointer<ffi.Char> expectedDeviceUid,
+  int wavBitsPerSample,
+  int mirrorFormat,
+  int mirrorBitsPerSample,
+  int mirrorBitrate,
+  int laneCount,
+  ffi.Pointer<ffi.Pointer<ffi.Char>> paths,
+  ffi.Pointer<ffi.Pointer<ffi.Char>> mirrorPaths,
+  ffi.Pointer<ffi.UnsignedInt> channels,
+  ffi.Pointer<ffi.Int> inputChannelOffsets,
+  ffi.Pointer<ffi.Float> inputGainDbs,
+  ffi.Pointer<ffi.UnsignedInt> actualSampleRate,
+  ffi.Pointer<ffi.Uint64> sessionStartHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> captureStartHostTimeNanos,
+  ffi.Pointer<ffi.UnsignedInt> actualChannels,
+  ffi.Pointer<ffi.UnsignedInt> actualMirrorFormats,
+  ffi.Pointer<ffi.UnsignedInt> mirrorActives,
+);
+
+PlayerErrors startCaptureMultiV4(
+  int sampleRate,
+  int bufferSizeFrames,
+  int captureDeviceID,
+  ffi.Pointer<ffi.Char> expectedDeviceUid,
+  int wavBitsPerSample,
+  int mirrorFormat,
+  int mirrorBitsPerSample,
+  int mirrorBitrate,
+  int laneCount,
+  ffi.Pointer<ffi.Pointer<ffi.Char>> paths,
+  ffi.Pointer<ffi.Pointer<ffi.Char>> mirrorPaths,
+  ffi.Pointer<ffi.UnsignedInt> channels,
+  ffi.Pointer<ffi.Int> inputChannelOffsets,
+  ffi.Pointer<ffi.Float> inputGainDbs,
+  ffi.Pointer<ffi.UnsignedInt> actualSampleRate,
+  ffi.Pointer<ffi.Uint64> sessionStartHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> captureStartHostTimeNanos,
+  ffi.Pointer<ffi.UnsignedInt> actualChannels,
+  ffi.Pointer<ffi.UnsignedInt> actualMirrorFormats,
+  ffi.Pointer<ffi.UnsignedInt> mirrorActives,
+) {
+  return PlayerErrors.fromValue(
+    _startCaptureMultiV4(
+      sampleRate,
+      bufferSizeFrames,
+      captureDeviceID,
+      expectedDeviceUid,
+      wavBitsPerSample,
+      mirrorFormat,
+      mirrorBitsPerSample,
+      mirrorBitrate,
+      laneCount,
+      paths,
+      mirrorPaths,
+      channels,
+      inputChannelOffsets,
+      inputGainDbs,
+      actualSampleRate,
+      sessionStartHostTimeNanos,
+      captureStartHostTimeNanos,
+      actualChannels,
+      actualMirrorFormats,
+      mirrorActives,
     ),
   );
 }
@@ -6918,6 +7227,89 @@ PlayerErrors stopCapture(
   );
 }
 
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.UnsignedInt,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.UnsignedInt>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.UnsignedInt>,
+  )
+>(symbol: 'stopCaptureMultiV4')
+external int _stopCaptureMultiV4(
+  int laneCapacity,
+  ffi.Pointer<ffi.UnsignedInt> sampleRate,
+  ffi.Pointer<ffi.Uint64> frameCount,
+  ffi.Pointer<ffi.Uint64> sessionStartHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> captureStartHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> firstInputBufferHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> firstInputBufferFrameIndex,
+  ffi.Pointer<ffi.Uint64> captureStopHostTimeNanos,
+  ffi.Pointer<ffi.UnsignedInt> laneCount,
+  ffi.Pointer<ffi.UnsignedInt> channels,
+  ffi.Pointer<ffi.Uint64> laneFrameCounts,
+  ffi.Pointer<ffi.UnsignedInt> mirrorFormats,
+  ffi.Pointer<ffi.UnsignedInt> mirrorSucceeded,
+  ffi.Pointer<ffi.Uint64> mirrorFrameCounts,
+  ffi.Pointer<ffi.Uint64> writerOverflowFrames,
+  ffi.Pointer<ffi.Uint64> writerSilenceFrames,
+  ffi.Pointer<ffi.UnsignedInt> writerFailed,
+);
+
+PlayerErrors stopCaptureMultiV4(
+  int laneCapacity,
+  ffi.Pointer<ffi.UnsignedInt> sampleRate,
+  ffi.Pointer<ffi.Uint64> frameCount,
+  ffi.Pointer<ffi.Uint64> sessionStartHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> captureStartHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> firstInputBufferHostTimeNanos,
+  ffi.Pointer<ffi.Uint64> firstInputBufferFrameIndex,
+  ffi.Pointer<ffi.Uint64> captureStopHostTimeNanos,
+  ffi.Pointer<ffi.UnsignedInt> laneCount,
+  ffi.Pointer<ffi.UnsignedInt> channels,
+  ffi.Pointer<ffi.Uint64> laneFrameCounts,
+  ffi.Pointer<ffi.UnsignedInt> mirrorFormats,
+  ffi.Pointer<ffi.UnsignedInt> mirrorSucceeded,
+  ffi.Pointer<ffi.Uint64> mirrorFrameCounts,
+  ffi.Pointer<ffi.Uint64> writerOverflowFrames,
+  ffi.Pointer<ffi.Uint64> writerSilenceFrames,
+  ffi.Pointer<ffi.UnsignedInt> writerFailed,
+) {
+  return PlayerErrors.fromValue(
+    _stopCaptureMultiV4(
+      laneCapacity,
+      sampleRate,
+      frameCount,
+      sessionStartHostTimeNanos,
+      captureStartHostTimeNanos,
+      firstInputBufferHostTimeNanos,
+      firstInputBufferFrameIndex,
+      captureStopHostTimeNanos,
+      laneCount,
+      channels,
+      laneFrameCounts,
+      mirrorFormats,
+      mirrorSucceeded,
+      mirrorFrameCounts,
+      writerOverflowFrames,
+      writerSilenceFrames,
+      writerFailed,
+    ),
+  );
+}
+
 /// Stop capturing the master mixer output.
 @ffi.Native<ffi.Void Function()>()
 external void stopMixerCapture();
@@ -7366,7 +7758,8 @@ enum CaptureControlResult {
   captureControlDeviceFailed(6),
 
   /// This platform has no native capture (web).
-  captureControlNotImplemented(7);
+  captureControlNotImplemented(7),
+  captureControlInvalidParameter(8);
 
   final int value;
   const CaptureControlResult(this.value);
@@ -7380,6 +7773,7 @@ enum CaptureControlResult {
     5 => captureControlNotPaused,
     6 => captureControlDeviceFailed,
     7 => captureControlNotImplemented,
+    8 => captureControlInvalidParameter,
     _ => throw ArgumentError('Unknown value for CaptureControlResult: $value'),
   };
 }

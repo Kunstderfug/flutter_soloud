@@ -34,6 +34,15 @@ namespace SoLoud
 
 namespace
 {
+    // Fast-math builds may fold std::isfinite to true. Test the exponent
+    // directly as well, including after converting dB to float gain.
+    bool finiteGain(float gain)
+    {
+        uint32_t bits;
+        memcpy(&bits, &gain, sizeof(bits));
+        return std::isfinite(gain) && (bits & 0x7f800000u) != 0x7f800000u;
+    }
+
     // Runs [undo] when the scope ends, by return or by exception, unless
     // dismissed. [undo] must not throw.
     template <typename Undo>
@@ -169,8 +178,8 @@ void CaptureSession::handleFrames(const void *input, ma_uint32 frameCount)
     } inFlight(mCallbacksInFlight);
     if (mPaused.load())
         return;
-    if (!mRecording || (!mListenOnly && mFile == nullptr) ||
-        input == nullptr || frameCount == 0)
+    const unsigned activeCount = mActiveLaneCount.load(std::memory_order_acquire);
+    if (!activeCount || !mRecording || !input || !frameCount)
         return;
     // One reading of when this buffer reached the callback, used for every
     // time this buffer reports.
@@ -186,44 +195,67 @@ void CaptureSession::handleFrames(const void *input, ma_uint32 frameCount)
             expected, arrivalHostTimeNanos))
         mFirstInputFrameIndex.store(currentFrame);
 
-    float peak = 0.0f;
-    double sumSquares = 0.0;
+    float peaks[kStudioMaxCaptureLanes]{};
+    double squares[kStudioMaxCaptureLanes]{};
     const float *source = static_cast<const float *>(input);
     for (size_t remaining = frameCount; remaining > 0;)
     {
         const size_t chunk = std::min(remaining, mChunkFrames);
-        const size_t count = chunk * mChannels;
-        const float *samples = source;
-        if (mDeviceChannels != mChannels || mFirstChannel != 0)
+        const bool mix = activeCount > 1 && CaptureMonitor::isPermitActive(monitorPermit);
+        if (mix)
+            std::fill_n(mMonitorBuffer.data(), chunk * mMonitorChannels, 0.0f);
+        for (unsigned n = 0; n < activeCount; ++n)
         {
-            for (size_t frame = 0; frame < chunk; ++frame)
-                for (unsigned int ch = 0; ch < mChannels; ++ch)
-                    mWorkBuffer[frame * mChannels + ch] =
-                        source[frame * mDeviceChannels + mFirstChannel + ch] * mInputGain;
-            samples = mWorkBuffer.data();
+            auto &lane = mLaneSlots[n];
+            auto &peak = peaks[n];
+            auto &sumSquares = squares[n];
+            const size_t count = chunk * lane.channels;
+            const float *samples = source;
+            if (mDeviceChannels != lane.channels || lane.firstChannel != 0)
+            {
+                for (size_t frame = 0; frame < chunk; ++frame)
+                    for (unsigned int ch = 0; ch < lane.channels; ++ch)
+                        lane.workBuffer[frame * lane.channels + ch] =
+                            source[frame * mDeviceChannels + lane.firstChannel + ch] * lane.inputGain;
+                samples = lane.workBuffer.data();
+            }
+            else if (lane.inputGain != 1.0f)
+            {
+                applyCaptureGain(source, count, lane.inputGain, lane.workBuffer.data());
+                samples = lane.workBuffer.data();
+            }
+            for (size_t i = 0; i < count; ++i)
+            {
+                peak = std::max(peak, std::fabs(samples[i]));
+                sumSquares += static_cast<double>(samples[i]) * samples[i];
+            }
+            if (!mListenOnly)
+                lane.writer.enqueue(samples, static_cast<ma_uint32>(chunk));
+            if (activeCount == 1)
+                CaptureMonitor::push(monitorPermit, samples, static_cast<ma_uint32>(chunk), lane.channels);
+            else if (mix)
+                for (size_t f = 0; f < chunk; ++f)
+                    for (unsigned ch = 0; ch < mMonitorChannels; ++ch)
+                        mMonitorBuffer[f * mMonitorChannels + ch] +=
+                            samples[f * lane.channels + (lane.channels == 1 ? 0 : ch)] * mMonitorScale;
         }
-        else if (mInputGain != 1.0f)
-        {
-            applyCaptureGain(source, count, mInputGain, mWorkBuffer.data());
-            samples = mWorkBuffer.data();
-        }
-        for (size_t i = 0; i < count; ++i)
-        {
-            peak = std::max(peak, std::fabs(samples[i]));
-            sumSquares += static_cast<double>(samples[i]) * samples[i];
-        }
-        if (!mListenOnly)
-            mWriter.enqueue(samples, static_cast<ma_uint32>(chunk));
-        CaptureMonitor::push(monitorPermit, samples, static_cast<ma_uint32>(chunk), mChannels);
+        if (mix)
+            CaptureMonitor::push(monitorPermit, mMonitorBuffer.data(), chunk, mMonitorChannels);
         remaining -= chunk;
         source += chunk * mDeviceChannels;
     }
-    const float rms = static_cast<float>(std::sqrt(
-        sumSquares / (static_cast<double>(frameCount) * mChannels)));
-    mCurrentPeak.store(peak);
-    mCurrentRms.store(rms);
-    atomicMaxFloat(mPeakSinceLastRead, peak);
-    atomicMaxFloat(mHeldPeak, peak);
+    for (unsigned n = 0; n < activeCount; ++n)
+    {
+        auto &lane = mLaneSlots[n];
+        const float peak = peaks[n];
+        const double sumSquares = squares[n];
+        const float rms = static_cast<float>(std::sqrt(
+            sumSquares / (static_cast<double>(frameCount) * lane.channels)));
+        lane.currentPeak.store(peak);
+        lane.currentRms.store(rms);
+        atomicMaxFloat(lane.peakSinceLastRead, peak);
+        atomicMaxFloat(lane.heldPeak, peak);
+    }
     const uint64_t endFrame = mFrameCount.fetch_add(frameCount) + frameCount;
     publishLastInputBuffer(endFrame, arrivalHostTimeNanos);
 }
@@ -302,34 +334,135 @@ PlayerErrors CaptureSession::start(
 
     const auto undo = [this] { abandon(); };
     Rollback<decltype(undo)> rollback(undo);
-    const PlayerErrors result =
-        open(filePath, sampleRate, channels, bufferSizeFrames, inputGainDb,
-             captureDeviceID, mirrorFilePath, format, info);
+    const CaptureLaneConfig lane{filePath, mirrorFilePath, channels,
+                                 format.inputChannelOffset, inputGainDb};
+    const auto result = open(&lane, 1, sampleRate, bufferSizeFrames, captureDeviceID,
+                             format, info, false);
     if (result == noError)
         rollback.dismiss();
     return result;
 }
 
-// Leaves the cleanup to start(): everything it acquires is in a member before
-// anything else can fail or throw. The files come last: a device that cannot
-// record what was asked for leaves nothing to delete.
-PlayerErrors CaptureSession::open(
-    const std::string &filePath, unsigned int sampleRate,
-    unsigned int channels, unsigned int bufferSizeFrames, float inputGainDb,
-    int captureDeviceID, const std::string &mirrorFilePath,
-    const CaptureFormat &format, CaptureStartInfo *info)
+PlayerErrors CaptureSession::startMulti(const CaptureLaneConfig *lanes, unsigned count,
+        unsigned sampleRate, unsigned bufferSizeFrames, int captureDeviceID,
+        const CaptureFormat &format, CaptureStartInfo *info)
+{
+    if (!mPlayer.mInited)
+        return backendNotInited;
+    if (mRecording)
+        return playerAlreadyInited;
+    if (!lanes || !info || !count || count > kStudioMaxCaptureLanes ||
+        !sampleRate || !bufferSizeFrames || bufferSizeFrames > kStudioMaxCaptureBufferFrames)
+        return invalidParameter;
+    const auto undo = [this] { abandon(); };
+    Rollback<decltype(undo)> rollback(undo);
+    auto strict = format;
+    strict.strict = true;
+    const auto result = open(lanes, count, sampleRate, bufferSizeFrames,
+                             captureDeviceID, strict, info, true);
+    if (result == noError)
+        rollback.dismiss();
+    return result;
+}
+
+PlayerErrors CaptureSession::open(const CaptureLaneConfig *lanes, unsigned count,
+        unsigned sampleRate, unsigned bufferSizeFrames, int captureDeviceID,
+        const CaptureFormat &format, CaptureStartInfo *info, bool multi)
 {
     mListenOnly = format.listenOnly;
-    // Reset while the generation is even. Listening starts neither worker,
-    // so it must not rely on writer or mirror initialization for fresh stats.
-    mWriter.resetStats();
-    mMirror.resetHealth();
-    if (!mListenOnly && format.strict && !captureFilesAreNew(filePath, mirrorFilePath, format))
-        return invalidParameter;
+    unsigned totalChannels = 0;
+    mChunkFrames = std::max<size_t>(bufferSizeFrames, 4096);
+    for (unsigned i = 0; i < count; ++i)
+    {
+        const auto &cfg = lanes[i];
+        auto &lane = mLaneSlots[i];
+        ++mPreparedLaneCount;
+        lane.writer.resetStats();
+        lane.mirror.resetHealth();
+        lane.channels = cfg.channels;
+        lane.firstChannel = cfg.offset < 0 ? 0 : cfg.offset;
+        lane.inputGain = std::pow(10.0f, cfg.gainDb / 20.0f);
+        if (multi && (cfg.offset < 0 || !validCaptureRoute(cfg.channels, cfg.offset) ||
+                      !finiteGain(cfg.gainDb) || !finiteGain(lane.inputGain) ||
+                      lane.inputGain < 0))
+            return invalidParameter;
+        if (cfg.offset < 0 && std::fabs(lane.inputGain - 1.0f) < 0.0001f)
+            lane.inputGain = 1.0f;
+        totalChannels += cfg.channels;
+        mMonitorChannels = std::max(mMonitorChannels, cfg.channels);
+        if (mListenOnly || !format.strict)
+            continue;
+        const auto error = validateCaptureFormat(format, sampleRate, cfg.channels,
+                                                 cfg.path, cfg.mirrorPath);
+        if (error != noError)
+            return error;
+        if (!captureFilesAreNew(cfg.path, cfg.mirrorPath, format) ||
+            (multi && cfg.path == cfg.mirrorPath))
+            return invalidParameter;
+        for (unsigned j = 0; j < i; ++j)
+            if (cfg.path == lanes[j].path || cfg.path == lanes[j].mirrorPath ||
+                (!cfg.mirrorPath.empty() && (cfg.mirrorPath == lanes[j].path ||
+                                            cfg.mirrorPath == lanes[j].mirrorPath)))
+                return invalidParameter;
+    }
+    // Divide before multiplying by the frame count to avoid overflow.
+    const uint64_t desired = std::max<uint64_t>(64ULL * bufferSizeFrames, 2ULL * sampleRate);
+    const uint64_t capacity = std::min(desired, kStudioMaxTotalCaptureRingBytes /
+                                                (totalChannels * sizeof(float)));
+    if (multi && (capacity < std::max<uint64_t>(4ULL * bufferSizeFrames, sampleRate / 2) ||
+                  mChunkFrames > SIZE_MAX / sizeof(float) / (totalChannels + mMonitorChannels)))
+        return outOfMemory;
+    const auto deviceError = openInputDevice(lanes, count, sampleRate, bufferSizeFrames,
+                                              captureDeviceID, format, multi);
+    if (deviceError != noError)
+        return deviceError;
+    mSampleRate = mDevice.sampleRate;
+    mDeviceChannels = mDevice.capture.channels;
+    mMonitorScale = 1.0f / std::sqrt(static_cast<float>(count));
+    if (count > 1)
+        mMonitorBuffer.resize(mChunkFrames * mMonitorChannels);
+    const double periodsRatio =
+        mDevice.capture.internalSampleRate == 0
+            ? 1.0
+            : static_cast<double>(mSampleRate) /
+                  mDevice.capture.internalSampleRate;
+    CaptureMonitor::setInput(
+        mSampleRate, bufferSizeFrames,
+        static_cast<uint32_t>(std::ceil(
+            mDevice.capture.internalPeriodSizeInFrames * periodsRatio)), count > 1);
+    mWavBitsPerSample = format.wavBitsPerSample;
+    const auto fileError = prepareLanes(lanes, count, bufferSizeFrames, format,
+                                        multi ? capacity : 0, info);
+    if (fileError != noError)
+        return fileError;
 
+    mSessionStartHostTimeNanos = nowHostTimeNanos();
+    mRecording = true;
+    mActiveLaneCount.store(count, std::memory_order_release);
+    if (ma_device_start(&mDevice) != MA_SUCCESS)
+        return unknownError;
+    // Odd publishes this session's counts, all zero for listening.
+    mHealthGeneration.fetch_add(1, std::memory_order_release);
+
+    mStartHostTimeNanos = nowHostTimeNanos();
+    for (unsigned i = 0; i < count; ++i)
+    {
+        info[i].sampleRate = mSampleRate;
+        info[i].channels = lanes[i].channels;
+        info[i].sessionStartHostTimeNanos = mSessionStartHostTimeNanos;
+        info[i].captureStartHostTimeNanos = mStartHostTimeNanos;
+    }
+    return noError;
+}
+
+PlayerErrors CaptureSession::openInputDevice(const CaptureLaneConfig *lanes, unsigned count,
+        unsigned sampleRate, unsigned bufferSizeFrames, int captureDeviceID,
+        const CaptureFormat &format, bool multi)
+{
+    const unsigned channels = lanes[0].channels;
+    const bool routed = lanes[0].offset >= 0;
     ma_device_config config = ma_device_config_init(ma_device_type_capture);
     config.capture.format = ma_format_f32;
-    const bool routed = format.inputChannelOffset >= 0;
     config.capture.channels = routed ? 0 : channels;
     config.sampleRate = sampleRate;
     config.periodSizeInFrames = bufferSizeFrames;
@@ -338,7 +471,7 @@ PlayerErrors CaptureSession::open(
     CaptureDevice selected{};
     const char *uid = format.expectedDeviceUid;
     const bool matchUid = uid && *uid;
-    if (captureDeviceID >= 0 || matchUid)
+    if (captureDeviceID >= 0 || matchUid || multi)
     {
         auto devices = listDevices(false);
         const auto cleanup = [&devices] {
@@ -347,7 +480,15 @@ PlayerErrors CaptureSession::open(
         };
         const Rollback<decltype(cleanup)> guard(cleanup);
         size_t index = static_cast<size_t>(captureDeviceID);
-        if (matchUid)
+        if (multi && !matchUid && captureDeviceID < 0)
+        {
+            index = 0;
+            while (index < devices.size() && !devices[index].isDefault)
+                ++index;
+            if (index == devices.size())
+                return captureDeviceNotFound;
+        }
+        else if (matchUid)
         {
             if (index >= devices.size() || captureDeviceUid(devices[index].deviceId) != uid)
             {
@@ -366,28 +507,34 @@ PlayerErrors CaptureSession::open(
     }
 
 #if defined(MA_HAS_COREAUDIO) || defined(__ANDROID__)
+    if (multi && SoLoud::context.backend == ma_backend_null)
+        return captureDeviceNotFound;
     const ma_result initResult =
         ma_device_init(&SoLoud::context, &config, &mDevice);
 #else
     // A null context retries every backend, even the silent null device,
     // after a failed open. For a UID, allow exactly the enumerated backend.
     // init_ex owns the context and frees it on failure or device uninit.
-    if (matchUid && selected.backend == ma_backend_null)
+    if ((multi || matchUid) && selected.backend == ma_backend_null)
         return captureDeviceNotFound;
-    const ma_result initResult = matchUid
+    const ma_result initResult = (multi || matchUid)
         ? ma_device_init_ex(&selected.backend, 1, nullptr, &config, &mDevice)
         : ma_device_init(nullptr, &config, &mDevice);
 #endif
-    if (matchUid && (initResult == MA_NO_DEVICE || initResult == MA_DOES_NOT_EXIST))
+    if ((multi || matchUid) && (initResult == MA_NO_DEVICE || initResult == MA_DOES_NOT_EXIST))
         return captureDeviceNotFound;
     if (initResult != MA_SUCCESS)
         return unknownError;
     mDeviceInitialized = true;
 
-    if (routed && !captureDeviceDeliversRouted(
-            mDevice, sampleRate, channels, captureHardwareChannelsV3(&mDevice),
-            format.inputChannelOffset))
-        return audioFormatNotSupported;
+    if (routed)
+    {
+        const auto hardware = captureHardwareChannelsV3(&mDevice);
+        for (unsigned i = 0; i < count; ++i)
+            if (!captureDeviceDeliversRouted(mDevice, sampleRate, lanes[i].channels,
+                                             hardware, lanes[i].offset))
+                return audioFormatNotSupported;
+    }
     // Legacy mono always uses the first (possibly mixed) callback channel.
     if (!routed && format.strict &&
         !captureDeviceDelivers(
@@ -395,80 +542,70 @@ PlayerErrors CaptureSession::open(
             channels > 1 ? captureHardwareChannels(&mDevice) : 0))
         return audioFormatNotSupported;
 
-    mSampleRate = mDevice.sampleRate;
-    mChannels = channels;
-    mDeviceChannels = mDevice.capture.channels;
-    mFirstChannel = routed ? static_cast<unsigned int>(format.inputChannelOffset) : 0;
-    mChunkFrames = std::max<size_t>(bufferSizeFrames, 4096);
-    if (mChunkFrames > mWorkBuffer.max_size() / mChannels)
-        return outOfMemory;
-    mWorkBuffer.resize(mChunkFrames * mChannels);
-    const double periodsRatio =
-        mDevice.capture.internalSampleRate == 0
-            ? 1.0
-            : static_cast<double>(mSampleRate) /
-                  mDevice.capture.internalSampleRate;
-    CaptureMonitor::setInput(
-        mSampleRate, bufferSizeFrames,
-        static_cast<uint32_t>(std::ceil(
-            mDevice.capture.internalPeriodSizeInFrames * periodsRatio)));
-    mWavBitsPerSample = format.wavBitsPerSample;
-    mInputGain = std::pow(10.0f, inputGainDb / 20.0f);
-    if (!routed && std::fabs(mInputGain - 1.0f) < 0.0001f)
-        mInputGain = 1.0f;
+    return noError;
+}
 
-    unsigned int mirrorFormat = captureMirrorNone;
-    bool mirrorActive = false;
-    if (!mListenOnly)
+PlayerErrors CaptureSession::prepareLanes(const CaptureLaneConfig *lanes, unsigned count,
+        unsigned bufferSizeFrames, const CaptureFormat &format, uint64_t capacity,
+        CaptureStartInfo *info)
+{
+    for (unsigned i = 0; i < count; ++i)
     {
-        if (format.strict)
+        auto &lane = mLaneSlots[i];
+        const auto &filePath = lanes[i].path;
+        const auto &mirrorFilePath = lanes[i].mirrorPath;
+        const auto channels = lane.channels;
+        lane.workBuffer.resize(mChunkFrames * channels);
+        unsigned int mirrorFormat = captureMirrorNone;
+        bool mirrorActive = false;
+        if (!mListenOnly)
         {
-            const PlayerErrors created = createCaptureWav(
-                filePath, mirrorFilePath, format, &mFile, &mWavPin);
-            if (created != noError)
-                return created;
-        }
-        else
-        {
-            mFile = createStudioFile(filePath, studioFileReplace, &mWavPin);
-            if (mFile == nullptr)
+            if (format.strict)
+            {
+                const PlayerErrors created = createCaptureWav(
+                    filePath, mirrorFilePath, format, &lane.file, &lane.wavPin);
+                if (created != noError)
+                    return created;
+            }
+            else
+            {
+                lane.file = createStudioFile(filePath, studioFileReplace, &lane.wavPin);
+                if (lane.file == nullptr)
+                    return fileLoadFailed;
+            }
+            if (!writeCaptureWavHeader(lane.file, mSampleRate, channels,
+                                       format.wavBitsPerSample))
                 return fileLoadFailed;
+            // The first exports overwrite an existing mirror, but never the take
+            // itself: without a path the mirror fails and the WAV records alone.
+            const bool mirrorIsWav =
+                !format.strict && isSameStudioFile(mirrorFilePath, filePath);
+            if (capacity && format.mirrorFormat != captureMirrorNone)
+            {
+                if (studioFileExists(mirrorFilePath))
+                    return invalidParameter;
+                for (unsigned j = 0; j <= i; ++j)
+                    if (isSameStudioFile(mirrorFilePath, lanes[j].path) ||
+                        (j < i && isSameStudioFile(mirrorFilePath, lanes[j].mirrorPath)))
+                        return invalidParameter;
+            }
+            const CaptureMirrorStatus mirrorStatus =
+                lane.mirror.prepare(mirrorIsWav ? std::string() : mirrorFilePath, format,
+                                mSampleRate, lane.channels);
+            if (format.strict && strictMirrorError(mirrorStatus) != noError)
+                return strictMirrorError(mirrorStatus);
+            // Read before the writer thread starts: from then on the mirror is its.
+            mirrorFormat = lane.mirror.format();
+            mirrorActive = lane.mirror.active() && !lane.mirror.failed();
+            // Only running out of memory or threads stops the writer from starting.
+            if (!lane.writer.start(lane.file, mSampleRate, lane.channels, bufferSizeFrames,
+                               &lane.mirror, mWavBitsPerSample, capacity))
+                return format.strict ? outOfMemory : unknownError;
         }
-        if (!writeCaptureWavHeader(mFile, sampleRate, channels,
-                                   format.wavBitsPerSample))
-            return fileLoadFailed;
-        // The first exports overwrite an existing mirror, but never the take
-        // itself: without a path the mirror fails and the WAV records alone.
-        const bool mirrorIsWav =
-            !format.strict && isSameStudioFile(mirrorFilePath, filePath);
-        const CaptureMirrorStatus mirrorStatus =
-            mMirror.prepare(mirrorIsWav ? std::string() : mirrorFilePath, format,
-                            mSampleRate, mChannels);
-        if (format.strict && strictMirrorError(mirrorStatus) != noError)
-            return strictMirrorError(mirrorStatus);
-        // Read before the writer thread starts: from then on the mirror is its.
-        mirrorFormat = mMirror.format();
-        mirrorActive = mMirror.active() && !mMirror.failed();
-        // Only running out of memory or threads stops the writer from starting.
-        if (!mWriter.start(mFile, mSampleRate, mChannels, bufferSizeFrames,
-                           &mMirror, mWavBitsPerSample))
-            return format.strict ? outOfMemory : unknownError;
+
+        info[i].mirrorFormat = mirrorFormat;
+        info[i].mirrorActive = mirrorActive;
     }
-
-    mSessionStartHostTimeNanos = nowHostTimeNanos();
-    mRecording = true;
-    if (ma_device_start(&mDevice) != MA_SUCCESS)
-        return unknownError;
-    // Odd publishes this session's counts, all zero for listening.
-    mHealthGeneration.fetch_add(1);
-
-    mStartHostTimeNanos = nowHostTimeNanos();
-    info->sampleRate = mSampleRate;
-    info->channels = mChannels;
-    info->sessionStartHostTimeNanos = mSessionStartHostTimeNanos;
-    info->captureStartHostTimeNanos = mStartHostTimeNanos;
-    info->mirrorFormat = mirrorFormat;
-    info->mirrorActive = mirrorActive;
     return noError;
 }
 
@@ -535,60 +672,77 @@ PlayerErrors CaptureSession::startAndPlay(
 
 PlayerErrors CaptureSession::stop(CaptureStopInfo *info)
 {
-    if (!mRecording || !mDeviceInitialized || (!mListenOnly && mFile == nullptr))
+    if (!mRecording || mActiveLaneCount.load() != 1)
         return invalidParameter;
-    if (info == nullptr)
+    if (!info)
         return nullPointer;
+    CaptureBatch<CaptureStopInfo> result;
+    const auto error = stopMulti(1, &result);
+    *info = result.lanes[0];
+    return error;
+}
 
+PlayerErrors CaptureSession::stopMulti(unsigned capacity, CaptureBatch<CaptureStopInfo> *out)
+{
+    const auto count = mActiveLaneCount.load();
+    if (!out || !mRecording || !count || capacity < count)
+        return invalidParameter;
     withdrawHealth();
     const bool deviceStopFailed = ma_device_stop(&mDevice) != MA_SUCCESS;
     const uint64_t stopTime = nowHostTimeNanos();
     ma_device_uninit(&mDevice);
-    *info = {};
-    info->sampleRate = mSampleRate;
-    info->channels = mChannels;
-    info->sessionStartHostTimeNanos = mSessionStartHostTimeNanos;
-    info->captureStartHostTimeNanos = mStartHostTimeNanos;
-    info->firstInputBufferHostTimeNanos =
-        mFirstInputHostTimeNanos.load();
-    info->firstInputBufferFrameIndex = mFirstInputFrameIndex.load();
-    info->captureStopHostTimeNanos = stopTime;
-    if (mListenOnly)
+    out->count = count;
+    out->frames = mFrameCount.load();
+    for (unsigned i = 0; i < count; ++i)
     {
-        info->frameCount = mFrameCount.load();
-        reset();
-        return deviceStopFailed ? unknownError : noError;
-    }
-    mWriter.stop();
-    const CaptureWriterStats writerStats = mWriter.stats();
-    const uint64_t dataBytes =
-        writerStats.frameCount * mChannels * (mWavBitsPerSample / 8);
-    const unsigned int mirrorFormat = mMirror.format();
-    const uint64_t mirrorFrames = mMirror.frameCount();
-    bool mirrorSucceeded =
-        mirrorFormat != captureMirrorNone && mMirror.active() &&
-        !mMirror.failed() && mirrorFrames == writerStats.frameCount;
-    if (mirrorFormat != captureMirrorNone)
-        mirrorSucceeded =
-            mMirror.finish(!mirrorSucceeded) && mirrorSucceeded;
-    const bool wavFinalized = finalizeCaptureWav(mFile, dataBytes, writerStats.frameCount);
-    const bool wavClosed = fclose(mFile) == 0;
+        auto &lane = mLaneSlots[i];
+        auto *info = &out->lanes[i];
+        *info = {};
+        info->sampleRate = mSampleRate;
+        info->channels = lane.channels;
+        info->sessionStartHostTimeNanos = mSessionStartHostTimeNanos;
+        info->captureStartHostTimeNanos = mStartHostTimeNanos;
+        info->firstInputBufferHostTimeNanos =
+            mFirstInputHostTimeNanos.load();
+        info->firstInputBufferFrameIndex = mFirstInputFrameIndex.load();
+        info->captureStopHostTimeNanos = stopTime;
+        if (mListenOnly)
+        {
+            info->frameCount = mFrameCount.load();
+            continue;
+        }
+        lane.writer.stop();
+        const CaptureWriterStats writerStats = lane.writer.stats();
+        const uint64_t dataBytes =
+            writerStats.frameCount * lane.channels * (mWavBitsPerSample / 8);
+        const unsigned int mirrorFormat = lane.mirror.format();
+        const uint64_t mirrorFrames = lane.mirror.frameCount();
+        bool mirrorSucceeded =
+            mirrorFormat != captureMirrorNone && lane.mirror.active() &&
+            !lane.mirror.failed() && mirrorFrames == writerStats.frameCount;
+        if (mirrorFormat != captureMirrorNone)
+            mirrorSucceeded =
+                lane.mirror.finish(!mirrorSucceeded) && mirrorSucceeded;
+        const bool wavFinalized = finalizeCaptureWav(lane.file, dataBytes, writerStats.frameCount);
+        const bool wavClosed = fclose(lane.file) == 0;
 
-    info->frameCount = writerStats.frameCount;
-    info->mirrorFormat = mirrorFormat;
-    info->mirrorSucceeded = mirrorSucceeded;
-    info->mirrorFrameCount = mirrorFrames;
-    info->writerOverflowFrames = writerStats.overflowFrames;
-    info->writerSilenceFrames = writerStats.silenceFrames;
-    info->writerFailed = writerStats.failed || deviceStopFailed ||
-                         !wavFinalized || !wavClosed;
+        info->frameCount = writerStats.frameCount;
+        info->mirrorFormat = mirrorFormat;
+        info->mirrorSucceeded = mirrorSucceeded;
+        info->mirrorFrameCount = mirrorFrames;
+        info->writerOverflowFrames = writerStats.overflowFrames;
+        info->writerSilenceFrames = writerStats.silenceFrames;
+        info->writerFailed = writerStats.failed || deviceStopFailed ||
+                             !wavFinalized || !wavClosed;
+    }
+    const bool failed = mListenOnly && deviceStopFailed;
     reset();
-    return noError;
+    return failed ? unknownError : noError;
 }
 
 PlayerErrors CaptureSession::cancel()
 {
-    if (!mRecording && !mDeviceInitialized && mFile == nullptr)
+    if (!mRecording && !mDeviceInitialized && !mPreparedLaneCount)
         return noError;
     abandon();
     return noError;
@@ -614,13 +768,14 @@ void CaptureSession::abandon() noexcept
         ma_device_stop(&mDevice);
         ma_device_uninit(&mDevice);
     }
-    if (!mListenOnly)
+    for (unsigned i = 0; !mListenOnly && i < mPreparedLaneCount; ++i)
     {
-        mWriter.stop();
-        if (mFile != nullptr)
-            fclose(mFile);
-        mMirror.finish(true);
-        mWavPin.remove();
+        auto &lane = mLaneSlots[i];
+        lane.writer.stop();
+        if (lane.file)
+            fclose(lane.file);
+        lane.mirror.finish(true);
+        lane.wavPin.remove();
     }
     reset();
 }
@@ -662,38 +817,70 @@ PlayerErrors CaptureSession::clockSnapshot(CaptureClockInfo *info) const
 
 PlayerErrors CaptureSession::levelSnapshot(CaptureLevelInfo *info)
 {
-    if (!mRecording || info == nullptr)
+    CaptureBatch<CaptureLevelInfo> batch;
+    if (!info || levelsMulti(1, &batch) != noError)
         return invalidParameter;
-    const float peak = mCurrentPeak.load();
-    const float intervalPeak = mPeakSinceLastRead.exchange(0.0f);
-    info->currentPeak = peak;
-    info->currentRms = mCurrentRms.load();
-    info->peakSinceLastRead = intervalPeak > 0.0f ? intervalPeak : peak;
-    info->heldPeak = mHeldPeak.load();
-    info->frameCount = mFrameCount.load();
+    *info = batch.lanes[0];
+    return noError;
+}
+
+PlayerErrors CaptureSession::levelsMulti(unsigned capacity, CaptureBatch<CaptureLevelInfo> *out)
+{
+    const auto count = mActiveLaneCount.load();
+    if (!out || !count || capacity < count)
+        return invalidParameter;
+    out->count = count;
+    out->frames = mFrameCount.load();
+    for (unsigned i = 0; i < count; ++i)
+    {
+        auto &lane = mLaneSlots[i];
+        auto *info = &out->lanes[i];
+        const float peak = lane.currentPeak.load();
+        const float intervalPeak = lane.peakSinceLastRead.exchange(0.0f);
+        info->currentPeak = peak;
+        info->currentRms = lane.currentRms.load();
+        info->peakSinceLastRead = intervalPeak > 0.0f ? intervalPeak : peak;
+        info->heldPeak = lane.heldPeak.load();
+        info->frameCount = out->frames;
+    }
     return noError;
 }
 
 PlayerErrors CaptureSession::healthSnapshot(CaptureHealthInfo *info) const
 {
-    if (info == nullptr)
+    CaptureBatch<CaptureHealthInfo> batch;
+    if (!info || healthSnapshotMulti(1, &batch) != noError)
         return invalidParameter;
-    // The next take clears the counts only after it changed the generation,
-    // and every load here acquires. So a count that is already the next
-    // take's comes with a changed generation, and nothing is mixed.
-    const uint64_t generation = mHealthGeneration.load();
-    if ((generation & 1) == 0)
+    *info = batch.lanes[0];
+    return noError;
+}
+
+PlayerErrors CaptureSession::healthSnapshotMulti(unsigned capacity,
+    CaptureBatch<CaptureHealthInfo> *out) const
+{
+    const auto generation = mHealthGeneration.load(std::memory_order_acquire);
+    if (!out || !(generation & 1))
         return invalidParameter;
-    const CaptureWriterStats writer = mWriter.stats();
-    const CaptureMirror::Health mirror = mMirror.health();
-    if (mHealthGeneration.load() != generation)
+    const auto count = mActiveLaneCount.load(std::memory_order_acquire);
+    if (!count || capacity < count)
         return invalidParameter;
-    info->writtenFrames = writer.frameCount;
-    info->overflowFrames = writer.overflowFrames;
-    info->silenceFrames = writer.silenceFrames;
-    info->writerFailed = writer.failed;
-    info->mirrorActive = mirror.active;
-    info->mirrorFailed = mirror.failed;
+    CaptureBatch<CaptureHealthInfo> snapshot;
+    snapshot.count = count;
+    for (unsigned i = 0; i < count; ++i)
+    {
+        const auto writer = mLaneSlots[i].writer.stats();
+        const auto mirror = mLaneSlots[i].mirror.health();
+        auto *info = &snapshot.lanes[i];
+        info->writtenFrames = writer.frameCount;
+        info->overflowFrames = writer.overflowFrames;
+        info->silenceFrames = writer.silenceFrames;
+        info->writerFailed = writer.failed;
+        info->mirrorActive = mirror.active;
+        info->mirrorFailed = mirror.failed;
+    }
+    if (mHealthGeneration.load(std::memory_order_acquire) != generation)
+        return invalidParameter;
+    *out = snapshot;
     return noError;
 }
 
@@ -709,14 +896,29 @@ double CaptureSession::inputLatencySeconds() const
 
 CaptureControlResult CaptureSession::pause(CapturePauseInfo *info)
 {
+    if (mActiveLaneCount.load() > 1)
+        return captureControlInvalidParameter;
+    CaptureBatch<CapturePauseInfo> batch;
+    const auto result = pauseMulti(1, info ? &batch : nullptr);
+    if (result == captureControlOk)
+        *info = batch.lanes[0];
+    return result;
+}
+
+CaptureControlResult CaptureSession::pauseMulti(unsigned capacity,
+    CaptureBatch<CapturePauseInfo> *out)
+{
     if (!mPlayer.mInited)
         return captureControlBackendNotInitialized;
-    if (info == nullptr)
+    if (!out)
         return captureControlNullPointer;
-    if (mListenOnly || !mRecording || !mDeviceInitialized || mFile == nullptr)
+    if (mListenOnly || !mRecording || !mDeviceInitialized)
         return captureControlNotRecording;
     if (mPaused.load())
         return captureControlAlreadyPaused;
+    const auto count = mActiveLaneCount.load();
+    if (!count || capacity < count)
+        return captureControlInvalidParameter;
 
     // From here on no input is kept. Wait out a callback that read the flag
     // before it was set; callbacks are short and never wait on this thread.
@@ -741,29 +943,36 @@ CaptureControlResult CaptureSession::pause(CapturePauseInfo *info)
         ma_data_converter_reset(&mDevice.capture.converter);
     }
 
-    // Paused input has no level.
-    mCurrentPeak.store(0.0f);
-    mCurrentRms.store(0.0f);
-    mPeakSinceLastRead.store(0.0f);
-
-    // Nothing enqueues now, so the writer thread can write out the queue and
-    // flush the WAV and the mirror. The WAV header keeps its sizes until
-    // stop, as while recording.
-    const CaptureFlushResult flush = mWriter.flushForPause(2000);
-    const CaptureWriterStats writerStats = mWriter.stats();
-
+    uint64_t requests[kStudioMaxCaptureLanes];
+    for (unsigned i = 0; i < count; ++i)
+    {
+        auto &lane = mLaneSlots[i];
+        lane.currentPeak.store(0);
+        lane.currentRms.store(0);
+        lane.peakSinceLastRead.store(0);
+    }
+    for (unsigned i = 0; i < count; ++i)
+        requests[i] = mLaneSlots[i].writer.requestPauseFlush();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
     mPauseHostTimeNanos = pauseTime;
     ++mPauseCount;
-
-    info->pauseHostTimeNanos = pauseTime;
-    info->takeFrameCount = mFrameCount.load();
-    info->fileFrameCount = flush.fileFrameCount;
-    info->mirrorFrameCount = flush.mirrorFrameCount;
-    info->writerOverflowFrames = writerStats.overflowFrames;
-    info->writerSilenceFrames = writerStats.silenceFrames;
-    info->writerFailed = writerStats.failed;
-    info->flushed = flush.flushed;
-    info->inputDeviceStopped = deviceStopped;
+    out->count = count;
+    for (unsigned i = 0; i < count; ++i)
+    {
+        auto &writer = mLaneSlots[i].writer;
+        const auto flush = writer.collectPauseFlush(requests[i], deadline);
+        const auto writerStats = writer.stats();
+        auto *info = &out->lanes[i];
+        info->pauseHostTimeNanos = pauseTime;
+        info->takeFrameCount = mFrameCount.load();
+        info->fileFrameCount = flush.fileFrameCount;
+        info->mirrorFrameCount = flush.mirrorFrameCount;
+        info->writerOverflowFrames = writerStats.overflowFrames;
+        info->writerSilenceFrames = writerStats.silenceFrames;
+        info->writerFailed = writerStats.failed;
+        info->flushed = flush.flushed;
+        info->inputDeviceStopped = deviceStopped;
+    }
     return captureControlOk;
 }
 
@@ -773,7 +982,7 @@ CaptureControlResult CaptureSession::resume(CaptureResumeInfo *info)
         return captureControlBackendNotInitialized;
     if (info == nullptr)
         return captureControlNullPointer;
-    if (mListenOnly || !mRecording || !mDeviceInitialized || mFile == nullptr)
+    if (mListenOnly || !mRecording || !mDeviceInitialized || mLaneSlots[0].file == nullptr)
         return captureControlNotRecording;
     if (!mPaused.load())
         return captureControlNotPaused;
@@ -813,33 +1022,40 @@ CaptureControlResult CaptureSession::resume(CaptureResumeInfo *info)
 void CaptureSession::reset()
 {
     withdrawHealth();
-    mWriter.resetStats();
-    if (mListenOnly)
-        mMirror.resetHealth();
-    else
-        mMirror.reset();
+    mActiveLaneCount.store(0, std::memory_order_release);
+    for (unsigned i = 0; i < mPreparedLaneCount; ++i)
+    {
+        auto &lane = mLaneSlots[i];
+        lane.writer.resetStats();
+        lane.writer.releaseBuffers();
+        if (mListenOnly)
+            lane.mirror.resetHealth();
+        else
+            lane.mirror.reset();
+        lane.file = nullptr;
+        lane.wavPin.release();
+        std::vector<float>().swap(lane.workBuffer);
+        lane.currentPeak.store(0);
+        lane.currentRms.store(0);
+        lane.peakSinceLastRead.store(0);
+        lane.heldPeak.store(0);
+    }
+    mPreparedLaneCount = 0;
+    std::vector<float>().swap(mMonitorBuffer);
+    mMonitorChannels = 0;
     mListenOnly = false;
     mDeviceInitialized = false;
     mRecording = false;
-    mFile = nullptr;
-    mWavPin.release();
     mSampleRate = 0;
-    mChannels = 0;
     mWavBitsPerSample = 32;
     mSessionStartHostTimeNanos = 0;
     mStartHostTimeNanos = 0;
-    mInputGain = 1.0f;
-    mWorkBuffer.clear();
-    mDeviceChannels = mFirstChannel = 0;
+    mDeviceChannels = 0;
     mChunkFrames = 0;
     mFrameCount.store(0);
     publishLastInputBuffer(0, 0);
     mFirstInputHostTimeNanos.store(0);
     mFirstInputFrameIndex.store(0);
-    mCurrentPeak.store(0.0f);
-    mCurrentRms.store(0.0f);
-    mPeakSinceLastRead.store(0.0f);
-    mHeldPeak.store(0.0f);
     if (mPaused.exchange(false))
         CaptureMonitor::release(CaptureMonitor::kCapturePaused);
     mAwaitingResumeInput.store(false);
@@ -924,4 +1140,35 @@ CaptureControlResult Player::pauseCapture(CapturePauseInfo *info)
 CaptureControlResult Player::resumeCapture(CaptureResumeInfo *info)
 {
     return mCaptureSession->resume(info);
+}
+
+PlayerErrors Player::isCaptureRunningForMonitor() const
+{
+    return mCaptureSession->isHealthRunning() ? noError : invalidParameter;
+}
+
+PlayerErrors Player::startMulti(const CaptureLaneConfig *lanes, unsigned count,
+    unsigned rate, unsigned frames, int device, const CaptureFormat &format, CaptureStartInfo *info)
+{
+    return mCaptureSession->startMulti(lanes, count, rate, frames, device, format, info);
+}
+
+CaptureControlResult Player::pauseMulti(unsigned capacity, CaptureBatch<CapturePauseInfo> *out)
+{
+    return mCaptureSession->pauseMulti(capacity, out);
+}
+
+PlayerErrors Player::stopMulti(unsigned capacity, CaptureBatch<CaptureStopInfo> *out)
+{
+    return mCaptureSession->stopMulti(capacity, out);
+}
+
+PlayerErrors Player::healthSnapshotMulti(unsigned capacity, CaptureBatch<CaptureHealthInfo> *out) const
+{
+    return mCaptureSession->healthSnapshotMulti(capacity, out);
+}
+
+PlayerErrors Player::levelsMulti(unsigned capacity, CaptureBatch<CaptureLevelInfo> *out)
+{
+    return mCaptureSession->levelsMulti(capacity, out);
 }

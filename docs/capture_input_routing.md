@@ -1,6 +1,6 @@
 # Native hardware input routing
 
-30 December 2026
+1 January 2027
 
 Call `listCaptureDevicesV3()` to get the input name, current list ID, opaque
 `deviceUid`, and `nativeChannels`. A width of zero means unknown. V3 reports
@@ -78,3 +78,32 @@ a session revokes permission, so check the route again for the new session.
 `startCaptureAndPlayV3` starts a voice alongside the recording. Both recording
 methods use V2 WAV and mirror formats, require new files, and support pause
 and resume. Input capture is unavailable on the web.
+
+## Simultaneous capture (V4)
+
+Pass 1–16 `SoLoudCaptureLane` entries to `startCaptureMultiV4` or
+`startCaptureListenMultiV4`. All lanes share one device, sample rate and
+period. Dart accepts rates and periods from 1 to 65,536. Use explicit
+zero-based mono offsets or even stereo offsets. Overlapping inputs are
+allowed. Each lane applies its own gain before metering, writing and
+monitoring. Listening ignores paths and creates no files.
+
+Recording needs distinct new WAV and mirror destinations. All lanes use the
+same file formats. A storage failure starting a mirror leaves that lane's WAV
+running. Check each start result's `mirrorActive`. The writers share a 64 MiB
+ring budget. Each replaces its own overflow with silence in time order.
+
+Read `getCaptureLevelSnapshotsMultiV4` and `getCaptureHealthMultiV4` in
+request order. `pauseCaptureMultiV4` requests every flush before waiting up
+to two seconds in total. Check each result's `flushed`. Use `resumeCapture`,
+`cancelCapture`, latency, clock and monitor controls as for one lane.
+`stopCaptureMultiV4().frameCount` counts accepted input frames. Each lane
+reports frames actually written, or accepted frames when listening. Inspect
+each writer's failure flag even when stop succeeds.
+
+With multiple lanes, single-lane stop, level and health calls return
+`invalidParameter`. Single-lane pause returns `captureControlInvalidParameter`
+(8), surfaced as `SoLoudCaptureControlException`. These calls leave capture
+running. Monitoring scales the sum by the inverse square root of the lane
+count and softly limits the final mix above 0.85. This never changes the WAVs.
+Web bindings report unsupported capture.

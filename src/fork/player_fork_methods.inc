@@ -63,6 +63,16 @@
   /// @brief Capture the current input level from the active capture session.
   PlayerErrors getCaptureLevelSnapshot(CaptureLevelInfo *info);
 
+  // V4 operations share one device and clock across lanes.
+  PlayerErrors startMulti(const CaptureLaneConfig *lanes, unsigned count,
+      unsigned sampleRate, unsigned bufferSizeFrames, int captureDeviceID,
+      const CaptureFormat &format, CaptureStartInfo *info);
+  PlayerErrors stopMulti(unsigned capacity, CaptureBatch<CaptureStopInfo> *out);
+  PlayerErrors levelsMulti(unsigned capacity, CaptureBatch<CaptureLevelInfo> *out);
+  PlayerErrors healthSnapshotMulti(unsigned capacity, CaptureBatch<CaptureHealthInfo> *out) const;
+  CaptureControlResult pauseMulti(unsigned capacity, CaptureBatch<CapturePauseInfo> *out);
+  PlayerErrors isCaptureRunningForMonitor() const;
+
   /// @brief How the running take's files are doing. Any thread, any time while
   /// the player exists.
   PlayerErrors getCaptureHealth(CaptureHealthInfo *info) const;

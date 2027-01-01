@@ -1,12 +1,12 @@
 ---
 name: flutter-soloud-output-capture
-version: 3
+version: 4
 description: Teaches how to record the flutter_soloud engine's mixed master output as a Stream<Uint8List> (raw PCM or Opus/Vorbis/FLAC/WAV) using startMixerOutputStream/stopMixerOutputStream, including the WAV header fix-up and capturing from a worker isolate via SoLoudIsolate. Use when the user wants to record, save, export, share or stream what the app is playing (the final mix, excluding microphone input), e.g. "save the mix to a .wav file", "record the game audio", "export my beat/loop/synth performance", "stream the engine output over the network", "feed the app's audio to an encoder or a WebRTC/voice pipeline", or needs the mixed PCM for analysis or tests.
 ---
 
 # Mixer output capture
 
-flutter_soloud taps the master mixer output: everything the engine mixes (all voices, buses, and active global filters) is copied into a native circular buffer and delivered to Dart as a broadcast `Stream<Uint8List>` of audio chunks. This is a capture of the *output* the engine produces — it is not an input device. For microphone input use this fork’s native V3 capture methods. Capture runs on all platforms; on web it requires the WebAssembly build (`--wasm`).
+flutter_soloud taps the master mixer output: everything the engine mixes (all voices, buses, and active global filters) is copied into a native circular buffer and delivered to Dart as a broadcast `Stream<Uint8List>` of audio chunks. This is a capture of the *output* the engine produces — it is not an input device. For microphone input use V3 for one route or `startCaptureMultiV4` for up to 16 routes on one device. Capture runs on all platforms; on web it requires the WebAssembly build (`--wasm`).
 
 ## Minimal example
 

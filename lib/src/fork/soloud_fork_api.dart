@@ -771,6 +771,20 @@ mixin _SoLoudForkApi {
     }
   }
 
+  void _forkSeekFrame(SoundHandle handle, int frame) {
+    if (!_soloud.isInitialized) {
+      throw const SoLoudNotInitializedException();
+    }
+    if (frame < 0) {
+      throw RangeError.value(frame, 'frame', 'Must be non-negative');
+    }
+    final error = _soloud._controller.soLoudFFI.seekFrame(handle, frame);
+    _soloud._logPlayerError(error, from: 'seekFrame() result');
+    if (error != PlayerErrors.noError) {
+      throw SoLoudCppException.fromPlayerError(error);
+    }
+  }
+
   void _forkSetVoiceEnvelope(SoundHandle handle, VoiceEnvelope envelope) {
     if (!_soloud.isInitialized) {
       throw const SoLoudNotInitializedException();

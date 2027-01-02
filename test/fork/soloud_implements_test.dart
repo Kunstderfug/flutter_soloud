@@ -82,6 +82,7 @@ void main() {
       soloud.revokeCaptureMonitor,
       soloud.handoffVoiceGroups,
       soloud.getPlaybackAnchors,
+      soloud.seekFrame,
       soloud.seekPrecise,
       soloud.setVoiceEnvelope,
       soloud.clearVoiceEnvelope,

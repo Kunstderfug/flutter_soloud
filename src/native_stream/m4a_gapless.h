@@ -11,6 +11,14 @@
 /// player has to drop [delay] frames at the start and stop after the valid
 /// length to be gapless and sample-accurate.
 struct M4aGaplessInfo {
+    uint32_t audioTrackCount = 0;
+    uint32_t videoTrackCount = 0;
+    bool hasProtection = false;
+    bool isFragmented = false;
+    uint32_t elstEntryCount = 0;
+    bool hasEmptyEdit = false;
+    bool hasNonUnityRate = false;
+
     /// Whether an audio track (`hdlr` = `soun`) with an `mdhd` was found.
     bool hasAudioTrack = false;
     /// The audio track's media timescale (`mdhd`).

@@ -867,6 +867,28 @@ Player::PendingSound Player::decodeFile(
     newSound->completeFileName = completeFileName;
 
     SoLoud::result result;
+    // fork: an MP4 payload can contain convincing MP3 sync frames.
+    SoLoud::DiskFile file;
+    std::vector<unsigned char> header;
+    if (!loadIntoMem && file.open(completeFileName.c_str()) == SoLoud::SO_NO_ERROR)
+    {
+        header.resize(64);
+        header.resize(file.read(header.data(), 64));
+#if NATIVE_STREAM_SUPPORTED
+        if (NativeAudioDecoder::isM4aOrMp4(header.data(), header.size()))
+        {
+            auto stream = std::make_unique<SoLoud::NativeStream>();
+            const auto streamResult = stream->load(completeFileName.c_str());
+            pending.error = fromSoLoudError(streamResult);
+            if (streamResult == SoLoud::SO_NO_ERROR)
+            {
+                newSound->sound = std::move(stream);
+                newSound->soundType = TYPE_NATIVE_STREAM;
+            }
+            return pending;
+        }
+#endif
+    }
     if (loadIntoMem)
     {
         newSound->sound = std::make_unique<SoLoud::Wav>();
@@ -883,13 +905,9 @@ Player::PendingSound Player::decodeFile(
     pending.error = fromSoLoudError(result);
     if (result != SoLoud::SO_NO_ERROR)
     {
-        // Open through DiskFile so Windows converts the UTF-8 path to UTF-16
-        // the same way Wav/WavStream did above, and reuse the handle so the
-        // header sniff and any fallback read come from the same open file.
-        SoLoud::DiskFile file;
-        std::vector<unsigned char> header;
-        if (file.open(completeFileName.c_str()) == SoLoud::SO_NO_ERROR &&
-            readFileBytes(file, header, 64))
+        if (!header.empty() || (loadIntoMem &&
+            file.open(completeFileName.c_str()) == SoLoud::SO_NO_ERROR &&
+            readFileBytes(file, header, 64)))
         {
             std::vector<unsigned char> bytes;
             if (header.size() >= 4 && std::memcmp(header.data(), "OggS", 4) == 0 &&
@@ -899,21 +917,6 @@ Player::PendingSound Player::decodeFile(
             }
             else if (!loadIntoMem && NativeAudioDecoder::isSupportedNativeFormat(header.data(), header.size()))
             {
-#if NATIVE_STREAM_SUPPORTED
-                // M4A/MP4 streams from disk: only the container metadata and a
-                // short head are decoded here, each voice decodes the rest.
-                if (NativeAudioDecoder::isM4aOrMp4(header.data(), header.size()))
-                {
-                    auto stream = std::make_unique<SoLoud::NativeStream>();
-                    if (stream->load(completeFileName.c_str()) == SoLoud::SO_NO_ERROR)
-                    {
-                        newSound->sound = std::move(stream);
-                        newSound->soundType = TYPE_NATIVE_STREAM;
-                        pending.error = noError;
-                        return pending;
-                    }
-                }
-#endif
                 // Other native formats (AAC, AC-3, E-AC-3 elementary streams,
                 // and M4A/MP4 without a streaming backend) have no streaming
                 // decoder for LoadMode.disk: decode the whole file to PCM instead.

@@ -31,7 +31,16 @@ typedef enum StudioCodecResult
   /// A valid file or parameter this build or these functions do not handle,
   /// including every call in a NO_XIPH_LIBS build.
   studioCodecUnsupported = 7,
+  studioCodecCancelled = 8,
 } StudioCodecResult;
+
+typedef struct StudioMediaInfo
+{
+  uint32_t format;
+  uint32_t sampleRate;
+  uint32_t channels;
+  uint64_t totalFrames;
+} StudioMediaInfo;
 
 /// Facts about an Ogg Opus file. Frame counts are per channel at 48 kHz.
 typedef struct StudioOpusInfo

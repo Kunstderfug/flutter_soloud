@@ -606,11 +606,26 @@ namespace SoLoud
 
 	result Soloud::seek(handle aVoiceHandle, time aSeconds)
 	{
+		return seekInternal(aVoiceHandle, aSeconds, 0, false);
+	}
+
+	// fork: share the entire mixer transaction, including failed seeks.
+	result Soloud::seekFrame(handle aVoiceHandle, uint64_t aFrame)
+	{
+		return seekInternal(aVoiceHandle, 0, aFrame, true);
+	}
+
+	result Soloud::seekInternal(handle aVoiceHandle, time aSeconds, uint64_t aFrame, bool exact)
+	{
 		result res = SO_NO_ERROR;
 		result singleres = SO_NO_ERROR;
 		FOR_ALL_VOICES_PRE
 			// fork: a throwing source seek must not leave the audio mutex locked.
-			try { singleres = mVoice[ch]->seek(aSeconds, mScratch.mData, mScratchSize); }
+			try
+			{
+				singleres = exact ? mVoice[ch]->seekFrame(aFrame, mScratch.mData, mScratchSize)
+					: mVoice[ch]->seek(aSeconds, mScratch.mData, mScratchSize);
+			}
 			catch (const std::bad_alloc &) { singleres = OUT_OF_MEMORY; }
 			catch (...) { singleres = UNKNOWN_ERROR; }
 		if (singleres == SO_NO_ERROR)
@@ -621,7 +636,7 @@ namespace SoLoud
 				floor(aSeconds * mVoice[ch]->mBaseSamplerate);
 			// fork: the counter follows the source's real cursor when it has one.
 			fork_playback::syncSourceCursor(mVoice[ch],
-				!(samplePosition > 0) ? 0
+				exact ? aFrame : !(samplePosition > 0) ? 0
 				: samplePosition >= 18446744073709549568.0 ? UINT64_MAX
 				: (uint64_t)samplePosition);
 			fork_playback::endLoopGap(mVoice[ch]); // fork: loop gap

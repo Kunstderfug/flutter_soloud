@@ -6,7 +6,7 @@
 # On macOS the ExtAudioFile backend is compared with the full decode, also on
 # an Apple-encoded (iTunSMPB) file made with afconvert when available.
 #
-# Pass --tsan to build under ThreadSanitizer instead of AddressSanitizer.
+# Pass --plain, --asan (address and undefined behavior) or --tsan.
 
 set -e
 
@@ -15,7 +15,12 @@ cd "$REPO_ROOT"
 
 SANITIZER=(-fsanitize=address -fno-omit-frame-pointer)
 OUT="${TMPDIR:-/tmp}/native_stream_test"
-if [ "$1" == "--tsan" ]; then
+if [ "$1" == "--plain" ]; then
+    SANITIZER=()
+    OUT="${OUT}_plain"
+elif [ "$1" == "--asan" ]; then
+    SANITIZER=(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+elif [ "$1" == "--tsan" ]; then
     SANITIZER=(-fsanitize=thread)
     OUT="${OUT}_tsan"
 fi
@@ -45,7 +50,7 @@ c++ -std=c++17 -O1 -g -Wall -pthread "${SANITIZER[@]}" \
 
 # Files that decode deterministically wherever decoding starts (see the
 # test): Apple's encoder, and ffmpeg's without noise substitution.
-WORK_DIR="$(mktemp -d)"
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/native-stream.XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
 APPLE_ENCODED=""
 FFMPEG_ENCODED=""
@@ -66,3 +71,9 @@ if command -v ffmpeg > /dev/null; then
 fi
 
 "$OUT" example/assets/audio "$APPLE_ENCODED" "$FFMPEG_ENCODED" "$AC3_IN_MP4" "${NO_EDIT_LIST:-}"
+
+# The Player routing test links the entire plugin separately. CMake captures
+# only the standalone engine target above. The fork suite also runs routing.
+if [ "$(uname)" = Darwin ] && [ -z "${CAPTURE_FILE:-}" ]; then
+    test/fork/run_disk_routing_test.sh "$1"
+fi

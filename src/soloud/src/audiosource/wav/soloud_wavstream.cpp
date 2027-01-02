@@ -1479,11 +1479,22 @@ namespace SoLoud
 			const double frame = floor(mBaseSamplerate * aSeconds + 0.5);
 			if (std::isnan(frame))
 				return INVALID_PARAMETER;
+			return seekFrame(frame <= 0 ? 0 : frame >= double(UINT64_MAX) ? UINT64_MAX : uint64_t(frame),
+				mScratch, mScratchSize);
+		}
+		return AudioSourceInstance::seek(aSeconds, mScratch, mScratchSize);
+	}
+
+	// fork: both seek APIs use the same codec dispatch and recovery.
+	result WavStreamInstance::seekFrame(uint64_t frame, float *mScratch, unsigned int mScratchSize)
+	{
+		if (mCodec.mOgg)
+		{
 			const bool counted = mParent->mFiletype == WAVSTREAM_WAV ||
 				(mParent->mFiletype != WAVSTREAM_OGG && mParent->mSampleCount > 0);
 			const uint64_t last = counted ? mParent->mSampleCount :
 				mParent->mFiletype == WAVSTREAM_OGG ? 0xFFFFFFFFu : (uint64_t)INT64_MAX;
-			const uint64_t pos = frame <= 0 ? 0 : frame >= (double)last ? last : (uint64_t)frame;
+			const uint64_t pos = std::min(frame, last);
 			mStreamEnded = false;
 
 			switch (mParent->mFiletype)
@@ -1504,7 +1515,12 @@ namespace SoLoud
 				// Seeks from the nearest point of the seek table before
 				// [pos] (see WavStream::loadmp3), or, when the table could
 				// not be built, by decoding from the start of the file.
-				drmp3_seek_to_pcm_frame(mCodec.mMp3, pos);
+				if (!drmp3_seek_to_pcm_frame(mCodec.mMp3, pos))
+				{
+					if (!drmp3_seek_to_pcm_frame(mCodec.mMp3, mOffset))
+						mStreamEnded = true;
+					return FILE_LOAD_FAILED;
+				}
 				mOffset = pos;
 				mStreamPosition = (double)pos / mBaseSamplerate;
 				return 0;
@@ -1527,7 +1543,7 @@ namespace SoLoud
 		}
 		else
 		{
-			return AudioSourceInstance::seek(aSeconds, mScratch, mScratchSize);
+			return AudioSourceInstance::seek(double(frame) / mBaseSamplerate, mScratch, mScratchSize);
 		}
 
 		return NOT_IMPLEMENTED;
@@ -1845,7 +1861,7 @@ namespace SoLoud
 
 		// ###### flutter_soloud local patch (MP3 end of audio) ######
 		limitMp3ToAudio(decoder, fp);
-		drmp3_uint64 samples = drmp3_get_pcm_frame_count(&decoder);
+		const uint64_t samples = mp3PlayableFrameCount(decoder, drmp3_get_pcm_frame_count(&decoder));
 
 		mBaseSamplerate = (float)decoder.sampleRate;
 		mSampleCount = samples;

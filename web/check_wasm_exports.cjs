@@ -10,8 +10,9 @@ async function main() {
   const required = [...new Set([...bindings.matchAll(
     /@JS\('Module_soloud\.(_[^']+)'\)/g,
   )].map(match => match[1]))];
-  // Native-only capture still ships the same ABI in both web builds.
+  // Native-only capture and frame seeking still ship the same ABI in both web builds.
   required.push(
+    '_seekFrame',
     '_startCaptureMultiV4',
     '_startCaptureListenMultiV4',
     '_pauseCaptureMultiV4',

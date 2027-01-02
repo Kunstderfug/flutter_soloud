@@ -32,6 +32,7 @@ forkBeforeInitCalls = {
       s.handoffVoiceGroups(outgoing: [h], incoming: [h], fade: Duration.zero),
   // Playback anchors.
   'getPlaybackAnchors': (s, _, h) => s.getPlaybackAnchors([h]),
+  'seekFrame': (s, _, h) => s.seekFrame(h, 1),
   'seekPrecise': (s, _, h) => s.seekPrecise(h, 1),
   // Voice envelope.
   'setVoiceEnvelope': (s, _, h) => s.setVoiceEnvelope(h, const VoiceEnvelope()),

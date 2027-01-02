@@ -8,6 +8,14 @@
 
 namespace SoLoud
 {
+	// fork: only the Xing count path already discounts priming and padding.
+	inline uint64_t mp3PlayableFrameCount(const drmp3 &mp3, uint64_t scanned)
+	{
+		if (mp3.totalPCMFrameCount != DRMP3_UINT64_MAX)
+			return scanned;
+		return scanned > mp3.delayInPCMFrames ? scanned - mp3.delayInPCMFrames : 0;
+	}
+
 	// dr_mp3 uses the Xing/Info frame count but ignores its byte count.
 	// A frame followed by zero padding instead of another sync header or
 	// EOF can be discarded, with the decoder scanning all the padding for

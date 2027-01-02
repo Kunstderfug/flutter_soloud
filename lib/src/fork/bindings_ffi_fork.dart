@@ -1158,6 +1158,12 @@ mixin _FlutterSoLoudFfiFork on FlutterSoLoud {
   }
 
   @override
+  PlayerErrors seekFrame(SoundHandle handle, int frame) {
+    final error = native.seekFrame(handle.id, frame);
+    return PlayerErrors.values[error.value];
+  }
+
+  @override
   PlayerErrors setVoiceEnvelope(SoundHandle handle, VoiceEnvelope envelope) {
     final error = native.setVoiceEnvelope(
       handle.id,

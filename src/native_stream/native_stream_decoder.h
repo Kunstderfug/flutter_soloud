@@ -20,6 +20,8 @@ struct NativeStreamFormat {
     float sampleRate = 0.0f;
     /// Playable frames, with encoder delay and padding already excluded.
     uint64_t totalFrames = 0;
+    /// Apple file format ID from the pinned decoder, for import validation.
+    uint32_t formatId = 0;
 };
 
 /// An incremental, seekable decoder producing interleaved float PCM. Frame 0

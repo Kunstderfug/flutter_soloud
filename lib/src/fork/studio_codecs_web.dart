@@ -39,3 +39,31 @@ class StudioOpusDecoder {
   /// Nothing to release on the web.
   void close() {}
 }
+
+/// File-only decoding is unavailable on the web.
+abstract final class StudioMediaDecoder {
+  /// Native only.
+  static int createToken() => _unsupported('createToken');
+
+  /// Native only.
+  static StudioMediaInfo openToken(
+    int handle,
+    String path,
+    StudioMediaFormat format, {
+    bool strictImportValidation = false,
+    bool buildSeekTable = false,
+  }) => _unsupported('openToken');
+
+  /// Native only.
+  static StudioMediaReadResult read(
+    int handle,
+    int maxFrames, {
+    int seekFrame = -1,
+  }) => _unsupported('read');
+
+  /// Native only.
+  static void cancel(int handle) => _unsupported('cancel');
+
+  /// Native only.
+  static void close(int handle) => _unsupported('close');
+}

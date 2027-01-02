@@ -85,6 +85,10 @@ mixin _FlutterSoLoudForkApi {
   @mustBeOverridden
   PlayerErrors seekPrecise(SoundHandle handle, double seconds);
 
+  /// Positions a native voice at a source frame.
+  @mustBeOverridden
+  PlayerErrors seekFrame(SoundHandle handle, int frame);
+
   /// Gives the voice [handle] an envelope, or replaces the one it has.
   /// [PlayerErrors.invalidParameter] for values out of range and for a voice
   /// group, [PlayerErrors.soundHandleNotFound] for a handle that plays

@@ -1,6 +1,6 @@
 ---
 name: flutter-soloud-playback
-version: 17
+version: 18
 description: Teaches everyday playback control in the flutter_soloud package — play()/playSource, pause/stop/seek, looping regions, play speed, per-play pitch/volume variation, voice limit and protection, and voice groups. Use when the user asks to play a sound or sound effect, play the same sound many times (gunshots, footsteps, hits, UI clicks), loop music or an engine hum, pause/resume/stop playback or build a pause menu, seek or show position, loop a region of a track, change playback speed, or manage concurrent voices with flutter_soloud. For repeated sounds on a regular cadence, the lowest latency on a tap, or sample-accurate timing (playClocked, playScheduled), see flutter-soloud-scheduling.
 ---
 
@@ -155,11 +155,13 @@ final t = exact.fold(anchors.engineTimeSeconds, (m, a) => max(m, a.timeSeconds))
 for (final a in exact) {
   final frame = a.frame + (t - a.timeSeconds) * a.frameRate; // wrap into loopStartFrame..loopEndFrame if looping
 }
-SoLoud.instance.seekPrecise(handleB, 12.345678); // seconds as a double: lands on an exact frame
+SoLoud.instance.seekPrecise(handleB, 12.345678); // seconds as a double
+SoLoud.instance.seekFrame(handleB, 15053); // integer source frames on native disk streams
 ```
 
 - An anchor is exact to half a source frame. Project it only forward in time (`t >= timeSeconds`); it says nothing about what was heard before `timeSeconds`. `max` is from `dart:math`.
 - When the state is not exact, fall back to `getPosition`.
+- `seekFrame` takes a non-negative source frame. It is unavailable on the web. For a scheduled voice group, a late native decoder produces silence until it catches up with the group. Ordinary starts still wait for the requested samples.
 - `seekPrecise` throws `ArgumentError` for NaN or infinity. On the web it has `seek`'s float precision.
 
 ### Sample-accurate clip gain and fades

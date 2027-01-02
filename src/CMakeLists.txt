@@ -63,6 +63,7 @@ list(APPEND PLUGIN_SOURCES
   "${SRC_DIR}/fork/peak_job.cpp"
   "${SRC_DIR}/fork/peak_reducer.cpp"
   "${SRC_DIR}/fork/studio_codecs.cpp"
+  "${SRC_DIR}/fork/studio_media_decoder.cpp"
   "${SRC_DIR}/capture/capture_mirror.cpp"
   "${SRC_DIR}/capture/capture_processing.cpp"
   "${SRC_DIR}/capture/capture_session.cpp"

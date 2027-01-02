@@ -88,6 +88,20 @@ void main() {
     expect(anchor.frame, 0);
   });
 
+  test(
+    'seekFrame accepts exact frames and rejects negative positions',
+    () async {
+      final sound = await loadSine(duration: const Duration(seconds: 5));
+      final handle = SoLoud.instance.play(sound, paused: true);
+      SoLoud.instance.seekFrame(handle, 15053);
+      expect(
+        SoLoud.instance.getPlaybackAnchors([handle]).anchors.single.frame,
+        15053,
+      );
+      expect(() => SoLoud.instance.seekFrame(handle, -1), throwsRangeError);
+    },
+  );
+
   test('seekPrecise lands on the requested source frame', () async {
     final sound = await loadSine(duration: const Duration(seconds: 5));
     final handle = SoLoud.instance.play(sound, paused: true);

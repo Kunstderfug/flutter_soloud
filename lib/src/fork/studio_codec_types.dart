@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 /// Why a Studio codec call failed. The values are those of the native
 /// `StudioCodecResult`, in the same order.
 enum StudioCodecError {
@@ -28,6 +30,9 @@ enum StudioCodecError {
   /// A file or parameter these functions do not handle, a build without the
   /// Xiph libraries, or the web.
   unsupported,
+
+  /// The job was cancelled or its token was retired.
+  cancelled,
 }
 
 /// Thrown by the Studio codec functions.
@@ -78,4 +83,55 @@ final class StudioOpusFileInfo {
 
   /// `rawDecodedFrames - preSkip - endTrim`: the length of the audio.
   final int playableFrames;
+}
+
+/// Container expected by a Studio file job.
+enum StudioMediaFormat {
+  /// MPEG Layer III audio.
+  mp3,
+
+  /// MPEG-4 audio on Apple platforms.
+  m4a,
+}
+
+/// Source format and gapless length of an opened decoder.
+final class StudioMediaInfo {
+  /// Creates a description of decoded PCM.
+  const StudioMediaInfo({
+    required this.format,
+    required this.sampleRate,
+    required this.channels,
+    required this.totalFrames,
+  });
+
+  /// Verified container.
+  final StudioMediaFormat format;
+
+  /// Frames per second.
+  final int sampleRate;
+
+  /// Interleaved channels per frame.
+  final int channels;
+
+  /// Playable frames, or zero for an uncounted sequential MP3.
+  final int totalFrames;
+}
+
+/// A batch of interleaved PCM owned by Dart.
+final class StudioMediaReadResult {
+  /// Creates a decoded batch.
+  const StudioMediaReadResult({
+    required this.samples,
+    required this.frames,
+    required this.skippedMp3Frames,
+  });
+
+  /// Exactly [frames] times the channel count samples.
+  final Float32List samples;
+
+  /// Frames decoded, zero at end of file.
+  final int frames;
+
+  /// Compressed frames skipped, including priming on the first strict read.
+  final int skippedMp3Frames;
 }

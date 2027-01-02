@@ -51,6 +51,8 @@ namespace SoLoud
 		~NativeStreamInstance() override;
 
 		unsigned int getAudio(float *aBuffer, unsigned int aSamplesToRead, unsigned int aBufferSize) override;
+		// fork: exact source frames
+		result seekFrame(uint64_t frame, float *scratch, unsigned int size) override;
 		result seek(time aSeconds, float *aScratch, unsigned int aScratchSize) override;
 		result rewind() override;
 		bool hasEnded() override;

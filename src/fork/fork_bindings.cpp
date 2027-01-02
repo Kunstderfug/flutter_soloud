@@ -993,6 +993,24 @@ extern "C"
     }
   }
 
+  FFI_PLUGIN_EXPORT enum PlayerErrors seekFrame(unsigned int handle, uint64_t frame)
+  {
+    if (!gPlayer || !gPlayer->isInited())
+      return backendNotInited;
+    try
+    {
+      return gPlayer->seekFrame(handle, frame);
+    }
+    catch (const std::bad_alloc &)
+    {
+      return outOfMemory;
+    }
+    catch (...)
+    {
+      return unknownError;
+    }
+  }
+
   /////////////////////////////////////////
   /// Voice envelope
   /////////////////////////////////////////

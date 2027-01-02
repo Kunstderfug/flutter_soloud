@@ -146,7 +146,9 @@ namespace SoLoud
 			// Don't auto-stop sound
 			DISABLE_AUTOSTOP = 256,
 			// Render exact output period directly into scratch when sample rates match 1:1
-			REALTIME_DIRECT = 512
+			REALTIME_DIRECT = 512,
+			// fork: scheduled voices keep time through decoder starvation.
+			TIMELINE_LOCKED = 1024
 		};
 		// Ctor
 		AudioSourceInstance();
@@ -467,6 +469,11 @@ namespace SoLoud
 		// Has the stream ended?
 		virtual bool hasEnded() = 0;
 		// Seek to certain place in the stream. Base implementation is generic "tape" seek (and slow).
+		// fork: exact source frames
+		virtual result seekFrame(uint64_t frame, float *scratch, unsigned int size)
+		{
+			return seek(double(frame) / mBaseSamplerate, scratch, size);
+		}
 		virtual result seek(time aSeconds, float *mScratch, unsigned int mScratchSize);
 		// Rewind stream. Base implementation returns NOT_IMPLEMENTED, meaning it can't rewind.
 		virtual result rewind();

@@ -55,6 +55,18 @@ extern "C"
   /// until it returns. The worker should close in finally, before it exits.
   FFI_PLUGIN_EXPORT enum PlayerErrors soloud_peakClose(uint64_t handle);
 
+  // Tokens can cross isolates. Only open and read perform file I/O.
+  FFI_PLUGIN_EXPORT StudioCodecResult studio_media_decoder_create_token(uint64_t *handleOut);
+  FFI_PLUGIN_EXPORT StudioCodecResult studio_media_decoder_cancel(uint64_t handle);
+  FFI_PLUGIN_EXPORT StudioCodecResult studio_media_decoder_close(uint64_t handle);
+  FFI_PLUGIN_EXPORT StudioCodecResult studio_media_decoder_open_token(
+      uint64_t handle, const char *path, uint32_t expectedFormat,
+      uint32_t strictImportValidation, uint32_t buildSeekTable, StudioMediaInfo *infoOut);
+  FFI_PLUGIN_EXPORT StudioCodecResult studio_media_decoder_info(uint64_t handle, StudioMediaInfo *infoOut);
+  FFI_PLUGIN_EXPORT StudioCodecResult studio_media_decoder_read(
+      uint64_t handle, int64_t seekFrame, float *out, uint32_t maxFrames,
+      uint32_t *framesOut, uint32_t *skippedMp3FramesOut);
+
   // Studio file codecs (src/fork/studio_codecs.cpp). No engine or audio device
   // is required and any thread may call them. Paths are UTF-8. Memory use does
   // not grow with the length of the file.
@@ -518,6 +530,8 @@ extern "C"
   /// frame. A negative time seeks to 0; NaN or infinity is invalidParameter.
   FFI_PLUGIN_EXPORT enum PlayerErrors seekPrecise(unsigned int handle,
                                                   double seconds);
+
+  FFI_PLUGIN_EXPORT enum PlayerErrors seekFrame(unsigned int handle, uint64_t frame);
 
   // Voice envelope: sample-accurate clip gain, fades and loop-boundary ramps.
 

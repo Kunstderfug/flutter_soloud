@@ -737,6 +737,8 @@ namespace SoLoud
 					std::memset(aBuffer + c * aBufferSize + out, 0, remaining * sizeof(float));
 				gUnderrunFrames.fetch_add(remaining, std::memory_order_relaxed);
 				out += remaining;
+				if (mFlags & TIMELINE_LOCKED)
+					mWaiting = false;
 				if (mWaiting && mWaitFrames < uint64_t(shared.sampleRate * kMaxWaitSeconds))
 				{
 					// The request's first frames aren't decoded yet: hold the
@@ -800,6 +802,55 @@ namespace SoLoud
 		mFrame = frame;
 		mEnded = frame >= shared.totalFrames;
 		mStreamPosition = aSeconds;
+		mHeadActive = frame < shared.headFrames;
+
+		// A seek is a sign the voice will play soon: start decoding.
+		activate();
+		// The worker needs the loop settings before the new request, or a
+		// loop enabled together with this seek is only noticed after the
+		// worker decoded past its end.
+		publishLoopHints();
+		// The first frame the ring has to provide.
+		const uint64_t needed = mHeadActive ? shared.headFrames : frame;
+		if (mChannel && needed < shared.totalFrames)
+		{
+			uint64_t available;
+			bool coming;
+			if (!findBuffered(needed, available, coming))
+			{
+				// Not readable yet. A frame the current run reaches soon needs
+				// no new request, but either way the voice must wait for it:
+				// an underrun now would keep time and skip past the target.
+				if (coming)
+				{
+					mWaiting = true;
+					mWaitFrames = 0;
+				}
+				else
+				{
+					requestFrame(needed);
+				}
+			}
+		}
+		return SO_NO_ERROR;
+	}
+
+	result NativeStreamInstance::seekFrame(uint64_t aFrame, float *, unsigned int)
+	{
+		if (!mShared)
+			return INVALID_PARAMETER;
+		if (mFailed)
+		{
+			// Nothing more can be decoded; this also stops a failed looping
+			// voice from being sought back to its loop start.
+			mEnded = true;
+			return SO_NO_ERROR;
+		}
+		const Shared &shared = *mShared;
+		const uint64_t frame = std::min(aFrame, shared.totalFrames);
+		mFrame = frame;
+		mEnded = frame >= shared.totalFrames;
+		mStreamPosition = double(frame) / shared.sampleRate;
 		mHeadActive = frame < shared.headFrames;
 
 		// A seek is a sign the voice will play soon: start decoding.

@@ -53,6 +53,23 @@ PlayerErrors Player::getPlaybackAnchors(const SoLoud::handle *handles,
     }
 }
 
+static PlayerErrors seekResult(SoLoud::result result)
+{
+    switch (result)
+    {
+    case SoLoud::SO_NO_ERROR:
+        return noError;
+    case SoLoud::INVALID_PARAMETER:
+        return invalidParameter;
+    case SoLoud::NOT_IMPLEMENTED:
+        return notImplemented;
+    case SoLoud::OUT_OF_MEMORY:
+        return outOfMemory;
+    default:
+        return unknownError;
+    }
+}
+
 PlayerErrors Player::seekPrecise(SoLoud::handle handle, double seconds)
 {
     if (!mInited.load(std::memory_order_acquire))
@@ -68,19 +85,20 @@ PlayerErrors Player::seekPrecise(SoLoud::handle handle, double seconds)
         return error;
 
     SoLoud::result result = soloud.seek(handle, seconds);
-    switch (result)
-    {
-    case SoLoud::SO_NO_ERROR:
-        return noError;
-    case SoLoud::INVALID_PARAMETER:
-        return invalidParameter;
-    case SoLoud::NOT_IMPLEMENTED:
-        return notImplemented;
-    case SoLoud::OUT_OF_MEMORY:
-        return outOfMemory;
-    default:
-        return unknownError;
-    }
+    return seekResult(result);
+}
+
+PlayerErrors Player::seekFrame(SoLoud::handle handle, uint64_t frame)
+{
+    if (!mInited.load(std::memory_order_acquire))
+        return backendNotInited;
+    // Share upstream's pinned sound lookup and seekability checks.
+    const PlayerErrors error = canSeek(handle);
+    if (error != noError)
+        return error;
+
+    SoLoud::result result = soloud.seekFrame(handle, frame);
+    return seekResult(result);
 }
 
 PlayerErrors Player::setLoopGap(SoLoud::handle handle, double seconds)

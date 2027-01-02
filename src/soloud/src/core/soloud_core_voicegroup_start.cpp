@@ -179,6 +179,7 @@ namespace SoLoud
 
 		for (unsigned int i = 0; i < memberCount; i++)
 		{
+			mVoice[memberVoices[i]]->mFlags |= AudioSourceInstance::TIMELINE_LOCKED;
 			mVoice[memberVoices[i]]->mDelaySamples = delaySamples[i];
 			setVoicePause_internal(memberVoices[i], false);
 		}

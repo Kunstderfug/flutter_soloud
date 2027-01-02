@@ -3909,6 +3909,15 @@ PlayerErrors seekFadeOut(int handle, double fadeTime) {
   return PlayerErrors.fromValue(_seekFadeOut(handle, fadeTime));
 }
 
+@ffi.Native<ffi.UnsignedInt Function(ffi.UnsignedInt, ffi.Uint64)>(
+  symbol: 'seekFrame',
+)
+external int _seekFrame(int handle, int frame);
+
+PlayerErrors seekFrame(int handle, int frame) {
+  return PlayerErrors.fromValue(_seekFrame(handle, frame));
+}
+
 /// seek with a double time, so a far position lands on its exact source
 /// frame. A negative time seeks to 0; NaN or infinity is invalidParameter.
 @ffi.Native<ffi.UnsignedInt Function(ffi.UnsignedInt, ffi.Double)>(
@@ -7532,6 +7541,135 @@ StudioCodecResult studioOpusDecoderRead(
   );
 }
 
+@ffi.Native<ffi.UnsignedInt Function(ffi.Uint64)>(
+  symbol: 'studio_media_decoder_cancel',
+)
+external int _studio_media_decoder_cancel(int handle);
+
+StudioCodecResult studio_media_decoder_cancel(int handle) {
+  return StudioCodecResult.fromValue(_studio_media_decoder_cancel(handle));
+}
+
+@ffi.Native<ffi.UnsignedInt Function(ffi.Uint64)>(
+  symbol: 'studio_media_decoder_close',
+)
+external int _studio_media_decoder_close(int handle);
+
+StudioCodecResult studio_media_decoder_close(int handle) {
+  return StudioCodecResult.fromValue(_studio_media_decoder_close(handle));
+}
+
+/// Tokens can cross isolates. Only open and read perform file I/O.
+@ffi.Native<ffi.UnsignedInt Function(ffi.Pointer<ffi.Uint64>)>(
+  symbol: 'studio_media_decoder_create_token',
+)
+external int _studio_media_decoder_create_token(
+  ffi.Pointer<ffi.Uint64> handleOut,
+);
+
+StudioCodecResult studio_media_decoder_create_token(
+  ffi.Pointer<ffi.Uint64> handleOut,
+) {
+  return StudioCodecResult.fromValue(
+    _studio_media_decoder_create_token(handleOut),
+  );
+}
+
+@ffi.Native<ffi.UnsignedInt Function(ffi.Uint64, ffi.Pointer<StudioMediaInfo>)>(
+  symbol: 'studio_media_decoder_info',
+)
+external int _studio_media_decoder_info(
+  int handle,
+  ffi.Pointer<StudioMediaInfo> infoOut,
+);
+
+StudioCodecResult studio_media_decoder_info(
+  int handle,
+  ffi.Pointer<StudioMediaInfo> infoOut,
+) {
+  return StudioCodecResult.fromValue(
+    _studio_media_decoder_info(handle, infoOut),
+  );
+}
+
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.Uint64,
+    ffi.Pointer<ffi.Char>,
+    ffi.Uint32,
+    ffi.Uint32,
+    ffi.Uint32,
+    ffi.Pointer<StudioMediaInfo>,
+  )
+>(symbol: 'studio_media_decoder_open_token')
+external int _studio_media_decoder_open_token(
+  int handle,
+  ffi.Pointer<ffi.Char> path,
+  int expectedFormat,
+  int strictImportValidation,
+  int buildSeekTable,
+  ffi.Pointer<StudioMediaInfo> infoOut,
+);
+
+StudioCodecResult studio_media_decoder_open_token(
+  int handle,
+  ffi.Pointer<ffi.Char> path,
+  int expectedFormat,
+  int strictImportValidation,
+  int buildSeekTable,
+  ffi.Pointer<StudioMediaInfo> infoOut,
+) {
+  return StudioCodecResult.fromValue(
+    _studio_media_decoder_open_token(
+      handle,
+      path,
+      expectedFormat,
+      strictImportValidation,
+      buildSeekTable,
+      infoOut,
+    ),
+  );
+}
+
+@ffi.Native<
+  ffi.UnsignedInt Function(
+    ffi.Uint64,
+    ffi.Int64,
+    ffi.Pointer<ffi.Float>,
+    ffi.Uint32,
+    ffi.Pointer<ffi.Uint32>,
+    ffi.Pointer<ffi.Uint32>,
+  )
+>(symbol: 'studio_media_decoder_read')
+external int _studio_media_decoder_read(
+  int handle,
+  int seekFrame$1,
+  ffi.Pointer<ffi.Float> out,
+  int maxFrames,
+  ffi.Pointer<ffi.Uint32> framesOut,
+  ffi.Pointer<ffi.Uint32> skippedMp3FramesOut,
+);
+
+StudioCodecResult studio_media_decoder_read(
+  int handle,
+  int seekFrame$1,
+  ffi.Pointer<ffi.Float> out,
+  int maxFrames,
+  ffi.Pointer<ffi.Uint32> framesOut,
+  ffi.Pointer<ffi.Uint32> skippedMp3FramesOut,
+) {
+  return StudioCodecResult.fromValue(
+    _studio_media_decoder_read(
+      handle,
+      seekFrame$1,
+      out,
+      maxFrames,
+      framesOut,
+      skippedMp3FramesOut,
+    ),
+  );
+}
+
 /// Claim the capture packet a mixer output notification names by [token].
 /// Returns its bytes, which the caller frees with nativeFree(), and sets
 /// [captureId] to the capture that produced it and [length] to its size;
@@ -8514,7 +8652,8 @@ enum StudioCodecResult {
 
   /// A valid file or parameter this build or these functions do not handle,
   /// including every call in a NO_XIPH_LIBS build.
-  studioCodecUnsupported(7);
+  studioCodecUnsupported(7),
+  studioCodecCancelled(8);
 
   final int value;
   const StudioCodecResult(this.value);
@@ -8528,8 +8667,35 @@ enum StudioCodecResult {
     5 => studioCodecDiskFull,
     6 => studioCodecResourceLimit,
     7 => studioCodecUnsupported,
+    8 => studioCodecCancelled,
     _ => throw ArgumentError('Unknown value for StudioCodecResult: $value'),
   };
+}
+
+final class StudioMediaInfo extends ffi.Struct {
+  @ffi.Uint32()
+  external int format;
+
+  @ffi.Uint32()
+  external int sampleRate;
+
+  @ffi.Uint32()
+  external int channels;
+
+  @ffi.Uint64()
+  external int totalFrames;
+
+  static ffi.Pointer<StudioMediaInfo> $allocate(
+    ffi.Allocator $allocator, {
+    required int format,
+    required int sampleRate,
+    required int channels,
+    required int totalFrames,
+  }) => $allocator<StudioMediaInfo>()
+    ..ref.format = format
+    ..ref.sampleRate = sampleRate
+    ..ref.channels = channels
+    ..ref.totalFrames = totalFrames;
 }
 
 /// Facts about an Ogg Opus file. Frame counts are per channel at 48 kHz.

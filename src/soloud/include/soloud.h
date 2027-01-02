@@ -576,6 +576,9 @@ namespace SoLoud
 		handle playBackground(AudioSource &aSound, float aVolume = -1.0f, bool aPaused = 0, unsigned int aBus = 0);
 
 		// Seek the audio stream to certain point in time. Some streams can't seek backwards. Relative play speed affects time.
+		// fork: exact source frames
+		result seekFrame(handle aVoiceHandle, uint64_t aFrame);
+		result seekInternal(handle aVoiceHandle, time aSeconds, uint64_t aFrame, bool exact);
 		result seek(handle aVoiceHandle, time aSeconds);
 		// Stop the sound.
 		void stop(handle aVoiceHandle);

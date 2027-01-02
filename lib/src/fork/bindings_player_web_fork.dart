@@ -127,6 +127,10 @@ mixin _FlutterSoLoudWebFork on FlutterSoLoud {
   }
 
   @override
+  PlayerErrors seekFrame(SoundHandle handle, int frame) =>
+      PlayerErrors.notImplemented;
+
+  @override
   PlayerErrors setVoiceEnvelope(SoundHandle handle, VoiceEnvelope envelope) {
     JSAny frames(int value) => wasmBigInt(BigInt.from(value).toString());
     final error = wasmSetVoiceEnvelope(

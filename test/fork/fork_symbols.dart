@@ -55,6 +55,7 @@ const forkNotBoundOnWeb = {
   // Playback anchors: the web reports every anchor as unsupported, and
   // seekPrecise calls _seek.
   '_getPlaybackAnchors': 'native only (web: every anchor unsupported)',
+  '_seekFrame': 'exact frame seeks require a native decoder',
   '_seekPrecise': 'the web calls _seek',
 };
 
@@ -102,6 +103,7 @@ const forkFfiSymbols = {
   // Playback anchors.
   'getPlaybackAnchors',
   'seekPrecise',
+  'seekFrame',
   // Voice envelope (bound on the web).
   'setVoiceEnvelope',
   'clearVoiceEnvelope',

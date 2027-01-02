@@ -86,6 +86,10 @@ bool findChild(const unsigned char *data, size_t size, uint32_t type, Box &out) 
 /// Track-level facts gathered from one `trak`.
 struct TrackInfo {
     bool isAudio = false;
+    bool isVideo = false;
+    uint32_t entries = 0;
+    bool emptyEdit = false;
+    bool nonUnity = false;
     bool hasMdhd = false;
     uint32_t timescale = 0;
     uint64_t duration = 0;
@@ -98,6 +102,7 @@ void parseElst(const Box &elst, TrackInfo &track) {
     if (elst.size < 8) return;
     const unsigned version = elst.data[0];
     const uint32_t count = be32(elst.data + 4);
+    track.entries = count;
     const size_t entrySize = version == 1 ? 20 : 12;
     const unsigned char *p = elst.data + 8;
     for (uint32_t i = 0; i < count && size_t(p - elst.data) + entrySize <= elst.size; ++i, p += entrySize) {
@@ -113,22 +118,50 @@ void parseElst(const Box &elst, TrackInfo &track) {
         // -1 marks an empty edit (a presentation offset), which plays
         // nothing from the media; the first edit with media is the one that
         // trims the encoder delay.
-        if (mediaTime < 0) continue;
+        track.emptyEdit |= mediaTime < 0;
+        track.nonUnity |= be32(p + entrySize - 4) != 0x00010000;
+        if (mediaTime < 0 || track.hasEdit) continue;
         track.hasEdit = true;
         track.editMediaTime = mediaTime;
         track.editDuration = duration;
-        return;
     }
 }
 
-void parseTrak(const Box &trak, TrackInfo &track) {
+// Inspect sample entry children only. Cover art and arbitrary codec
+// payload bytes are not child boxes.
+bool protectedSamples(const Box &mdia, bool video) {
+    Box minf, stbl, stsd;
+    if (!findChild(mdia.data, mdia.size, fourcc("minf"), minf) ||
+        !findChild(minf.data, minf.size, fourcc("stbl"), stbl) ||
+        !findChild(stbl.data, stbl.size, fourcc("stsd"), stsd) || stsd.size < 8)
+        return false;
+    BoxReader entries(stsd.data + 8, stsd.size - 8);
+    Box entry, sinf;
+    while (entries.next(entry)) {
+        if (entry.type == fourcc("enca") || entry.type == fourcc("encv") ||
+            entry.type == fourcc("sinf")) return true;
+        size_t prefix = video ? 78 : 28;
+        if (!video && entry.size >= 10) {
+            const unsigned version = entry.data[8] * 256 + entry.data[9];
+            if (version == 1) prefix += 16;
+            if (version == 2) prefix += 36;
+        }
+        if (entry.size >= prefix &&
+            findChild(entry.data + prefix, entry.size - prefix, fourcc("sinf"), sinf)) return true;
+    }
+    return false;
+}
+
+void parseTrak(const Box &trak, TrackInfo &track, M4aGaplessInfo &out) {
     Box mdia;
     if (findChild(trak.data, trak.size, fourcc("mdia"), mdia)) {
         Box hdlr;
         // hdlr: version/flags (4), pre_defined (4), handler_type (4).
         if (findChild(mdia.data, mdia.size, fourcc("hdlr"), hdlr) && hdlr.size >= 12) {
             track.isAudio = be32(hdlr.data + 8) == fourcc("soun");
+            track.isVideo = be32(hdlr.data + 8) == fourcc("vide");
         }
+        out.hasProtection |= protectedSamples(mdia, track.isVideo);
         Box mdhd;
         if (findChild(mdia.data, mdia.size, fourcc("mdhd"), mdhd) && mdhd.size >= 4) {
             if (mdhd.data[0] == 1 && mdhd.size >= 32) {
@@ -222,10 +255,17 @@ bool parseM4aGaplessMoov(const unsigned char *data, size_t size, M4aGaplessInfo 
             } else if (box.size >= 16) {
                 out.movieTimescale = be32(box.data + 12);
             }
-        } else if (box.type == fourcc("trak") && !out.hasAudioTrack) {
+        } else if (box.type == fourcc("mvex")) {
+            out.isFragmented = true;
+        } else if (box.type == fourcc("trak")) {
             TrackInfo track;
-            parseTrak(box, track);
-            if (track.isAudio && track.hasMdhd && track.timescale > 0) {
+            parseTrak(box, track, out);
+            if (track.isVideo) ++out.videoTrackCount;
+            if (track.isAudio) ++out.audioTrackCount;
+            if (track.isAudio && out.audioTrackCount == 1 && track.hasMdhd && track.timescale > 0) {
+                out.elstEntryCount = track.entries;
+                out.hasEmptyEdit = track.emptyEdit;
+                out.hasNonUnityRate = track.nonUnity;
                 out.hasAudioTrack = true;
                 out.mediaTimescale = track.timescale;
                 out.mediaDuration = track.duration;
@@ -250,6 +290,7 @@ bool parseTopLevel(uint64_t fileSize, ReadAt readAt, M4aGaplessInfo &out) {
     if (fileSize == 0) return false;
     uint64_t pos = 0;
     bool first = true;
+    bool sawMoof = false;
     bool sawMoov = false;
     bool sawMdat = false;
     while (pos + 8 <= fileSize) {
@@ -280,13 +321,17 @@ bool parseTopLevel(uint64_t fileSize, ReadAt readAt, M4aGaplessInfo &out) {
             // cut short, and `moov` may describe audio it no longer has.
             return sawMoov && sawMdat && type != fourcc("mdat");
         }
+        if (type == fourcc("moof")) sawMoof = out.isFragmented = true;
         if (type == fourcc("mdat")) sawMdat = true;
         if (type == fourcc("moov") && !sawMoov) {
             const uint64_t payload = size - headerSize;
             if (payload > kMaxMoovSize) return false;
             std::vector<unsigned char> moov(static_cast<size_t>(payload));
             if (!moov.empty() && !readAt(pos + headerSize, moov.data(), moov.size())) return false;
-            if (!parseM4aGaplessMoov(moov.data(), moov.size(), out)) return false;
+            const bool parsed = parseM4aGaplessMoov(moov.data(), moov.size(), out);
+            // Parsing moov resets out, including a preceding moof.
+            if (sawMoof) out.isFragmented = true;
+            if (!parsed) return false;
             sawMoov = true;
         }
         pos += size;

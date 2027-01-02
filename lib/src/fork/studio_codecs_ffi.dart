@@ -171,3 +171,92 @@ class StudioOpusDecoder {
     native.studioOpusDecoderClose(_handle);
   }
 }
+
+/// File-only MP3 and Apple M4A decoding across isolates.
+///
+/// Create a token on the UI isolate, then open and read on one worker.
+/// Always close the token in a finally block. Cancel and close may race the
+/// worker. Both return without waiting for the file or codec.
+abstract final class StudioMediaDecoder {
+  /// Allocates a job without touching the file system.
+  static int createToken() => using((arena) {
+    final handle = arena<ffi.Uint64>();
+    _check(native.studio_media_decoder_create_token(handle), 'createToken');
+    return handle.value;
+  });
+
+  /// Opens [path] once. Strict imports inspect track layout and count MP3
+  /// skips. Enable [buildSeekTable] for random access during export.
+  static StudioMediaInfo openToken(
+    int handle,
+    String path,
+    StudioMediaFormat format, {
+    bool strictImportValidation = false,
+    bool buildSeekTable = false,
+  }) => using((arena) {
+    const operation = 'openToken';
+    final info = arena<native.StudioMediaInfo>();
+    _check(
+      native.studio_media_decoder_open_token(
+        handle,
+        _path(path, operation, arena),
+        format.index + 1,
+        strictImportValidation ? 1 : 0,
+        buildSeekTable ? 1 : 0,
+        info,
+      ),
+      operation,
+    );
+    return StudioMediaInfo(
+      format: StudioMediaFormat.values[info.ref.format - 1],
+      sampleRate: info.ref.sampleRate,
+      channels: info.ref.channels,
+      totalFrames: info.ref.totalFrames,
+    );
+  });
+
+  /// Reads at most 256 KiB. A [seekFrame] of -1 continues the last read.
+  static StudioMediaReadResult read(
+    int handle,
+    int maxFrames, {
+    int seekFrame = -1,
+  }) => using((arena) {
+    const operation = 'read';
+    final info = arena<native.StudioMediaInfo>();
+    _check(native.studio_media_decoder_info(handle, info), operation);
+    final channels = info.ref.channels;
+    if (maxFrames <= 0 || maxFrames > 65536 ~/ channels || seekFrame < -1) {
+      throw const StudioCodecException(
+        StudioCodecError.invalidArgument,
+        operation,
+      );
+    }
+    final out = arena<ffi.Float>(maxFrames * channels);
+    final frames = arena<ffi.Uint32>();
+    final skipped = arena<ffi.Uint32>();
+    _check(
+      native.studio_media_decoder_read(
+        handle,
+        seekFrame,
+        out,
+        maxFrames,
+        frames,
+        skipped,
+      ),
+      operation,
+    );
+    return StudioMediaReadResult(
+      samples: Float32List.fromList(out.asTypedList(frames.value * channels)),
+      frames: frames.value,
+      skippedMp3Frames: skipped.value,
+    );
+  });
+
+  /// Requests cancellation, including while building a seek table.
+  static void cancel(int handle) =>
+      _check(native.studio_media_decoder_cancel(handle), 'cancel');
+
+  /// Retires the token and queues disposal. Repeated closes are harmless.
+  static void close(int handle) =>
+      _check(native.studio_media_decoder_close(handle), 'close');
+}

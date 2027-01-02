@@ -7750,6 +7750,11 @@ interface class SoLoud with _SoLoudForkApi {
   void seekPrecise(SoundHandle handle, double seconds) =>
       _forkSeekPrecise(handle, seconds);
 
+  /// Seeks [handle] to non-negative source [frame]. Native disk streams
+  /// keep the integer position even at high rates. Unsupported on the web.
+  void seekFrame(SoundHandle handle, int frame) =>
+      _forkSeekFrame(handle, frame);
+
   /// Gives the voice [handle] a clip gain, fades and loop-edge ramps that are
   /// exact to the sample, or replaces the ones it has. The formulas are in
   /// [VoiceEnvelope].

@@ -113,20 +113,24 @@ public:
             return false;
         }
 
+        mFormat.formatId = fileFormat.mFormatID;
         mFormat.channels = channels;
         mFormat.sampleRate = static_cast<float>(sampleRate);
         mFormat.totalFrames = static_cast<uint64_t>(totalFrames);
 
-        if (!hasPrimingInfo()) {
+        // A packet table can account for codec padding while the movie
+        // still has a shorter, zero-offset presentation edit.
+        {
             M4aGaplessInfo gapless;
             uint64_t delay = 0;
             uint64_t valid = 0;
             const bool parsed = mFd >= 0 ? parseM4aGaplessFd(mFd, gapless) : parseM4aGapless(path, gapless);
-            if (parsed && gapless.resolve(sampleRate, delay, valid) && delay > 0 &&
-                delay < mFormat.totalFrames) {
+            if (parsed && gapless.resolve(sampleRate, delay, valid) && delay < mFormat.totalFrames &&
+                ((delay > 0 && !hasPrimingInfo()) ||
+                 (delay == 0 && valid > 0 && valid < mFormat.totalFrames))) {
                 mOffset = delay;
                 mFormat.totalFrames = std::min<uint64_t>(valid > 0 ? valid : UINT64_MAX, mFormat.totalFrames - delay);
-                if (ExtAudioFileSeek(mFile, static_cast<SInt64>(mOffset)) != noErr) {
+                if (delay > 0 && ExtAudioFileSeek(mFile, static_cast<SInt64>(mOffset)) != noErr) {
                     error = "Failed to skip the encoder delay";
                     return false;
                 }

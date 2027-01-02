@@ -118,6 +118,8 @@ struct SyntheticControl {
     // rate, as a file replaced between load and play would.
     uint64_t workerTotalFrames = 0;
     float workerSampleRate = 0.0f;
+    float rate = kSampleRate;
+    std::atomic<uint64_t> lastSeek{0};
 
     void closeGate() {
         std::lock_guard<std::mutex> lock(gateMutex);
@@ -138,7 +140,7 @@ public:
         const bool worker = mControl.opened++ > 0;
         mFormat.channels = 2;
         mFormat.sampleRate = worker && control.workerSampleRate > 0 ? control.workerSampleRate
-                                                                     : static_cast<float>(kSampleRate);
+                                                                     : control.rate;
         mFormat.totalFrames = worker && control.workerTotalFrames > 0 ? control.workerTotalFrames : totalFrames;
     }
     ~SyntheticDecoder() override { mControl.destroyed++; }
@@ -146,6 +148,7 @@ public:
     const NativeStreamFormat &format() const override { return mFormat; }
 
     bool seek(uint64_t frame) override {
+        mControl.lastSeek = frame;
         mPosition = frame < mFormat.totalFrames ? frame : mFormat.totalFrames;
         return true;
     }
@@ -502,6 +505,71 @@ void testSyntheticVoices() {
         EXPECT(waitForWorkersToExit(), "stopped voices' workers should exit");
     }
     soloud.deinit();
+}
+
+void testLockedStarts() {
+    SyntheticControl control;
+    SoLoud::Soloud engine;
+    if (!initEngine(engine)) return;
+    {
+        SoLoud::NativeStream stream;
+        stream.load("synthetic", syntheticFactory(control, 12 * kSampleRate));
+        control.closeGate();
+        const auto group = engine.createVoiceGroup();
+        const auto main = playUnityPaused(engine, stream, 0.5f);
+        const auto other = playUnityPaused(engine, stream, 0.5f);
+        const uint64_t start = 3 * kSampleRate;
+        for (auto h : {main, other}) {
+            engine.addVoiceToGroup(group, h);
+            engine.seekFrame(h, start);
+        }
+        EXPECT(engine.scheduleVoiceGroupStartAt(group, main, 2, double(kBufferSize) / kSampleRate)
+               == SoLoud::VOICE_GROUP_START_SUCCESS, "schedule two voices");
+        for (auto h : {main, other})
+            EXPECT(voiceOf(engine, h)->mFlags & SoLoud::AudioSourceInstance::TIMELINE_LOCKED,
+                   "scheduled member not locked");
+        std::vector<float> silent(4 * kBufferSize * kChannels);
+        engine.mix(silent.data(), 4 * kBufferSize);
+        EXPECT(std::all_of(silent.begin(), silent.end(), [](float v) { return v == 0; }),
+               "closed decoder gate should be silent");
+        control.openGate();
+        EXPECT(waitFor([&] { return buffered(engine, main) && buffered(engine, other); }, 2000),
+               "both delayed voices become readable");
+        const auto out = mixPaced(engine, {main, other}, kBufferSize);
+        expectFrames(out, 0, start + 3 * kBufferSize, kBufferSize, "locked voices resume in sync");
+        // Schedule the incoming voice while the old group is playing.
+        // Its first loop is shorter than one mix block.
+        const auto replacement = playUnityPaused(engine, stream);
+        const auto next = engine.createVoiceGroup();
+        engine.addVoiceToGroup(next, replacement);
+        engine.setLooping(replacement, true);
+        engine.setLoopPoint(replacement, 0);
+        engine.setLoopEndPoint(replacement, 128.0 / kSampleRate);
+        EXPECT(engine.scheduleVoiceGroupStartAt(next, replacement, 1,
+            engine.getEngineTime() + double(kBufferSize) / kSampleRate)
+            == SoLoud::VOICE_GROUP_START_SUCCESS, "schedule live replacement");
+        const auto before = mixPaced(engine, {main, other}, kBufferSize);
+        expectFrames(before, 0, start + 4 * kBufferSize, kBufferSize, "outgoing group before replacement");
+        engine.stop(group);
+        const auto loop = mixPaced(engine, {replacement}, kBufferSize);
+        for (unsigned lap = 0; lap < 4; ++lap)
+            expectFrames(loop, lap * 128, 0, 128, "locked short loop");
+        engine.stopAll();
+    }
+    EXPECT(waitForWorkersToExit(), "locked workers exit");
+    {
+        constexpr uint64_t target = 25165824018ULL;
+        control.rate = 384000;
+        SoLoud::NativeStream stream;
+        stream.load("high rate", syntheticFactory(control, target + 1000000));
+        const auto h = playUnityPaused(engine, stream);
+        EXPECT(engine.seekFrame(h, target) == SoLoud::SO_NO_ERROR, "exact seek");
+        EXPECT(voiceOf(engine, h)->mSourceSamplePosition == target, "exact mixer cursor");
+        EXPECT(waitFor([&] { return control.lastSeek == target; }, 2000), "exact decoder request");
+        engine.stopAll();
+    }
+    engine.deinit();
+    EXPECT(waitForWorkersToExit(), "high-rate worker exits");
 }
 
 void testSyntheticColdSeekWaits() {
@@ -1668,6 +1736,7 @@ int main(int argc, char **argv) {
     testSyntheticLooping();
     testSyntheticLoopsBeyondHead();
     testSyntheticVoices();
+    testLockedStarts();
     testSyntheticColdSeekWaits();
     testSyntheticSeekJustPastBuffer();
     testSyntheticUnderrun();

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Player::decodeFile needs the whole plugin. No engine or audio device runs.
+# Player::decodeFile needs the whole plugin. The disposal test uses the null backend.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 work="$(mktemp -d "$TMPDIR/soloud-routing.XXXXXX")"

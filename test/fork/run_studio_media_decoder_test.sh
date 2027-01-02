@@ -14,6 +14,11 @@ if [[ "$(uname)" == Darwin ]]; then
 fi
 ffmpeg -loglevel error -f lavfi -i 'sine=frequency=437:duration=3' -ac 2 -ar 44100 \
   -c:a libmp3lame -reservoir 0 -b:a 128k "$work/tone.mp3"
+ffmpeg -loglevel error -f lavfi -i 'sine=frequency=437:duration=32' -ac 2 -ar 44100 \
+  -c:a libmp3lame -b:a 64k "$work/reservoir.mp3"
+ffmpeg -loglevel error -f lavfi -i 'sine=duration=1' -c:a mp2 -f mp2 "$work/audio.mp2"
+printf 'ID3\004\000\000\000\000\000\000' > "$work/tagged.mp2"
+cat "$work/audio.mp2" >> "$work/tagged.mp2"
 ffmpeg -loglevel error -f lavfi -i 'sine=duration=1' -c:a alac "$work/tone.m4a"
 python3 - "$work" <<'PY'
 from pathlib import Path

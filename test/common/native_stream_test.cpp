@@ -538,22 +538,36 @@ void testLockedStarts() {
         const auto out = mixPaced(engine, {main, other}, kBufferSize);
         expectFrames(out, 0, start + 3 * kBufferSize, kBufferSize, "locked voices resume in sync");
         // Schedule the incoming voice while the old group is playing.
-        // Its first loop is shorter than one mix block.
+        // Start off-phase beyond the head cache. A whole number of laps
+        // from the loop point would hide a restart at the wrong frame.
+        control.closeGate();
+        constexpr unsigned loopStart = 40000, phase = 37;
         const auto replacement = playUnityPaused(engine, stream);
         const auto next = engine.createVoiceGroup();
         engine.addVoiceToGroup(next, replacement);
         engine.setLooping(replacement, true);
-        engine.setLoopPoint(replacement, 0);
-        engine.setLoopEndPoint(replacement, 128.0 / kSampleRate);
+        engine.setLoopPoint(replacement, double(loopStart) / kSampleRate);
+        engine.setLoopEndPoint(replacement, double(loopStart + 128) / kSampleRate);
+        EXPECT(engine.seekFrame(replacement, loopStart + phase) == SoLoud::SO_NO_ERROR,
+               "seek delayed replacement");
         EXPECT(engine.scheduleVoiceGroupStartAt(next, replacement, 1,
             engine.getEngineTime() + double(kBufferSize) / kSampleRate)
             == SoLoud::VOICE_GROUP_START_SUCCESS, "schedule live replacement");
         const auto before = mixPaced(engine, {main, other}, kBufferSize);
         expectFrames(before, 0, start + 4 * kBufferSize, kBufferSize, "outgoing group before replacement");
         engine.stop(group);
+        engine.mix(silent.data(), 4 * kBufferSize);
+        EXPECT(std::all_of(silent.begin(), silent.end(), [](float v) { return v == 0; }),
+               "replacement silent through sixteen gated laps");
+        control.openGate();
+        EXPECT(waitFor([&] { return buffered(engine, replacement) > 0; }, 2000),
+               "replacement becomes readable");
         const auto loop = mixPaced(engine, {replacement}, kBufferSize);
         for (unsigned lap = 0; lap < 4; ++lap)
-            expectFrames(loop, lap * 128, 0, 128, "locked short loop");
+        {
+            expectFrames(loop, lap * 128, loopStart + phase, 128 - phase, "resumed loop tail");
+            expectFrames(loop, lap * 128 + 128 - phase, loopStart, phase, "resumed loop head");
+        }
         engine.stopAll();
     }
     EXPECT(waitForWorkersToExit(), "locked workers exit");

@@ -26,6 +26,7 @@
 #ifdef STUDIO_MEDIA_TEST
 extern void mediaTestStep(unsigned pass, uint64_t frame);
 extern void mediaTestDisposed();
+extern void mediaTestRefill();
 #endif
 
 namespace {
@@ -132,12 +133,20 @@ Result withEntry(uint64_t token, F run) {
 }
 
 size_t onRead(void *user, void *buffer, size_t bytes) {
-    return static_cast<SoLoud::DiskFile *>(user)->read(
+    auto &entry = *static_cast<MediaDecoderEntry *>(user);
+    if (entry.stopped()) return 0;
+#ifdef STUDIO_MEDIA_TEST
+    mediaTestRefill();
+    if (entry.stopped()) return 0;
+#endif
+    return entry.disk.read(
         static_cast<unsigned char *>(buffer), unsigned(std::min<size_t>(bytes, UINT_MAX)));
 }
 
 drmp3_bool32 onSeek(void *user, int offset, drmp3_seek_origin origin) {
-    auto &file = *static_cast<SoLoud::DiskFile *>(user);
+    auto &entry = *static_cast<MediaDecoderEntry *>(user);
+    if (entry.stopped()) return 0;
+    auto &file = entry.disk;
     const uint64_t base = origin == DRMP3_SEEK_END ? file.length64() :
                           origin == DRMP3_SEEK_CUR ? file.pos64() : 0;
     if (base > INT64_MAX || (offset > 0 && base > uint64_t(INT64_MAX - offset))) return 0;
@@ -146,13 +155,14 @@ drmp3_bool32 onSeek(void *user, int offset, drmp3_seek_origin origin) {
 }
 
 drmp3_bool32 onTell(void *user, drmp3_int64 *cursor) {
-    *cursor = static_cast<SoLoud::DiskFile *>(user)->pos64();
+    *cursor = static_cast<MediaDecoderEntry *>(user)->disk.pos64();
     return *cursor >= 0;
 }
 
-// Two bounded header passes. Pass one sizes the interval, pass two records
-// frame boundaries with two frames of reservoir/synthesis history. Cancel
-// between steps, never by pretending a decoder callback reached EOF.
+// Probe just the first audio frame for playback. Strict imports check every
+// frame. A seek table also needs the full count and a second pass for offsets.
+// Allow reservoir warmup before the two decoded frames dr_mp3 needs for synthesis.
+constexpr unsigned leadFrames = 12;
 Result scan(MediaDecoderEntry &e, unsigned pass, uint64_t interval, uint64_t &pcm) {
     auto &file = e.disk;
     const uint64_t start = e.mp3.streamStartOffset;
@@ -162,7 +172,7 @@ Result scan(MediaDecoderEntry &e, unsigned pass, uint64_t interval, uint64_t &pc
     drmp3dec_init(&decoder);
     std::array<unsigned char, 65536> buffer;
     size_t at = 0, available = 0;
-    uint64_t history[2]{}, index = 0, cursor = start, target = interval;
+    uint64_t history[leadFrames]{}, index = 0, cursor = start, target = interval;
     pcm = 0;
     while (cursor < end) {
 #ifdef STUDIO_MEDIA_TEST
@@ -181,12 +191,14 @@ Result scan(MediaDecoderEntry &e, unsigned pass, uint64_t interval, uint64_t &pc
                                                 int(available), nullptr, &info);
         if (info.frame_bytes <= 0 || size_t(info.frame_bytes) > available) break;
         if (info.layer) {
-            if (pass == 2 && count > 0 && pcm >= target && index >= 2 &&
+            if (info.layer != 3) return studioCodecDamagedAudio;
+            if (pass == 0) return studioCodecOk;
+            if (pass == 2 && count > 0 && pcm >= target && index >= leadFrames &&
                 e.points.size() < 16384) {
-                e.points.push_back({history[index % 2], pcm, 2, 0});
+                e.points.push_back({history[index % leadFrames], pcm, leadFrames, 0});
                 target += interval;
             }
-            history[index++ % 2] = cursor;
+            history[index++ % leadFrames] = cursor;
             pcm += count;
         }
         at += info.frame_bytes;
@@ -196,14 +208,14 @@ Result scan(MediaDecoderEntry &e, unsigned pass, uint64_t interval, uint64_t &pc
     return pcm ? studioCodecOk : studioCodecDamagedAudio;
 }
 
-Result buildTable(MediaDecoderEntry &e, uint64_t known) {
+Result inspectMp3(MediaDecoderEntry &e, uint64_t known, bool table) {
     uint64_t coded, checked;
-    Result r = scan(e, 1, 0, coded);
-    if (r != studioCodecOk) return r;
+    Result r = scan(e, table || e.strict ? 1 : 0, 0, coded);
+    if (r != studioCodecOk || !table) return r;
     const auto interval = std::max<uint64_t>(e.mp3.sampleRate / 4, (coded + 16383) / 16384);
     r = scan(e, 2, interval, checked);
     if (r != studioCodecOk) return r;
-    if (checked != coded || !drmp3_seek_to_pcm_frame(&e.mp3, 0)) return studioCodecDamagedAudio;
+    if (checked != coded) return studioCodecDamagedAudio;
     if (!e.points.empty() &&
         !drmp3_bind_seek_table(&e.mp3, uint32_t(e.points.size()), e.points.data()))
         return studioCodecDamagedAudio;
@@ -237,17 +249,19 @@ Result openMp3(MediaDecoderEntry &e, const char *path, bool table) {
         (std::memcmp(header, "ID3", 3) &&
          !(header[0] == 0xff && (header[1] & 0xe6) == 0xe2))) return studioCodecDamagedAudio;
     auto &m = e.mp3;
-    if (!e.disk.seek64(0) || !drmp3_init(&m, onRead, onSeek, onTell, nullptr, &e.disk, nullptr))
+    if (!e.disk.seek64(0) || !drmp3_init(&m, onRead, onSeek, onTell, nullptr, &e, nullptr))
         return studioCodecDamagedAudio;
     e.initialized = true;
     e.initialSkipped = m.mp3FramesSkipped;
     SoLoud::limitMp3ToAudio(m, &e.disk);
     const uint64_t known = m.totalPCMFrameCount == DRMP3_UINT64_MAX ? 0 : drmp3_get_pcm_frame_count(&m);
     e.info = {1, m.sampleRate, m.channels, known};
-    if (table) {
-        const auto result = buildTable(e, known);
-        if (result != studioCodecOk) return result;
-    }
+    // Header scans use the same file but leave dr_mp3's initial PCM and
+    // read-ahead intact. Rewinding the decoder would count leading damage twice.
+    const auto resume = e.disk.pos64();
+    const auto result = inspectMp3(e, known, table);
+    if (result != studioCodecOk) return result;
+    if (!e.disk.seek64(resume)) return studioCodecIoError;
     if (e.strict && m.delayInPCMFrames) {
         const auto delay = m.delayInPCMFrames;
         m.delayInPCMFrames = 0;

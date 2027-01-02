@@ -1,4 +1,8 @@
+#include "bindings.h"
+#include "fork/fork_bindings.h"
 #include "player.h"
+#include <atomic>
+#include <thread>
 #include "soloud_wavstream.h"
 #include "native_stream/native_stream_decoder.h"
 #include <cassert>
@@ -14,6 +18,19 @@ struct FailingFile : SoLoud::DiskFile {
         return DiskFile::seek64(pos);
     }
 };
+
+static void testSeekDuringDispose() {
+    assert(initEngine(-1, 44100, 1024, 2, 0, 0, 0) == noError);
+    std::atomic<bool> started{false};
+    std::thread worker([&] {
+        // Even a stale handle must pin the player during the sound lookup.
+        while (seekFrame(1, 42) != backendNotInited) started = true;
+    });
+    while (!started) std::this_thread::yield();
+    dispose();
+    worker.join();
+    assert(seekFrame(1, 42) == backendNotInited);
+}
 
 int main(int, char **argv) {
     const std::string root = std::string(argv[1]) + "/";
@@ -58,5 +75,6 @@ int main(int, char **argv) {
     auto corrupt = Player::decodeFile(path, false, 44100, 2);
     assert(corrupt.error != noError && !corrupt.sound->sound);
 #endif
+    testSeekDuringDispose();
     puts("disk_routing_test: PASS");
 }

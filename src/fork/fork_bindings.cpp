@@ -995,20 +995,12 @@ extern "C"
 
   FFI_PLUGIN_EXPORT enum PlayerErrors seekFrame(unsigned int handle, uint64_t frame)
   {
-    if (!gPlayer || !gPlayer->isInited())
-      return backendNotInited;
-    try
-    {
-      return gPlayer->seekFrame(handle, frame);
-    }
-    catch (const std::bad_alloc &)
-    {
-      return outOfMemory;
-    }
-    catch (...)
-    {
-      return unknownError;
-    }
+    auto seek = [handle, frame](Player &player)
+    { return player.seekFrame(handle, frame); };
+    return soloud_fork::withPlayerOperation(
+        [](Player &pinned, void *context)
+        { return (*static_cast<decltype(seek) *>(context))(pinned); },
+        &seek);
   }
 
   /////////////////////////////////////////

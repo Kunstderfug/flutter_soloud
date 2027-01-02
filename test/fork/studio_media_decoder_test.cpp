@@ -17,10 +17,17 @@ using namespace std;
 static const auto ui = this_thread::get_id();
 static atomic<unsigned> disposed{0};
 static unsigned created = 0;
+static unsigned refills = 0;
+
 static uint64_t active;
 static unsigned cancelPass = 0, cancelAt = 0;
 static atomic<bool> reading{false}, resumeRead{false};
 
+void mediaTestRefill() {
+    ++refills;
+    if (cancelPass == 4 && refills == cancelAt)
+        assert(studio_media_decoder_cancel(active) == studioCodecOk);
+}
 void mediaTestDisposed() {
     assert(this_thread::get_id() != ui);
     ++disposed;
@@ -63,12 +70,12 @@ static vector<float> readBatch(unsigned n, int64_t pos = -1, unsigned expectedSk
 
 // MPEG-1 Layer III, 128 kb/s at 44100 Hz. Zero side information decodes
 // silence. An impossible big_values field invalidates a single frame.
-static void mp3Fixture(unsigned corrupt) {
+static void mp3Fixture(unsigned corrupt, bool tagged = true) {
     string bytes;
     for (unsigned i = 0; i <= 8; ++i) {
         string frame(417, 0);
         frame.replace(0, 4, "\xff\xfb\x90\x00", 4);
-        if (!i) {
+        if (!i && tagged) {
             frame.replace(36, 4, "Xing");
             frame.replace(44, 4, "LAME");
             frame[65] = 0x24; // 576 + 529 decoder delay
@@ -77,6 +84,60 @@ static void mp3Fixture(unsigned corrupt) {
         bytes += frame;
     }
     ofstream(root + "fixture.mp3", ios::binary) << bytes;
+}
+
+static void testLayer() {
+    for (bool table : {false, true}) {
+        assert(openFile("tagged.mp2", table) == studioCodecDamagedAudio);
+        retire();
+    }
+}
+
+static void testLeadingDamage() {
+    mp3Fixture(0, false);
+    for (bool table : {false, true}) {
+        assert(openFile("fixture.mp3", table) == studioCodecOk);
+        assert(readBatch(32768, -1, 1).size() == 8 * 1152 * 2);
+        assert(readBatch(1).empty());
+        retire();
+    }
+}
+
+static void testReservoir() {
+    assert(openFile("reservoir.mp3") == studioCodecOk);
+    vector<float> reference;
+    for (;;) {
+        auto batch = readBatch(32768);
+        if (batch.empty()) break;
+        reference.insert(reference.end(), batch.begin(), batch.end());
+    }
+    retire();
+    assert(openFile("reservoir.mp3", true) == studioCodecOk);
+    for (unsigned position : {1254321, 741017, 1100100}) {
+        refills = 0;
+        auto batch = readBatch(2048, position);
+        assert(batch.size() == 4096 && reference.size() >= 2 * position + batch.size());
+        assert(equal(batch.begin(), batch.end(), reference.begin() + 2 * position));
+        // One 64 KiB refill covers the lead-in and table interval.
+        assert(refills == 1);
+    }
+    retire();
+}
+
+static void testSeekCancellation() {
+    for (bool table : {false, true}) {
+        assert(openFile("reservoir.mp3", table) == studioCodecOk);
+        refills = 0;
+        cancelPass = 4;
+        cancelAt = 1;
+        float pcm[2];
+        uint32_t got, skips;
+        assert(studio_media_decoder_read(active, 1254321, pcm, 1, &got, &skips)
+               == studioCodecCancelled);
+        assert(refills == 1 && got == 0);
+        cancelPass = 0;
+        retire();
+    }
 }
 
 static void testMp3() {
@@ -193,6 +254,10 @@ int main(int, char **argv) {
     root = string(argv[1]) + "/";
     token();
     retire();
+    testLayer();
+    testLeadingDamage();
+    testReservoir();
+    testSeekCancellation();
     testMp3();
     testM4a();
     for (unsigned i = 0; i < 5000 && disposed != created; ++i)
